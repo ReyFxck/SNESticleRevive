@@ -20,9 +20,20 @@ concurrency:
 
 jobs:
   build:
-    name: PS2 builds (release, diag1, diag2)
+    name: PS2 build (${{ matrix.variant }})
     runs-on: ubuntu-24.04
-    # Three clean compilations on one runner; dependencies are prepared once.
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - variant: release
+            elf: SNESticle.elf
+          - variant: diag1
+            elf: SNESticle-diag1.elf
+          - variant: diag2
+            elf: SNESticle-diag2.elf
+    # Each variant has its own runner and clean object directory.
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -72,22 +83,92 @@ jobs:
 
       - name: Restore CPU-test Python environment
         id: pycache
+        if: matrix.variant == 'release'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/snesticle-ci/venv
           key: snesticle-python-ubuntu24-${{ runner.arch }}-${{ steps.toolpaths.outputs.python }}-${{ hashFiles('tools/ci/requirements.txt') }}-v1
 
       - name: Prepare CPU-test Python environment only if missing
+        if: matrix.variant == 'release'
         shell: bash
         run: bash tools/ci/prepare-deps.sh python
 
       - name: Save CPU-test Python environment
-        if: steps.pycache.outputs.cache-hit != 'true'
+        if: matrix.variant == 'release' && steps.pycache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/snesticle-ci/venv
           key: snesticle-python-ubuntu24-${{ runner.arch }}-${{ steps.toolpaths.outputs.python }}-${{ hashFiles('tools/ci/requirements.txt') }}-v1
+
+      - name: Set up compiler cache
+        shell: bash
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ccache
+          fi
+          echo "CCACHE_DIR=$HOME/.cache/snesticle-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
+          echo "COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/snesticle-ccache
+          key: snesticle-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: |
+            snesticle-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-
+
+      - name: Build and validate packed ELF
+        env:
+          CI_BUILD_JOBS: ${{ vars.CI_BUILD_JOBS }}
+        shell: bash
+        run: |
+          ccache --zero-stats
+          bash tools/ci/build-variant.sh "${{ matrix.variant }}"
+
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache --show-stats
+
+      - name: Save compiler cache
+        if: success() && steps.ccache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/snesticle-ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Verify deliverable
+        shell: bash
+        run: |
+          test "$(find artifacts -type f | wc -l)" -eq 1
+          test -s "artifacts/${{ matrix.elf }}"
+          file "artifacts/${{ matrix.elf }}"
+
+      - name: Upload packed ELF
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNESticle-${{ matrix.variant }}
+          path: artifacts/${{ matrix.elf }}
+          if-no-files-found: error
+          retention-days: 30
+
+  host-tests:
+    name: Host regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify GNU make parallelism and variant flag isolation
+        run: python3 tools/ci/test_build_parallel.py
 
       - name: Verify HostFS URI and directory handling
         run: python3 tools/test_hostfs_saf.py
@@ -138,48 +219,3 @@ jobs:
 
       - name: Verify pinned Gilyon 65C816 Basic and Full ROMs
         run: python3 tools/romlab/test_gilyon_cpu.py
-
-      - name: Build and validate packed release
-        shell: bash
-        run: bash tools/ci/build-variant.sh release
-
-      - name: Build packed diagnostic 1
-        shell: bash
-        run: bash tools/ci/build-variant.sh diag1
-
-      - name: Build packed diagnostic 2
-        shell: bash
-        run: bash tools/ci/build-variant.sh diag2
-
-      - name: Verify exactly three deliverable ELFs
-        shell: bash
-        run: |
-          test "$(find artifacts -type f | wc -l)" -eq 3
-          for elf in SNESticle.elf SNESticle-diag1.elf SNESticle-diag2.elf; do
-            test -s "artifacts/$elf"
-            file "artifacts/$elf"
-          done
-
-      - name: Upload packed release
-        uses: actions/upload-artifact@v4
-        with:
-          name: SNESticle-release
-          path: artifacts/SNESticle.elf
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload diagnostic 1
-        uses: actions/upload-artifact@v4
-        with:
-          name: SNESticle-diag1
-          path: artifacts/SNESticle-diag1.elf
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload diagnostic 2
-        uses: actions/upload-artifact@v4
-        with:
-          name: SNESticle-diag2
-          path: artifacts/SNESticle-diag2.elf
-          if-no-files-found: error
-          retention-days: 30

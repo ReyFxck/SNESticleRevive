@@ -8,31 +8,44 @@ case "${1:-}" in
     *) echo 'usage: build-variant.sh release|diag1|diag2' >&2; exit 2 ;;
 esac
 : "${PS2_PACKER_SRC_DIR:?PS2_PACKER_SRC_DIR is required}"
-: "${CI_PYTHON_ENV:?CI_PYTHON_ENV is required}"
-# Never reuse objects compiled with a different diagnostics/profile setting.
-# The toolchain, packer, and Python environment live outside build/.
-make AUTO_INSTALL=no COLOR=0 clean
-# Preserve the project's supported parallel compilation model. Limit the jobs
-# to the available runner CPUs and four workers.
-jobs=$(nproc)
-if (( jobs > 4 )); then jobs=4; fi
-make -j"$jobs" --output-sync=target AUTO_INSTALL=no COLOR=0 JOBS="$jobs" strip \
+if [[ "$diagnostics" == 0 ]]; then
+    : "${CI_PYTHON_ENV:?CI_PYTHON_ENV is required for release verification}"
+fi
+# Matrix runners have independent workspaces. Local repeated builds keep
+# independent objects for each variant; the Makefile tracks source/header/flag changes.
+build_dir="$PWD/build/ci-$1"
+jobs=${CI_BUILD_JOBS:-$(nproc)}
+if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+    echo 'CI_BUILD_JOBS must be a positive integer' >&2
+    exit 2
+fi
+if [[ -z "${CI_BUILD_JOBS:-}" ]] && (( jobs > 4 )); then jobs=4; fi
+echo "[ci] variant=$1 jobs=$jobs CPUs=$(nproc) launcher=${COMPILER_LAUNCHER:-none}"
+start=$SECONDS
+make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
+make -j"$jobs" --output-sync=target OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}" strip \
     SNES_DIAGNOSTICS="$diagnostics" SNES_VU0_SHADOW=0 PS2_BOOT_RECOVERY=0 \
     SNES_TARGET_PROFILE="$target_profile" PROFILE=0 PACK=0
 
+echo "[ci] compile/link/strip: $((SECONDS-start))s"
+make OBJ_DIR="$build_dir" COLOR=0 JOBS="$jobs" build-summary
 if [[ "$diagnostics" == 0 ]]; then
     # Run symbol-dependent CPU/echo/voice checks on the linked ELF, but do not
     # upload it. The only delivered release is stripped and packed.
-    "$CI_PYTHON_ENV/bin/python" tools/cputest/check_ps2_cpu.py build/SNESticle.elf
-    "$CI_PYTHON_ENV/bin/python" tools/cputest/check_ps2_echo.py build/SNESticle.elf
-    "$CI_PYTHON_ENV/bin/python" tools/cputest/check_ps2_voice.py build/SNESticle.elf
+    verify_start=$SECONDS
+    "$CI_PYTHON_ENV/bin/python" tools/cputest/check_ps2_cpu.py "$build_dir/SNESticle.elf"
+    "$CI_PYTHON_ENV/bin/python" tools/cputest/check_ps2_echo.py "$build_dir/SNESticle.elf"
+    "$CI_PYTHON_ENV/bin/python" tools/cputest/check_ps2_voice.py "$build_dir/SNESticle.elf"
+    echo "[ci] native ELF verification: $((SECONDS-verify_start))s"
 fi
 
 mkdir -p artifacts
-input="$PWD/build/SNESticle.stripped.elf"
+input="$build_dir/SNESticle.stripped.elf"
 output="$PWD/artifacts/$filename"
 # Run in the packer's directory, so its cached LZMA module and stub are found.
+pack_start=$SECONDS
 (cd "$PS2_PACKER_SRC_DIR" && ./ps2-packer "$input" "$output")
+echo "[ci] pack: $((SECONDS-pack_start))s"
 test -s "$output"
 file "$output"
 ls -lh "$output"

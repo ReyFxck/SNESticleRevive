@@ -14,6 +14,7 @@ BUILD_START_EPOCH ?= $(BUILD_META_DIR)/start.epoch
 BUILD_ERROR_FILE ?= $(BUILD_META_DIR)/error.list
 BUILD_WARN_FILE ?= $(BUILD_META_DIR)/warn.list
 BUILD_OK_FILE ?= $(BUILD_META_DIR)/ok.list
+BUILD_TIMINGS_FILE ?= $(BUILD_META_DIR)/timings.tsv
 BUILD_META_DIR ?= $(OBJ_DIR)/.meta
 BUILD_CONFIG_FILE ?= $(BUILD_META_DIR)/compile-mode.txt
 BUILD_TOTAL ?= $(words $(OBJS))
@@ -35,9 +36,16 @@ PS2DEV_ENV ?= $(PS2DEV)/env.sh
 PS2DEV_REF ?= master
 PS2DEV_REPO ?= https://github.com/ps2dev/ps2dev.git
 PS2DEV_BUILD_DIR ?= $(HOME)/.cache/snesticle-ps2dev
-JOBS ?= 1
-LOAD_LIMIT ?= $(JOBS)
+# Default to up to four workers (heavy Mesen C++ files need RAM).
+# Inherit GNU make's existing jobserver when invoked with make -jN.
+JOBS ?= $(shell n=$$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1); [ "$$n" -le 4 ] || n=4; echo "$$n")
+JOBS := $(JOBS)
+LOAD_LIMIT ?=
 OUTPUT_SYNC ?= --output-sync=target
+EFFECTIVE_JOBS = $(if $(filter -j%,$(MAKEFLAGS)),$(patsubst -j%,%,$(filter -j%,$(MAKEFLAGS))),$(JOBS))
+PARALLEL_FLAGS = $(if $(filter -j% --jobs%,$(MAKEFLAGS)),,-j$(JOBS)) $(if $(strip $(LOAD_LIMIT)),-l$(LOAD_LIMIT))
+# Optional compilation-only launcher, e.g. COMPILER_LAUNCHER=ccache.
+COMPILER_LAUNCHER ?=
 .DEFAULT_GOAL := fast
 
 PS2DEV ?= $(shell if [ -n "$$PREFIX" ]; then printf "%s/opt/ps2dev" "$$PREFIX"; else printf "%s/.local/ps2dev" "$$HOME"; fi)
@@ -54,8 +62,11 @@ TARGET_PACKED := $(OBJ_DIR)/SNESticle.packed.elf
 BIN2C   ?= $(PS2SDK)/bin/bin2c
 
 EE_CC ?= $(shell if command -v ee-gcc >/dev/null 2>&1; then echo ee-gcc; elif command -v mips64r5900el-ps2-elf-gcc >/dev/null 2>&1; then echo mips64r5900el-ps2-elf-gcc; elif [ -x "$(PS2DEV)/ee/bin/ee-gcc" ]; then echo "$(PS2DEV)/ee/bin/ee-gcc"; elif [ -x "$(PS2DEV)/ee/bin/mips64r5900el-ps2-elf-gcc" ]; then echo "$(PS2DEV)/ee/bin/mips64r5900el-ps2-elf-gcc"; fi)
+EE_CC := $(EE_CC)
 EE_CXX ?= $(shell if command -v ee-g++ >/dev/null 2>&1; then echo ee-g++; elif command -v mips64r5900el-ps2-elf-g++ >/dev/null 2>&1; then echo mips64r5900el-ps2-elf-g++; elif [ -x "$(PS2DEV)/ee/bin/ee-g++" ]; then echo "$(PS2DEV)/ee/bin/ee-g++"; elif [ -x "$(PS2DEV)/ee/bin/mips64r5900el-ps2-elf-g++" ]; then echo "$(PS2DEV)/ee/bin/mips64r5900el-ps2-elf-g++"; fi)
+EE_CXX := $(EE_CXX)
 EE_STRIP ?= $(shell if command -v ee-strip >/dev/null 2>&1; then echo ee-strip; elif command -v mips64r5900el-ps2-elf-strip >/dev/null 2>&1; then echo mips64r5900el-ps2-elf-strip; elif [ -x "$(PS2DEV)/ee/bin/ee-strip" ]; then echo "$(PS2DEV)/ee/bin/ee-strip"; elif [ -x "$(PS2DEV)/ee/bin/mips64r5900el-ps2-elf-strip" ]; then echo "$(PS2DEV)/ee/bin/mips64r5900el-ps2-elf-strip"; fi)
+EE_STRIP := $(EE_STRIP)
 # Pixel's LZMA ELF packer: https://github.com/ps2dev/ps2-packer
 # Override PS2_PACKER or set PACK=0 to skip packing.
 PS2_PACKER ?= $(shell if [ -x "$(PS2DEV)/bin/ps2-packer" ]; then printf "%s" "$(PS2DEV)/bin/ps2-packer"; else command -v ps2-packer 2>/dev/null; fi)
@@ -257,8 +268,9 @@ ELF_OUT_NAME := SNESticle_Revive$(VER_SUFFIX)
 BUILD_DATE   := $(shell TZ='America/Sao_Paulo' date '+%Y-%m-%d')
 BUILD_TIME   := $(shell TZ='America/Sao_Paulo' date '+%H:%M:%S')
 VERSION_DEFS := $(APP_VERSION_DEF) -DBUILD_DATE=\"$(BUILD_DATE)\" -DBUILD_TIME=\"$(BUILD_TIME)\"
-CFLAGS   += $(VERSION_DEFS)
-CXXFLAGS += $(VERSION_DEFS)
+# Only these two translation units use the banner/date macros. Globally
+# defining a changing timestamp makes unchanged objects miss compiler caches.
+VERSION_OBJECTS := $(OBJ_DIR)/platform/ps2/system/mainloop_init.o $(OBJ_DIR)/platform/ps2/system/mainloop_menu_runtime.o
 
 # Cover art: absolute COVERS_PATH takes priority over ROM-relative lookup.
 # Default: <rom>.png, covers/ and Named_Boxarts/ beside the ROM.
@@ -719,7 +731,7 @@ FORCE_COMPILE_MODE:
 
 $(BUILD_CONFIG_FILE): FORCE_COMPILE_MODE | $(OBJ_DIR)
 	@mkdir -p "$(BUILD_META_DIR)"; \
-	mode='PS2_BOOT_RECOVERY=$(PS2_BOOT_RECOVERY) MESENCE_OPT=O2 NES_BACKEND=mesence-only AUDIO_BACKEND=$(AUDIO_BACKEND) SNES_DIAGNOSTICS=$(SNES_DIAGNOSTICS) SNES_VU0_SHADOW=$(SNES_VU0_SHADOW) SNES_TARGET_PROFILE=$(SNES_TARGET_PROFILE) SNES_OBJ_CACHE=$(SNES_OBJ_CACHE) SNES_OBJ_SKIP_EMPTY=$(SNES_OBJ_SKIP_EMPTY) SNES_OBJ_DENSE_COPY=$(SNES_OBJ_DENSE_COPY) SNES_BG_CHR_CACHE=$(SNES_BG_CHR_CACHE) SNES_BG_CHR_REPEAT_FINAL=$(SNES_BG_CHR_REPEAT_FINAL) SNES_BG_CACHE=$(SNES_BG_CACHE) SNES_BG_CACHE_MODE1=$(SNES_BG_CACHE_MODE1) SNES_BG_CACHE_MODE5=$(SNES_BG_CACHE_MODE5) SNES_BG_CACHE_ROWMEMO=$(SNES_BG_CACHE_ROWMEMO) SNES_BG_CACHE_ROWMEMO_MULTI=$(SNES_BG_CACHE_ROWMEMO_MULTI) SNES_BG_CACHE_PACKED_KEY=$(SNES_BG_CACHE_PACKED_KEY) SNES_BG_CACHE_MOSAIC=$(SNES_BG_CACHE_MOSAIC) SNES_BG_CACHE_MASKCLASS=$(SNES_BG_CACHE_MASKCLASS) SNES_BG_CACHE_FAST_COPY=$(SNES_BG_CACHE_FAST_COPY) SNES_BG_CACHE_FAST_STAMP=$(SNES_BG_CACHE_FAST_STAMP) SNES_BG_COMPOSE_MASKCLASS=$(SNES_BG_COMPOSE_MASKCLASS) SNES_WINDOW_MASK_CACHE=$(SNES_WINDOW_MASK_CACHE) SNES_COLORMATH_ATTR_CACHE=$(SNES_COLORMATH_ATTR_CACHE) SNES_HDMA_ACTIVE_LIST=$(SNES_HDMA_ACTIVE_LIST) SNES_BG_CACHE_LINES=$(SNES_BG_CACHE_LINES) SNES_SAFE_FRAMESKIP=$(SNES_SAFE_FRAMESKIP) SNES_MAX_CATCHUP_FRAMES=$(SNES_MAX_CATCHUP_FRAMES) PROFILE=$(PROFILE)'; \
+	mode='CC=$(EE_CC) CXX=$(EE_CXX) APP_VERSION=$(APP_VERSION) CFLAGS=$(CFLAGS) CXXFLAGS=$(CXXFLAGS) INCS=$(INCS) LIBDIRS=$(LIBDIRS) LIBS=$(LIBS) SRCS=$(SRCS) MESENCE_FLAGS=$(MESENCE_FLAGS) DEPFLAGS=$(DEPFLAGS)'; \
 	if [ ! -f "$@" ] || [ "$$(cat "$@")" != "$$mode" ]; then \
 		printf '%s\n' "$$mode" > "$@"; \
 	fi
@@ -833,13 +845,14 @@ define RUN_LINK
 endef
 
 define RUN_COMPILE
-	@mkdir -p "$(dir $@)" "$(OBJ_DIR)/.logs" "$(BUILD_META_DIR)"
-	@log="$(OBJ_DIR)/.logs/$(notdir $@).log"; \
+	@mkdir -p "$(dir $@)" "$(OBJ_DIR)/.logs/$(dir $(patsubst $(OBJ_DIR)/%,%,$@))" "$(BUILD_META_DIR)"
+	@log="$(OBJ_DIR)/.logs/$(patsubst $(OBJ_DIR)/%,%,$@).log"; \
 	src_name=$$(basename "$(2)"); \
 	start=$$(date +%s%N); \
 	if $(3) > "$$log" 2>&1; then rc=0; else rc=$$?; fi; \
 	end=$$(date +%s%N); \
 	elapsed=$$(awk "BEGIN { printf \"%.2f\", ($$end - $$start) / 1000000000 }"); \
+	printf "%s\t%s\n" "$$elapsed" "$(2)" >> "$(BUILD_TIMINGS_FILE)"; \
 	done_count=$$(find "$(OBJ_DIR)" -type f -name '*.o' 2>/dev/null | wc -l | tr -d ' '); \
 	total="$(BUILD_TOTAL)"; \
 	if [ -z "$$total" ] || [ "$$total" = "0" ]; then total=1; fi; \
@@ -872,23 +885,27 @@ $(OBJ_DIR)/platform/ps2/system/embedded_irx.o: $(EMBED_HEADERS)
 $(OBJ_DIR)/platform/ps2/ui/uiIcons.o: $(UI_ICONS_HEADER)
 
 $(OBJS): $(BUILD_CONFIG_FILE)
+$(TARGET): $(BUILD_CONFIG_FILE)
+$(VERSION_OBJECTS): private CXXFLAGS += $(VERSION_DEFS)
+# Remove a newly written incomplete target if its recipe fails.
+.DELETE_ON_ERROR:
 
 $(OBJ_DIR)/%.o: src/%.c | $(OBJ_DIR)
-	$(call RUN_COMPILE,CC,$<,$(EE_CC) $(CFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
+	$(call RUN_COMPILE,CC,$<,$(COMPILER_LAUNCHER) $(EE_CC) $(CFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
 # Isolate the supplied C++20 port's RTTI/exceptions and compiler
 # settings from the legacy SNES core and frontend. No standalone PS2 drivers.
 MESENCE_FLAGS = $(filter-out -O2 -fno-exceptions -fno-rtti -fpermissive,$(CXXFLAGS)) -O2 -std=gnu++20 -DPS2_PORT -DMESEN_NES_ONLY -Isrc/third_party/mesence/src -Isrc/third_party/mesence/src/Core
 $(OBJ_DIR)/third_party/mesence/%.o: src/third_party/mesence/%.cpp | $(OBJ_DIR)
-	$(call RUN_COMPILE,CXX,$<,$(EE_CXX) $(MESENCE_FLAGS) $(DEPFLAGS) -c "$<" -o "$@")
+	$(call RUN_COMPILE,CXX,$<,$(COMPILER_LAUNCHER) $(EE_CXX) $(MESENCE_FLAGS) $(DEPFLAGS) -c "$<" -o "$@")
 $(OBJ_DIR)/nes/mesence/mesence_bridge.o: src/nes/mesence/mesence_bridge.cpp | $(OBJ_DIR)
-	$(call RUN_COMPILE,CXX,$<,$(EE_CXX) $(MESENCE_FLAGS) $(DEPFLAGS) -c "$<" -o "$@")
+	$(call RUN_COMPILE,CXX,$<,$(COMPILER_LAUNCHER) $(EE_CXX) $(MESENCE_FLAGS) $(DEPFLAGS) -c "$<" -o "$@")
 
 $(OBJ_DIR)/%.o: src/%.cpp | $(OBJ_DIR)
-	$(call RUN_COMPILE,CXX,$<,$(EE_CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
+	$(call RUN_COMPILE,CXX,$<,$(COMPILER_LAUNCHER) $(EE_CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
 $(OBJ_DIR)/%.o: src/%.s | $(OBJ_DIR)
-	$(call RUN_COMPILE,AS,$<,$(EE_CC) $(CFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
+	$(call RUN_COMPILE,AS,$<,$(COMPILER_LAUNCHER) $(EE_CC) $(CFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
 $(OBJ_DIR)/%.o: src/%.S | $(OBJ_DIR)
-	$(call RUN_COMPILE,AS,$<,$(EE_CC) $(CFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
+	$(call RUN_COMPILE,AS,$<,$(COMPILER_LAUNCHER) $(EE_CC) $(CFLAGS) $(DEPFLAGS) $(INCS) -c "$<" -o "$@")
 $(TARGET): $(OBJS) | $(OBJ_DIR)
 	$(call RUN_LINK,$@,$(EE_CXX) -o "$@" $(OBJS) $(LIBDIRS) $(LIBS))
 
@@ -1272,11 +1289,11 @@ iso-root: $(TARGET_STRIPPED) iso-check
 #                  PVD layout. AetherSX2's CDVD detector keys on
 #                  these strings to flag the image as a PS2 game.
 iso:
-	@reset=""; cyan=""; if [ "$(COLOR)" = "1" ]; then reset="\033[0m"; cyan="\033[36m"; fi; printf "$${cyan}[ ISO ]$${reset} build: JOBS=$(JOBS), LOAD_LIMIT=$(LOAD_LIMIT)\n"
+	@reset=""; cyan=""; if [ "$(COLOR)" = "1" ]; then reset="\033[0m"; cyan="\033[36m"; fi; printf "$${cyan}[ ISO ]$${reset} build: JOBS=$(EFFECTIVE_JOBS), LOAD_LIMIT=$(if $(LOAD_LIMIT),$(LOAD_LIMIT),off)\n"
 	+@$(MAKE) --no-print-directory build-begin
 	+@$(MAKE) --no-print-directory check-env
 	+@$(MAKE) --no-print-directory iso-check
-	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) -j$(JOBS) -l$(LOAD_LIMIT) $(TARGET)
+	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) $(PARALLEL_FLAGS) $(TARGET)
 	+@$(MAKE) --no-print-directory iso-root
 	+@$(MAKE) --no-print-directory iso-build-image
 	+@$(MAKE) --no-print-directory build-summary
@@ -1348,12 +1365,12 @@ iso-build-image:
 # GCC 15.2 -O2 corrompe asm 128-bit do _MixChannel (audio direito quebrado).
 # Fix do hugorsgarcia/PS2SNESticle (PORTING.md Bug 7).
 $(OBJ_DIR)/snes/apu/snspcmix.o: src/snes/apu/snspcmix.cpp | $(OBJ_DIR)
-	$(call RUN_COMPILE,CXX,$<,$(EE_CXX) $(CXXFLAGS) $(DEPFLAGS) -O1 $(INCS) -c "$<" -o "$@")
+	$(call RUN_COMPILE,CXX,$<,$(COMPILER_LAUNCHER) $(EE_CXX) $(CXXFLAGS) $(DEPFLAGS) -O1 $(INCS) -c "$<" -o "$@")
 fast:
-	@reset=""; cyan=""; if [ "$(COLOR)" = "1" ]; then reset="\033[0m"; cyan="\033[36m"; fi; printf "$${cyan}[ FAST ]$${reset} build: JOBS=$(JOBS), LOAD_LIMIT=$(LOAD_LIMIT)\n"
+	@reset=""; cyan=""; if [ "$(COLOR)" = "1" ]; then reset="\033[0m"; cyan="\033[36m"; fi; printf "$${cyan}[ FAST ]$${reset} build: JOBS=$(EFFECTIVE_JOBS), LOAD_LIMIT=$(if $(LOAD_LIMIT),$(LOAD_LIMIT),off)\n"
 	+@$(MAKE) --no-print-directory build-begin
 	+@$(MAKE) --no-print-directory check-env
-	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) -j$(JOBS) -l$(LOAD_LIMIT) $(TARGET)
+	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) $(PARALLEL_FLAGS) $(TARGET)
 	+@$(MAKE) --no-print-directory copy-output
 	+@$(MAKE) --no-print-directory build-summary
 serial:
@@ -1361,14 +1378,14 @@ serial:
 	+@$(MAKE) --no-print-directory -j1 all
 
 turbo:
-	@reset=""; yellow=""; if [ "$(COLOR)" = "1" ]; then reset="\033[0m"; yellow="\033[33m"; fi; printf "$${yellow}[ TURBO ]$${reset} aggressive build: JOBS=4, LOAD_LIMIT=4\n"
+	@reset=""; yellow=""; if [ "$(COLOR)" = "1" ]; then reset="\033[0m"; yellow="\033[33m"; fi; printf "$${yellow}[ TURBO ]$${reset} aggressive build: JOBS=4 (or inherited -j), LOAD_LIMIT=$(if $(LOAD_LIMIT),$(LOAD_LIMIT),off)\n"
 	+@$(MAKE) --no-print-directory check-env
-	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) -j4 -l4 $(TARGET)
+	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) $(if $(filter -j% --jobs%,$(MAKEFLAGS)),,-j4) $(if $(strip $(LOAD_LIMIT)),-l$(LOAD_LIMIT)) $(TARGET)
 
 rebuild-fast:
 	+@$(MAKE) --no-print-directory clean
 	+@$(MAKE) --no-print-directory check-env
-	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) -j$(JOBS) -l$(LOAD_LIMIT) $(TARGET)
+	+@$(MAKE) --no-print-directory $(OUTPUT_SYNC) $(PARALLEL_FLAGS) $(TARGET)
 
 help:
 	@reset=""; cyan=""; green=""; yellow=""; \
@@ -1378,7 +1395,7 @@ help:
 	printf "$${cyan}[ HELP ]$${reset} SNESticleRevive Makefile\n"; \
 	printf "\n"; \
 	printf "$${green}Build commands:$${reset}\n"; \
-	printf "  make                         Build ELF, default JOBS=1\n"; \
+	printf "  make                         Build ELF, auto JOBS (up to 4)\n"; \
 	printf "  make JOBS=2                  Build ELF with 2 workers\n"; \
 	printf "  make JOBS=3                  Build ELF with 3 workers\n"; \
 	printf "  make serial                  Build with one worker\n"; \
@@ -1408,8 +1425,8 @@ help:
 	printf "  make ps2dev-env              Write PS2DEV env file\n"; \
 	printf "\n"; \
 	printf "$${green}Useful variables:$${reset}\n"; \
-	printf "  JOBS=1                       Number of build workers\n"; \
-	printf "  LOAD_LIMIT=$(LOAD_LIMIT)                 Load limit for parallel builds\n"; \
+	printf "  JOBS=auto                    Number of build workers (make -j also supported)\n"; \
+	printf "  LOAD_LIMIT=N                 Optional load limit (default: off)\n"; \
 	printf "  COLOR=0                      Disable colored output\n"; \
 	printf "  SHOW_WARN_LOG=1              Print full warning logs\n"; \
 	printf "  VERBOSE=1                    Show full warning AND error text (no truncation)\n"; \
@@ -1536,6 +1553,7 @@ build-begin:
 	@: > "$(BUILD_OK_FILE)"
 	@: > "$(BUILD_WARN_FILE)"
 	@: > "$(BUILD_ERROR_FILE)"
+	@: > "$(BUILD_TIMINGS_FILE)"
 	@rm -f "$(BUILD_COPIED_FILE)" "$(BUILD_OUTPUT_FILE)"
 	@date +%s > "$(BUILD_START_EPOCH)"
 	@date "+%Y-%m-%d %H:%M:%S" > "$(BUILD_START_TEXT)"
@@ -1582,9 +1600,13 @@ build-summary:
 	printf "OK      : $${green}%s$${reset}\n" "$$ok"; \
 	printf "WARN    : $${yellow}%s$${reset}\n" "$$warn"; \
 	printf "ERROR   : $${red}%s$${reset}\n" "$$err"; \
-	printf "Jobs    : %s\n" "$(JOBS)"; \
+	printf "Jobs    : %s\n" "$(EFFECTIVE_JOBS)"; \
 	printf "Output  : %s\n" "$$output"; \
-	printf "Copied  : %s\n" "$$copied"
+	printf "Copied  : %s\n" "$$copied"; \
+	if [ -s "$(BUILD_TIMINGS_FILE)" ]; then \
+		printf "\nSlowest compilations (seconds, source):\n"; \
+		LC_ALL=C sort -nr "$(BUILD_TIMINGS_FILE)" | head -10; \
+	fi
 
 ensure-iso-tool:
 	@set -e; \

@@ -153,20 +153,43 @@ CPP_SOURCES=(
     tools/romlab/romlab.cpp
 )
 
+# Independent translation units can compile concurrently; preserve link order
+# and wait for every compiler (including failures) before linking.
+jobs=${ROMLAB_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
+if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ROMLAB_JOBS must be a positive integer" >&2
+    exit 2
+fi
+if [[ -z "${ROMLAB_JOBS:-}" ]] && (( jobs > 4 )); then jobs=4; fi
+echo "[romlab] jobs=$jobs"
 OBJECTS=()
+pids=()
+failed=0
+reap_one() {
+    if ! wait "${pids[0]}"; then failed=1; fi
+    pids=("${pids[@]:1}")
+}
+launch() {
+    "$@" &
+    pids+=("$!")
+    if (( ${#pids[@]} >= jobs )); then reap_one; fi
+}
 for source in "${C_SOURCES[@]}"; do
     object="$BUILD/${source//\//_}.o"
-    "$CC" "${CFLAGS[@]}" "${DEFS[@]}" "${INCLUDES[@]}" \
+    launch "$CC" "${CFLAGS[@]}" "${DEFS[@]}" "${INCLUDES[@]}" \
         -c "$ROOT/$source" -o "$object"
     OBJECTS+=("$object")
 done
 
 for source in "${CPP_SOURCES[@]}"; do
     object="$BUILD/${source//\//_}.o"
-    "$CXX" "${CXXFLAGS[@]}" "${DEFS[@]}" "${INCLUDES[@]}" \
+    launch "$CXX" "${CXXFLAGS[@]}" "${DEFS[@]}" "${INCLUDES[@]}" \
         -c "$ROOT/$source" -o "$object"
     OBJECTS+=("$object")
 done
+
+while (( ${#pids[@]} )); do reap_one; done
+if (( failed )); then exit 1; fi
 
 "$CXX" "${LDFLAGS[@]}" "${OBJECTS[@]}" -lz -o "$TARGET"
 echo "OK -> $TARGET"
