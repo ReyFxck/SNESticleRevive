@@ -464,34 +464,57 @@ void MainLoopRender()
 			}
 		}
 
-        /* The SNES GS carrier stores visible lines at rows 1..224/239.
-           The NES carrier starts at row zero. Draw only meaningful rows,
-           centred without extending beyond the 240-line logical canvas.
-           The final GS sprite uses explicit integer XY and fixed-point UV,
-           not the legacy PolyRect half-texel convention. */
-        Uint32 firstLine = 0;
-        Uint32 lines = 240;
-        if (_pSystem == _pSnes && _OutTex.uWidth == 512)
+        /* Restore the pre-experiment path for the default 480i mode.
+           Keep the exact blit accessible for an A/B test in the same
+           binary (no CPU, HDMA, PPU or timing changes). */
+        if (GSK_GetActiveVideoMode() == GSK_VIDMODE_480I)
         {
-            firstLine = 1;
-            lines = _pSnes->GetPPU()->GetFrameVisibleLines();
-            if (lines != 224 && lines != 239) lines = 224;
+            PolyBlend(FALSE);
+            PolyTexture(&_OutTex);
+            PolyUV(0, 0, (Int32)_OutTex.uWidth, 240);
+            PolyColor4f(fColor, fColor, fColor, 1.0f);
+            PolyRect(0.0f, 7.0f, 256.0f, 240.0f);
+            if (g_GskScanlines && !_bMenu)
+            {
+                PolyTexture(NULL);
+                PolyBlend(TRUE);
+                PolyColor4f(0.0f, 0.0f, 0.0f, 0.32f);
+                for (Int32 y = 0; y < 120; ++y)
+                    PolyRect(0.0f, 7.0f + (Float32)(y * 2), 256.0f, 1.0f);
+            }
         }
-        const Uint32 shade = (Uint32)(fColor * 128.0f);
-        GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
-                       _OutTex.eFilter, firstLine, lines,
-                       shade | (shade << 8) | (shade << 16) | (0x80u << 24));
-
-        /* Optional CRT-style scanline overlay. Kept disabled by default and
-           hidden while menus are open so configuration text stays clean. */
-        if (g_GskScanlines && !_bMenu)
+        else
         {
-            Int32 y;
-            PolyTexture(NULL);
-            PolyBlend(TRUE);
-            PolyColor4f(0.0f, 0.0f, 0.0f, 0.32f);
-            for (y = 0; y < (Int32)lines; y += 2)
-                PolyRect(0.0f, (Float32)((240 - lines) / 2 + y), 256.0f, 1.0f);
+            /* The SNES GS carrier stores visible lines at rows 1..224/239.
+               The NES carrier starts at row zero. Draw only meaningful rows,
+               centred without extending beyond the 240-line logical canvas.
+               The final GS sprite uses explicit integer XY and fixed-point UV,
+               not the legacy PolyRect half-texel convention. */
+            Uint32 firstLine = 0;
+            Uint32 lines = 240;
+            if (_pSystem == _pSnes && _OutTex.uWidth == 512)
+            {
+                firstLine = 1;
+                lines = _pSnes->GetPPU()->GetFrameVisibleLines();
+                if (lines != 224 && lines != 239) lines = 224;
+            }
+            const Uint32 shade = (Uint32)(fColor * 128.0f);
+            GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
+                           _OutTex.eFilter, firstLine, lines,
+                           shade | (shade << 8) | (shade << 16) | (0x80u << 24));
+
+            /* Optional CRT-style scanline overlay. Kept disabled by default and
+               hidden while menus are open so configuration text stays clean. */
+            if (g_GskScanlines && !_bMenu)
+            {
+                Int32 y;
+                PolyTexture(NULL);
+                PolyBlend(TRUE);
+                PolyColor4f(0.0f, 0.0f, 0.0f, 0.32f);
+                for (y = 0; y < (Int32)lines; y += 2)
+                    PolyRect(0.0f, (Float32)((240 - lines) / 2 + y), 256.0f, 1.0f);
+            }
+
         }
 
         PolyBlend(TRUE);

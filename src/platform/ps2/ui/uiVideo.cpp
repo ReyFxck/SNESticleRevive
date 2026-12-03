@@ -445,6 +445,8 @@ void VideoSettingsLoad(void)
 
 		if (cfg.mode == GSK_VIDMODE_240P ||
 		    cfg.mode == GSK_VIDMODE_480I ||
+		    cfg.mode == GSK_VIDMODE_480I_EXACT ||
+		    cfg.mode == GSK_VIDMODE_480I_FRAME ||
 		    cfg.mode == GSK_VIDMODE_1080I)
 			g_GskVideoMode = cfg.mode;
 		else
@@ -621,6 +623,8 @@ static const VideoModeChoiceT _VideoModes[] =
 {
 	{ GSK_VIDMODE_240P,  "240p/288p (CRT)" },
 	{ GSK_VIDMODE_480I,  "480i (default)" },
+	{ GSK_VIDMODE_480I_EXACT, "480i (Exact test)" },
+	{ GSK_VIDMODE_480I_FRAME, "480i (Frame test)" },
 	{ GSK_VIDMODE_1080I, "1080i" }
 };
 

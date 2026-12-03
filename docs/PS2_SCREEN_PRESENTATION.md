@@ -61,3 +61,29 @@ Compare old/new in ARMSX2 and on the same PS2/TV input. Capture [video-layout]
 and whether a line is permanently missing or moves with the field. If the
 problem persists, compare the pre-presentation GS carrier to the output using
 a numbered row pattern and inspect the GS scanout.
+
+## Follow-up: field comparison in the same ELF
+
+A target report after the first experiment still shows possible missing rows
+and a distorted FPS glyph. A still image cannot establish whether a line is
+actually missing or whether the two fields are reconstructed incorrectly.
+The FPS overlay bypasses the SNES PPU, but has its own font rasterizer.
+
+- **480i (default), ID 1**: restore the old PolyRect composition and original
+  480i display offset behavior, keeping diagnostic logging.
+- **480i (Exact test), ID 5**: reproduce the previous experiment unchanged.
+- **480i (Frame test), ID 4**: same exact blit as ID 5, but use GS_FRAME and
+  640x240 source, retaining the horizontal 512-sample gameplay window.
+  This follows gsKit modetest's half-height interlaced FRAME setup. The
+  font rasterizer scales using framebuffer height, so glyphs may appear
+  narrower in this test; use in-game text and moving edges as primary evidence.
+- Existing 240p and 1080i modes are unchanged. No core changes.
+
+Set scanlines off, overscan 0, offsets 0, sharp filter and widescreen off.
+Save and restart the ELF for each mode. Keep the ARMSX2 deinterlacer fixed
+while comparing. If ID 5 is worse than ID 1, the exact blit experiment is
+implicated; if ID 4 improves compared with ID 5, the field scanout path is
+implicated (including effects of framebuffer height). On a compatible display,
+240p is another useful reference. The physical PS2 remains the authority.
+
+See also PS2SDK FFMD definitions: https://github.com/ps2dev/ps2sdk/blob/master/ee/libgs/include/libgs.h

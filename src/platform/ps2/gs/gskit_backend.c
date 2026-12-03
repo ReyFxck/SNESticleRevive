@@ -43,7 +43,7 @@ static int       _gsk_initialised = 0;
 static int       _gsk_invalidate_pending = 0;
 
 /* Video mode + display offset (selectable in the Settings screen).
-   480i is the safe default and 1080i is the only alternate output. */
+   480i with the legacy blit is the default; tests are opt-in. */
 int g_GskVideoMode  = GSK_VIDMODE_480I;
 int g_GskTvStandard = GSK_TV_STANDARD_AUTO;
 int g_GskDispOffX  = 0;
@@ -140,7 +140,7 @@ void GSK_Init(int width, int height,
     _pGsGlobal->Mode = (mode == GS_PAL) ? GS_MODE_PAL : GS_MODE_NTSC;
 
     /* The legacy caller still passes its old interlace argument, but the
-       backend now exposes interlaced modes only and owns this choice. */
+       backend owns the interlace/field choice. */
     (void)interlace;
     switch (g_GskVideoMode)
     {
@@ -175,11 +175,25 @@ void GSK_Init(int width, int height,
         _gsk_vck              = 4;
         break;
 
+    case GSK_VIDMODE_480I_FRAME:
+        /* gsKit modetest uses half-height buffers with interlaced GS_FRAME.
+           Both fields scan the same source row grid, not alternating rows
+           of a 480-line framebuffer. The video timing stays NTSC/PAL. */
+        _pGsGlobal->Mode      = _gsk_ResolveTvMode();
+        _pGsGlobal->Interlace = GS_INTERLACED;
+        _pGsGlobal->Field     = GS_FRAME;
+        _gsk_fb_width         = 640;
+        _gsk_fb_height        = 240;
+        _gsk_vck              = 4;
+        break;
+
     case GSK_VIDMODE_480I:
+    case GSK_VIDMODE_480I_EXACT:
     default:
         /* Unsupported or removed saved values are normalised to 480i. PAL
            consoles emit the same source centred in their interlaced raster. */
-        g_GskVideoMode        = GSK_VIDMODE_480I;
+        if (g_GskVideoMode != GSK_VIDMODE_480I_EXACT)
+            g_GskVideoMode = GSK_VIDMODE_480I;
         _pGsGlobal->Mode      = _gsk_ResolveTvMode();
         _pGsGlobal->Interlace = GS_INTERLACED;
         _pGsGlobal->Field     = GS_FIELD;
@@ -319,12 +333,19 @@ void GSK_Init(int width, int height,
    The UI retains its historical 640/256 = 2.5x horizontal transform.
    In 480i gameplay we deliberately draw only 512 source pixels = exact 2x;
    the PCRTC expands that 512-wide window to the same analogue/DTV width. */
+static int _GskIsSDInterlaced(int mode)
+{
+    return mode == GSK_VIDMODE_480I ||
+           mode == GSK_VIDMODE_480I_EXACT ||
+           mode == GSK_VIDMODE_480I_FRAME;
+}
+
 static void _GskApplyRenderTransform(void)
 {
     float sx = (float)_gsk_fb_width / (float)GSK_LOGICAL_W;
     float sy = (float)_gsk_fb_height / (float)GSK_LOGICAL_H;
 
-    if (_gsk_active_mode == GSK_VIDMODE_480I && _gsk_gameplay_view)
+    if (_GskIsSDInterlaced(_gsk_active_mode) && _gsk_gameplay_view)
         sx = 2.0f;
 
     GPPrimSetTransform(sx, sy, 0.0f, 0.0f);
@@ -350,7 +371,7 @@ static void _GskApplyDisplay(void)
        after gsKit normalisation. Raising MAGH from 3 to 4 makes DISPLAY read
        2560 / (4+1) = 512 framebuffer pixels instead of 640, while keeping
        the exact same output width and leaving PAL/NTSC timing untouched. */
-    if (_gsk_active_mode == GSK_VIDMODE_480I && _gsk_gameplay_view)
+    if (_GskIsSDInterlaced(_gsk_active_mode) && _gsk_gameplay_view)
         magh = 4;
 
     /* Native SNES/NES 240p aperture.
@@ -423,9 +444,10 @@ static void _GskApplyDisplay(void)
     /* Re-emit DISPLAY1/2 (also folds in the user X/Y offset). */
     /* The two fields must start on the same raster parity. gsKit aligns
        StartY at init, but the overscan transform and saved Y offset can
-       undo that alignment. Progressive output keeps single-line offsets. */
+       undo that alignment. Progressive output and the legacy A/B control
+       preserve their previous offset semantics. */
     int displayOffsetY = g_GskDispOffY;
-    if (gs->Interlace == GS_INTERLACED)
+    if (gs->Interlace == GS_INTERLACED && _gsk_active_mode != GSK_VIDMODE_480I)
         displayOffsetY = ((starty + displayOffsetY) & ~1) - starty;
     gsKit_set_display_offset(gs, g_GskDispOffX * _gsk_vck, displayOffsetY);
     printf("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d game=%d overscan=%d filter=%d\n",

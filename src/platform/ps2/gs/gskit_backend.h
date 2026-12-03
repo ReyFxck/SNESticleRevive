@@ -31,11 +31,12 @@ void GSK_Init(int width, int height,
 
 /* ---- Video mode + display offset (selectable in the Settings screen) ----
  *
- * Only the two interlaced outputs are supported. Keep their historical IDs
- * so existing video.cfg files remain compatible: removed IDs 0 (240p/288p)
- * and 2 (480p) are rejected and fall back to 480i when settings are loaded. */
+ * Preserve existing video.cfg IDs; ID 2 (old 480p) remains reserved.
+ * IDs 4 and 5 are opt-in presentation diagnostics. */
 #define GSK_VIDMODE_240P  0   /* NTSC/PAL 256x240 progressive (CRT/AV)        */
 #define GSK_VIDMODE_480I  1   /* NTSC/PAL 640x480 interlaced source            */
+#define GSK_VIDMODE_480I_FRAME 4 /* SD interlaced, 640x240 source (test) */
+#define GSK_VIDMODE_480I_EXACT 5 /* SD interlaced, 640x480 exact blit (test) */
 #define GSK_VIDMODE_1080I 3   /* DTV 1280x960 4:3 window in a 1080i raster     */
 
 /* SD TV-standard policy. AUTO follows the loaded game's region; CONSOLE
