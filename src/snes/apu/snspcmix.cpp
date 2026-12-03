@@ -176,6 +176,7 @@ void SNSpcDspMix::BuildLookupTables(Uint32 nSampleRate)
 void SNSpcDspMix::Reset()
 {
 	memset(m_Channels, 0, sizeof(m_Channels));
+	m_nSampleRate = 0;
 }
 
 void SNSpcDspMix::KeyOn(Int32 iChannel)
@@ -185,8 +186,14 @@ void SNSpcDspMix::KeyOn(Int32 iChannel)
 
 	pChannel->eEnvState  = SNSPCDSP_ENVSTATE_ATTACK;
 	pChannel->nEnvCount  = 0;
+	/* Restart the envelope, BRR filter and Gaussian history even if the
+	   sample directory points to the block already being played. */
+	pChannel->iEnvelope = 0;
+	pChannel->iPhase = 14 << 16;
 	pChannel->SetBlockAddress(m_pDsp->GetSampleDir(pRegs->srcn, 0));
-	if (!pChannel->uBlockAddr) pChannel->uOldBlockAddr = 0xFFFF;
+	pChannel->uOldBlockAddr = pChannel->uBlockAddr;
+	memset(pChannel->BlockData, 0, sizeof(pChannel->BlockData));
+	pChannel->envx = pChannel->outx = 0;
     // clear endx
 	pChannel->endx		 = FALSE;
 }
@@ -241,13 +248,6 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	{
 		SNSpcEnvStateE eNewState = pChannel->eEnvState;
 
-		#if !SNSPCDSP_MIXSILENCE
-		if (!pRegs->gain)
-		{
-			return 0;
-		}
-		#endif
-
 		if (pChannel->eEnvState!=SNSPCDSP_ENVSTATE_RELEASE && pChannel->eEnvState!=SNSPCDSP_ENVSTATE_SILENCE)
 		{
 			// enforce gain modes
@@ -284,6 +284,33 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 		return 0;
 	}
 #endif
+
+	/* Fixed GAIN is sampled continuously, including zero. Zero volume
+	   must not stop BRR decoding or override an active release. */
+	if (pChannel->eEnvState == SNSPCDSP_ENVSTATE_DIRECT)
+	{
+		pChannel->iEnvelope = (pRegs->gain & 0x7f) << (SNSPCDSP_ENVELOPE_BITS - 7);
+		pChannel->nEnvCount = 0;
+		pChannel->envx = pRegs->gain & 0x7f;
+		memset(pOut, pChannel->envx, nSamples);
+		return 1;
+	}
+
+	/* Rate zero has no ticks, not a very long but finite period.
+	   Clear the local countdown so a later nonzero rate can resume. */
+	const Bool bStoppedSustain =
+		pChannel->eEnvState == SNSPCDSP_ENVSTATE_SUSTAIN && !(pRegs->adsr2 & 0x1f);
+	const Bool bStoppedGain =
+		pChannel->eEnvState >= SNSPCDSP_ENVSTATE_INCREASELINEAR &&
+		pChannel->eEnvState <= SNSPCDSP_ENVSTATE_DECREASEEXP &&
+		!(pRegs->gain & 0x1f);
+	if (bStoppedSustain || bStoppedGain)
+	{
+		pChannel->nEnvCount = 0;
+		pChannel->envx = pChannel->iEnvelope >> (SNSPCDSP_ENVELOPE_BITS - 7);
+		memset(pOut, pChannel->envx, nSamples);
+		return 1;
+	}
 
 	PROF_ENTER("SNSpcDspOutputEnvelope");
 
@@ -333,6 +360,12 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 				break;
 
 			case SNSPCDSP_ENVSTATE_SUSTAIN:
+				if (!(pRegs->adsr2 & 0x1f))
+				{
+					nEnvCount = 0;
+					nEnvRate = 1 << 16;
+					break;
+				}
 				// get sustain rate
 				nEnvRate = m_SustainTicks[pRegs->adsr2&0x1F];
 				// update envelope
@@ -415,12 +448,6 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 				}
 				break;
 
-			case SNSPCDSP_ENVSTATE_DIRECT:
-				iEnvelope = pRegs->gain << (SNSPCDSP_ENVELOPE_BITS - 7);
-				nEnvCount = 0x10000000;
-				nEnvRate  = 0;
-				break;
-
 			default:
 			case SNSPCDSP_ENVSTATE_SILENCE:
 				iEnvelope = 0;
@@ -449,12 +476,7 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	// update envx
 	pChannel->envx = iEnvelope >> (SNSPCDSP_ENVELOPE_BITS - 7);
 
-	// voice ended?
-	if (pChannel->eEnvState == SNSPCDSP_ENVSTATE_SILENCE)
-	{
-		// signal end of channel
-		pChannel->endx = TRUE;
-	}
+	// ENDX belongs to BRR end headers, not to envelope release.
 
 	PROF_LEAVE("SNSpcDspOutputEnvelope");
 	return 1;

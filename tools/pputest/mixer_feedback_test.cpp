@@ -1,8 +1,10 @@
 /* Preserve complete mixer PCM and voice feedback across PMON changes.
-   Golden hashes come from main 6c6eb4a, using synthetic BRR data only. */
+   Reference hashes updated after independently tested GAIN/KON/ENDX fixes;
+   see docs/DSP_VOICE_LIFECYCLE.md. Synthetic BRR data only. */
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 #include "types.h"
 #include "mixbuffer.h"
@@ -212,24 +214,160 @@ static bool CheckMasterMute()
     return ok;
 }
 
+// Synthetic non-ending or looping BRR; no echo and no commercial ROM.
+struct VoiceFixture
+{
+    Uint8 ram[65536] = {};
+    SNSpcDsp dsp{};
+    SNSpcDspMixFull mixer{};
+    VoiceFixture(bool loop = true)
+    {
+        dsp.SetMem(ram); dsp.SetMixer(0,&mixer); mixer.SetDsp(&dsp);
+        dsp.Reset(); mixer.Reset();
+        ram[0x1001] = ram[0x1003] = 0x20;
+        for (unsigned block=0; block<128; ++block)
+        {
+            ram[0x2000+9*block] = (loop && block==0) ? 0x87 : 0x84;
+            for (unsigned i=1; i<9; ++i)
+                ram[0x2000+9*block+i] = (Uint8)(17*i+37*block);
+        }
+        dsp.Write8(SNSPCDSP_REG_DIR,0x10);
+        dsp.Write8(SNSPCDSP_REG_VOLL,127); dsp.Write8(SNSPCDSP_REG_VOLR,127);
+        dsp.Write8(SNSPCDSP_REG_MVOLL,127); dsp.Write8(SNSPCDSP_REG_MVOLR,127);
+        dsp.Write8(SNSPCDSP_REG_PITCHHI,0x10);
+        dsp.Write8(SNSPCDSP_REG_GAIN,96);
+        dsp.Write8(SNSPCDSP_REG_FLG,0x20);
+        dsp.Write8(SNSPCDSP_REG_KON,1);
+    }
+    uint64_t Mix(int n)
+    {
+        Capture out; out.rate=32000; out.samples=n;
+        mixer.Mix(&out); dsp.UpdateFlags(&mixer);
+        return out.produced==(Uint32)n ? out.hash : 0;
+    }
+    Uint8 Env() { return dsp.Read8(SNSPCDSP_REG_ENVX); }
+};
+
+static bool CheckDirectGain()
+{
+    VoiceFixture a,b;
+    a.Mix(19); b.Mix(19);
+    a.dsp.Write8(SNSPCDSP_REG_GAIN,32);
+    a.Mix(1);
+    bool change = a.Env()==32;
+    // Give both voices identical BRR time, but mute only one.
+    b.Mix(1);
+    a.dsp.Write8(SNSPCDSP_REG_GAIN,0);
+    Capture zero;
+    for (int i=0;i<2*37;++i) zero.Add(0);
+    bool silence = a.Mix(37)==zero.hash && a.Env()==0;
+    b.Mix(37);
+    a.dsp.Write8(SNSPCDSP_REG_GAIN,96);
+    bool continuity = a.Mix(31)==b.Mix(31) && a.Env()==96;
+    std::printf("direct GAIN change/mute/continuity: %s/%s/%s\n",
+        change?"PASS":"FAIL",silence?"PASS":"FAIL",continuity?"PASS":"FAIL");
+    return change && silence && continuity;
+}
+
+static bool CheckStoppedGainRate()
+{
+    bool ok=true;
+    for (Uint8 mode : {0x80,0xA0,0xC0,0xE0})
+    {
+        VoiceFixture a;
+        a.Mix(1);
+        a.dsp.Write8(SNSPCDSP_REG_GAIN,mode);
+        a.Mix(5000);
+        if (a.Env()!=96) ok=false;
+        // Re-enabling highest rate must not inherit a thousands-sample wait.
+        a.dsp.Write8(SNSPCDSP_REG_GAIN,mode|31);
+        a.Mix(8);
+        if (a.Env()==96) ok=false;
+    }
+    std::printf("GAIN rate zero hold/resume: %s\n",ok?"PASS":"FAIL");
+    return ok;
+}
+
+static bool CheckStoppedSustain()
+{
+    VoiceFixture a;
+    a.dsp.Write8(SNSPCDSP_REG_ADSR1,0xff);
+    a.dsp.Write8(SNSPCDSP_REG_ADSR2,0x80); // 5/8 sustain, rate 0
+    a.dsp.Write8(SNSPCDSP_REG_KON,1);
+    a.Mix(4096);
+    Uint8 level=a.Env();
+    a.Mix(12000);
+    bool held=level>0 && level==a.Env();
+    a.dsp.Write8(SNSPCDSP_REG_ADSR2,0x9f);
+    a.Mix(128);
+    bool resumed=a.Env()<level;
+    std::printf("ADSR sustain rate zero hold/resume: %s/%s\n",
+        held?"PASS":"FAIL",resumed?"PASS":"FAIL");
+    return held && resumed;
+}
+
+static bool CheckRetrigger()
+{
+    VoiceFixture a,b;
+    a.Mix(29);
+    a.dsp.Write8(SNSPCDSP_REG_KON,1);
+    bool pcm = a.Mix(49)==b.Mix(49);
+    // ADSR attack should start at the same level as a fresh attack.
+    VoiceFixture c,d;
+    c.Mix(39);
+    c.dsp.Write8(SNSPCDSP_REG_ADSR1,0x83);
+    d.dsp.Write8(SNSPCDSP_REG_ADSR1,0x83);
+    c.dsp.Write8(SNSPCDSP_REG_KON,1);
+    d.dsp.Write8(SNSPCDSP_REG_KON,1);
+    c.Mix(1); d.Mix(1);
+    bool env = c.Env()==d.Env();
+    std::printf("KON restarts BRR/envelope: %s/%s\n",pcm?"PASS":"FAIL",env?"PASS":"FAIL");
+    return pcm && env;
+}
+
+static bool CheckReleaseEndx()
+{
+    VoiceFixture a(false), b(false);
+    a.Mix(19); b.Mix(19);
+    a.dsp.Write8(SNSPCDSP_REG_KOFF,1);
+    b.dsp.Write8(SNSPCDSP_REG_KOFF,1);
+    a.dsp.Write8(SNSPCDSP_REG_GAIN,0);
+    a.Mix(1); b.Mix(1);
+    bool releasing = a.Env()>0 && a.Env()<96 && a.Env()==b.Env();
+    a.Mix(300); b.Mix(300);
+    bool ended = a.Env()==0 && !(a.dsp.Read8(SNSPCDSP_REG_ENDX)&1) &&
+                 b.Env()==0 && !(b.dsp.Read8(SNSPCDSP_REG_ENDX)&1);
+    a.dsp.Write8(SNSPCDSP_REG_GAIN,127);
+    a.Mix(50);
+    bool stopped = a.Env()==0;
+    std::printf("KOFF release/ENDX/no revival: %s/%s/%s\n",
+        releasing?"PASS":"FAIL",ended?"PASS":"FAIL",stopped?"PASS":"FAIL");
+    return releasing && ended && stopped;
+}
+
 int main()
 {
-	static const Uint32 rates[] = { 32000, 44100, 48000 };
+	static const Uint32 rates[] = { 32000, 44100, 48000, 24000 };
 	static const uint64_t expected[] = {
-		UINT64_C(0x62FA954A37C83057), UINT64_C(0x0D19ED458CD96149),
-		UINT64_C(0xCD9D6A629D9DBC95)
+		UINT64_C(0xA3FC2067163528C1), UINT64_C(0x4E9EF6495094EC5A),
+		UINT64_C(0x030E2EA7475FFF79), UINT64_C(0xB6992EB49FF2FBDC)
 	};
 	int failures = CheckEchoWriteDisable() ? 0 : 1;
 	if (!CheckMasterMute()) failures++;
-	for (Uint32 i = 0; i < 3; i++)
+	if (!CheckDirectGain()) failures++;
+	if (!CheckStoppedGainRate()) failures++;
+	if (!CheckStoppedSustain()) failures++;
+	if (!CheckRetrigger()) failures++;
+	if (!CheckReleaseEndx()) failures++;
+	for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); i++)
 	{
 		uint64_t result = Exercise(rates[i]);
 		std::printf("mixer_feedback_test: rate=%u hash=%016llX\n",
 			(unsigned)rates[i], (unsigned long long)result);
 		if (result != expected[i]) failures++;
 	}
-	static const uint64_t extendedExpected[] = { UINT64_C(0xEF0951F459842211), UINT64_C(0xA1F6512DEEDC7F0A), UINT64_C(0xCEB20D72D82A1D00) };
-	for (Uint32 i = 0; i < 3; i++)
+	static const uint64_t extendedExpected[] = { UINT64_C(0x31AAB3F8E2149647), UINT64_C(0xF9E9AA0B05E476AF), UINT64_C(0xD6AEDCBA2B6A15FF), UINT64_C(0x557114783CE77A99) };
+	for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); i++)
 	{
 		uint64_t result = Exercise(rates[i], true);
 		std::printf("mixer_feedback_extended: rate=%u hash=%016llX\n",
