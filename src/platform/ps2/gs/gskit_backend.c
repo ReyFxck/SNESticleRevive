@@ -53,6 +53,7 @@ int g_GskDispOffY  = 0;
 int g_GskOverscan  = 0;   /* 0..100 shrink of display area */
 int g_GskWidescreen = 0;  /* 0 = 4:3, 1 = safe 16:9 presentation */
 int g_GskTextureFilter = 0; /* 0 = nearest/sharp, 1 = linear/smooth */
+int g_GskRasterProbe = 0;
 int g_GskScanlines = 0;     /* 0 = off, 1 = translucent scanline overlay */
 static int _gsk_vck         = 4;   /* display-offset VCK units            */
 static int _gsk_fb_width    = 640; /* active FB width                     */
@@ -147,8 +148,8 @@ void GSK_Init(int width, int height,
     switch (g_GskVideoMode)
     {
     case GSK_VIDMODE_480P:
-        /* Progressive comparison: no alternating fields, same 640x480
-           allocation as the default mode. Requires a compatible output. */
+        /* Progressive comparison: no alternating fields, 640x480
+           allocation comparable to the older field mode. Requires a compatible output. */
         _pGsGlobal->Mode      = GS_MODE_DTV_480P;
         _pGsGlobal->Interlace = GS_NONINTERLACED;
         _pGsGlobal->Field     = GS_FRAME;
@@ -212,15 +213,8 @@ void GSK_Init(int width, int height,
         _gsk_vck              = 4;
         break;
 
-    case GSK_VIDMODE_480I:
     case GSK_VIDMODE_480I_EXACT:
     case GSK_VIDMODE_480I_LEGACY:
-    default:
-        /* Unsupported or removed saved values are normalised to 480i. PAL
-           consoles emit the same source centred in their interlaced raster. */
-        if (g_GskVideoMode != GSK_VIDMODE_480I_EXACT &&
-            g_GskVideoMode != GSK_VIDMODE_480I_LEGACY)
-            g_GskVideoMode = GSK_VIDMODE_480I;
         _pGsGlobal->Mode      = _gsk_ResolveTvMode();
         _pGsGlobal->Interlace = GS_INTERLACED;
         _pGsGlobal->Field     = GS_FIELD;
@@ -233,6 +227,20 @@ void GSK_Init(int width, int height,
         _gsk_fb_width         = 640;
         _gsk_fb_height        = 480;
         _gsk_vck              = 4;
+        break;
+
+    case GSK_VIDMODE_480I:
+    default:
+        /* Keep NTSC/PAL interlaced signalling but give both fields the
+           same 240-line source grid. Never switch DISPLAY or the source
+           width on transitions between the homebrew menu and gameplay. */
+        g_GskVideoMode        = GSK_VIDMODE_480I;
+        _pGsGlobal->Mode      = _gsk_ResolveTvMode();
+        _pGsGlobal->Interlace = GS_INTERLACED;
+        _pGsGlobal->Field     = GS_FRAME;
+        _gsk_fb_width         = SD_FRAME_SOURCE_WIDTH;
+        _gsk_fb_height        = SD_FRAME_SOURCE_HEIGHT;
+        _gsk_vck              = SD_FRAME_VCK;
         break;
     }
     _gsk_active_mode = g_GskVideoMode;
@@ -285,6 +293,16 @@ void GSK_Init(int width, int height,
         _pGsGlobal->StartX += (_pGsGlobal->DW - aspect_dw) / 2;
         _pGsGlobal->MagH = 1;
         _pGsGlobal->DW   = aspect_dw;
+    }
+
+    /* Use the same centred 2560-VCK aperture as the old 640x480
+       configuration. Do not depend on SDK-dependent MAGH rounding. */
+    if (_gsk_active_mode == GSK_VIDMODE_480I)
+    {
+        const int dw = SD_FRAME_SOURCE_WIDTH * SD_FRAME_VCK;
+        _pGsGlobal->StartX += (_pGsGlobal->DW - dw) / 2;
+        _pGsGlobal->MagH = SD_FRAME_VCK - 1;
+        _pGsGlobal->DW = dw;
     }
 
     /* Capture gsKit's computed DISPLAY params as the baseline for the
@@ -356,14 +374,11 @@ void GSK_Init(int width, int height,
 
 }
 
-/* Map the 256x240 application canvas to the active presentation.
-   The UI retains its historical 640/256 = 2.5x horizontal transform.
-   In 480i gameplay we deliberately draw only 512 source pixels = exact 2x;
-   the PCRTC expands that 512-wide window to the same analogue/DTV width. */
-static int _GskIsSDInterlaced(int mode)
+/* Only the old 640-wide SD modes need a gameplay aperture switch.
+   The default uses a fixed 512-wide source for both UI and gameplay. */
+static int _GskUsesShared640Window(int mode)
 {
-    return mode == GSK_VIDMODE_480I ||
-           mode == GSK_VIDMODE_480I_LEGACY ||
+    return mode == GSK_VIDMODE_480I_LEGACY ||
            mode == GSK_VIDMODE_480I_EXACT ||
            mode == GSK_VIDMODE_480I_FRAME;
 }
@@ -373,7 +388,7 @@ static void _GskApplyRenderTransform(void)
     float sx = (float)_gsk_fb_width / (float)GSK_LOGICAL_W;
     float sy = (float)_gsk_fb_height / (float)GSK_LOGICAL_H;
 
-    if (_GskIsSDInterlaced(_gsk_active_mode) && _gsk_gameplay_view)
+    if (_GskUsesShared640Window(_gsk_active_mode) && _gsk_gameplay_view)
         sx = 2.0f;
 
     GPPrimSetTransform(sx, sy, 0.0f, 0.0f);
@@ -399,7 +414,7 @@ static void _GskApplyDisplay(void)
        after gsKit normalisation. Raising MAGH from 3 to 4 makes DISPLAY read
        2560 / (4+1) = 512 framebuffer pixels instead of 640, while keeping
        the exact same output width and leaving PAL/NTSC timing untouched. */
-    if (_GskIsSDInterlaced(_gsk_active_mode) && _gsk_gameplay_view)
+    if (_GskUsesShared640Window(_gsk_active_mode) && _gsk_gameplay_view)
         magh = 4;
 
     /* Native SNES/NES 240p aperture.
@@ -509,7 +524,8 @@ void GSK_SetGameplayViewport(int on)
     {
         /* In fixed-window mode with normal aspect, the physical display
            geometry is identical. Avoid rewriting scanout on menu toggles. */
-        if (_gsk_active_mode == GSK_VIDMODE_480I_FIXED && !g_GskWidescreen)
+        if ((_gsk_active_mode == GSK_VIDMODE_480I ||
+             _gsk_active_mode == GSK_VIDMODE_480I_FIXED) && !g_GskWidescreen)
         {
             _GskApplyRenderTransform();
             DLog("[video-viewport] fixed mode=%d game=%d scanout unchanged", _gsk_active_mode, _gsk_gameplay_view);

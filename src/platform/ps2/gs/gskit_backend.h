@@ -34,10 +34,10 @@ void GSK_Init(int width, int height,
  * Preserve existing video.cfg IDs; ID 2 (old 480p) remains reserved.
  * IDs 4 and 5 are opt-in presentation diagnostics. */
 #define GSK_VIDMODE_240P  0   /* NTSC/PAL 256x240 progressive (CRT/AV)        */
-#define GSK_VIDMODE_480I  1   /* NTSC/PAL 640x480 interlaced source            */
+#define GSK_VIDMODE_480I  1   /* NTSC/PAL interlaced, 512x240 FRAME source */
 #define GSK_VIDMODE_480I_FRAME 4 /* SD interlaced, 640x240 source (test) */
 #define GSK_VIDMODE_480I_FIXED 6 /* SD interlaced, fixed 512x480 window */
-#define GSK_VIDMODE_480I_EXACT 5 /* SD interlaced, 640x480 exact blit (test) */
+#define GSK_VIDMODE_480I_EXACT 5 /* SD interlaced, old 640x480 FIELD path */
 #define GSK_VIDMODE_480P 7 /* DTV progressive 640x480 (component/compatible display) */
 #define GSK_VIDMODE_480I_LEGACY 8 /* SD interlaced legacy screen blit control */
 #define GSK_VIDMODE_1080I 3   /* DTV 1280x960 4:3 window in a 1080i raster     */
@@ -60,12 +60,15 @@ extern int g_GskDispOffY;     /* vertical display offset   (0 = centred) */
 extern int g_GskOverscan;     /* 0..100 shrink of the display area (0 = none) */
 extern int g_GskWidescreen;   /* 0 = 4:3, 1 = safe mode-specific 16:9           */
 extern int g_GskTextureFilter;/* 0 = nearest/sharp, 1 = linear/smooth           */
+/* Volatile diagnostic only: 0 normal, 1 CPU direct-color carrier,
+   2 direct-color carrier plus framebuffer row ruler. */
+extern int g_GskRasterProbe;
 extern int g_GskScanlines;    /* 0 = off, 1 = translucent scanline overlay      */
 
 /* Switch gameplay presentation without changing the underlying video mode:
-   480i uses the exact-2x 512-source window, while 240p keeps the native
-   256x240 framebuffer and adjusts only the PCRTC aperture. The homebrew UI
-   retains each mode's normal baseline presentation. */
+   Default 480i uses a fixed 512x240 FRAME source for both views; old
+   640-wide modes switch the aperture. Native 240p adjusts only the
+   PCRTC aperture. */
 void GSK_SetGameplayViewport(int on);
 
 /* Set the display offset live (no VRAM realloc) and remember it for the

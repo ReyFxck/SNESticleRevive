@@ -3,6 +3,7 @@
 #include "screen_blit.h"
 #include "gs_black_span.h"
 #include "display_layout.h"
+#include "font_scale.h"
 
 static unsigned sample(unsigned start, unsigned end, unsigned dest, unsigned i)
 {
@@ -35,8 +36,42 @@ static void test_black_spans(void)
     printf("GS black spans: %u packet/geometry cases PASS\n",n);
 }
 
+/* Model the two fields of SD FRAME scanout: each field reads the
+   same source row grid. This verifies the intended geometry and packet
+   sampling, not physical PCRTC behaviour on a real console. */
+static void test_sd_frame(void)
+{
+    unsigned rows = 0;
+    assert(SD_FRAME_SOURCE_WIDTH * SD_FRAME_VCK == 640 * 4);
+    assert(SD_FRAME_SOURCE_HEIGHT * 2 == 480);
+    assert(SD_FRAME_SOURCE_WIDTH / 256 == 2);
+    const unsigned heights[] = {224,239,240};
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned lines = heights[i], first = lines == 240 ? 0 : 1;
+        const ScreenBlitRect rect = ScreenBlitGeometry(
+            SD_FRAME_SOURCE_WIDTH, SD_FRAME_SOURCE_HEIGHT, 512, first, lines);
+        assert(rect.height == (int)lines);
+        for (unsigned field = 0; field < 2; ++field)
+        for (unsigned y = 0; y < lines; ++y) {
+            unsigned rasterRow = 2 * (rect.y + y) + field;
+            unsigned sourceRow = rasterRow / 2 - rect.y;
+            assert(sample(rect.v0, rect.v1, rect.height, sourceRow) == first + y);
+            ++rows;
+        }
+    }
+    /* Regular fonts keep the 2x output size on both axes; old modes
+       remain unchanged. The compact font still has at least one row. */
+    assert(FontIntegerScale(1, 0, 1) == 2);
+    assert(FontIntegerScale(1, 0, 0) == 1);
+    assert(FontIntegerScale(2, 0, 0) == 2);
+    assert(FontIntegerScale(1, 1, 1) == 1);
+    assert(FontIntegerScale(2, 1, 0) == 1);
+    printf("SD FRAME: %u modelled field/texture rows, font scales PASS\n", rows);
+}
+
 int main(void)
 {
+    test_sd_frame();
     test_black_spans();
     unsigned parityCases = 0;
     for (int start=30; start<=90; ++start)
