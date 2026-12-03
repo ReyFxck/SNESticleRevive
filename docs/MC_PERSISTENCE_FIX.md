@@ -33,3 +33,19 @@ Hardware checks (use a separate, empty **formatted** card or VMC):
    L2+R2 and wait for SRAM saved; restart ROM and load the game's save.
 6. On a separate absent/unformatted card, settings must report failure
    and never format automatically.
+
+## First-save follow-up
+
+Card status is probed when explicitly saving, so a card inserted or changed
+after launch is detected. A failed first getstat is checked with directory-open
+and retried; a format classification requires consistent EFORMAT results.
+Memory-card directory creation calls fileXioMkdir directly and uses native
+directory-open to verify existing directories; stdio remains a fallback.
+If a stdio file open fails, MC data reads/writes retry through raw fileXio
+descriptors using IOP flags and checked partial transfers. A partial failed
+write is never retried by truncating the same file a second time.
+No automatic formatting or boot-time writing is introduced. The error dialog
+shows the numeric last write error; diagnostic logs include [mc-status],
+[mc-mkdir], [mc-native-write] and [mc-native-read].
+Host tests simulate positive mkdir returns, an initial failed status query,
+a confirmed unformatted card, stdio open failures and short native transfers.

@@ -28,20 +28,75 @@ struct mcIcon {
 #pragma once
 struct iox_stat_t { int mode; };
 int fileXioGetStat(const char *, iox_stat_t *);
+int fileXioDopen(const char *);
+int fileXioDclose(int);
+int fileXioMkdir(const char *, int);
+int fileXioOpen(const char *, int, ...);
+int fileXioClose(int);
+int fileXioRead(int, void *, int);
+int fileXioWrite(int, const void *, int);
 int fileXioFormat(const char *, const char *, const void *, int);
 ''')
     (p / 'fileXio_rpc.h').write_text('')
+    (p / 'io_common.h').write_text('''
+#pragma once
+#define FIO_O_RDONLY 1
+#define FIO_O_WRONLY 2
+#define FIO_O_CREAT 0x200
+#define FIO_O_TRUNC 0x400
+''')
     (p / 'fixture.cpp').write_text(r'''
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
+#include <fcntl.h>
+#include "io_common.h"
 #include "memcard.h"
 #include "fileXio.h"
 #include "audio_log.h"
 extern "C" void DLog(const char *, ...) {}
-int fileXioGetStat(const char *, iox_stat_t *) { return -1; }
+static bool transient, rejectStdio, unformatted;
+static int mkdirResult, nativeWrites;
+extern "C" FILE *__real_fopen(const char *, const char *);
+extern "C" FILE *__wrap_fopen(const char *path, const char *mode) {
+ if (rejectStdio && !strncmp(path,"mc",2)) { errno=ENOSYS; return nullptr; }
+ return __real_fopen(path,mode);
+}
+int fileXioGetStat(const char *path, iox_stat_t *) {
+ if (unformatted) return -47;
+ if (transient) { transient=false; return -EIO; }
+ struct stat st;
+ return stat(path,&st)==0 ? 0 : -errno;
+}
+int fileXioDopen(const char *path) {
+ if (unformatted) return -47;
+ int fd=open(path,O_RDONLY|O_DIRECTORY);
+ return fd<0 ? -errno : fd;
+}
+int fileXioDclose(int fd) { return close(fd); }
+int fileXioMkdir(const char *path,int mode) {
+ if (unformatted) return -47;
+ return mkdir(path,mode)==0 ? mkdirResult : -errno;
+}
+int fileXioOpen(const char *path,int flags,...) {
+ if (unformatted) return -47;
+ int hostFlags=flags & FIO_O_WRONLY ? O_WRONLY : O_RDONLY;
+ if (flags & FIO_O_CREAT) hostFlags|=O_CREAT;
+ if (flags & FIO_O_TRUNC) hostFlags|=O_TRUNC;
+ int fd=open(path,hostFlags,0666);
+ return fd<0 ? -errno : fd;
+}
+int fileXioClose(int fd) { return close(fd); }
+int fileXioRead(int fd,void *data,int bytes) {
+ int n=read(fd,data,bytes>2?2:bytes); return n<0?-errno:n;
+}
+int fileXioWrite(int fd,const void *data,int bytes) {
+ ++nativeWrites;
+ int n=write(fd,data,bytes>2?2:bytes); return n<0?-errno:n;
+}
 int fileXioFormat(const char *, const char *, const void *, int) {
  assert(false && "Never format a card implicitly");
  return -1;
@@ -54,7 +109,17 @@ int main() {
  unsigned char config[] = {1,2,3,4,5};
  char path[] = "mc0:/SNESticle/video.cfg";
  assert(!MemCardEnsureSaveDirectory("mc0:/SNESticle")); // absent card
+ assert(MemCardGetLastSaveError()<0);
  assert(!mkdir("mc0:",0777));
+ transient=true;
+ assert(MemCardGetStatus(0)==MEMCARD_STATUS_READY);
+ unformatted=true;
+ assert(MemCardGetStatus(0)==MEMCARD_STATUS_UNFORMATTED);
+ assert(!MemCardEnsureSaveDirectory("mc0:/SNESticle"));
+ assert(MemCardGetLastSaveError()==-47);
+ assert(size("mc0:/SNESticle")==-1);
+ unformatted=false;
+ mkdirResult=1; // native APIs accept any nonnegative success code
  assert(MemCardEnsureSaveDirectory("mc0:/SNESticle")); // fresh card
  assert(size("mc0:/SNESticle/icon.sys")>0);
  assert(size("mc0:/SNESticle/icon.icn")>0);
@@ -62,6 +127,14 @@ int main() {
  unsigned char read[sizeof(config)] = {};
  assert(MemCardReadFile(path,read,sizeof(read)));
  assert(!memcmp(config,read,sizeof(read)));
+ // Native file I/O when the POSIX open trampoline fails.
+ rejectStdio=true;
+ assert(MemCardWriteFile(path,config,sizeof(config)));
+ assert(nativeWrites>=3);
+ memset(read,0,sizeof(read));
+ assert(MemCardReadFile(path,read,sizeof(read)));
+ assert(!memcmp(config,read,sizeof(read)));
+ rejectStdio=false;
  // Preserve valid metadata when another subsystem saves.
  struct stat before,after;
  assert(!stat("mc0:/SNESticle/icon.icn",&before));
@@ -99,5 +172,5 @@ int main() {
     subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                     '-I'+str(p), '-I'+str(root/'src/common/base'),
                     '-I'+str(source.parent), '-I'+str(root/'src/modules/audio'),
-                    str(source), str(p/'fixture.cpp'), '-o', str(p/'fixture')], check=True)
+                    str(source), str(p/'fixture.cpp'), '-Wl,--wrap=fopen', '-o', str(p/'fixture')], check=True)
     subprocess.run([str(p/'fixture')], cwd=p, check=True)

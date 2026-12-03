@@ -26,6 +26,8 @@ void MemCardShutdown(void);
 int  MemCardCreateSave(const char *pDir, const char *pTitle, Bool bForceWrite);
 /* Prepare a directory; add browser metadata only for the emulator MC root. */
 Bool MemCardEnsureSaveDirectory(const char *pDir);
+/* Numeric result of the last directory or data write; zero means success. */
+int MemCardGetLastSaveError(void);
 Bool MemCardCheckNewCard(void);
 MemCardStatusE MemCardGetStatus(Int32 iPort);
 Bool MemCardFormat(Int32 iPort);

@@ -254,6 +254,8 @@ typedef struct
 	Int32  version;
 } VideoCfgHeaderT;
 
+static MemCardStatusE s_videoSaveStatus = MEMCARD_STATUS_ERROR;
+
 static void _VideoCfgPath(char *pOut)
 {
 	strcpy(pOut, _SramPath);
@@ -298,6 +300,10 @@ Bool VideoSettingsSave(void)
 
 	_VideoCfgPath(path);
 	BgmIOBegin();
+    /* Check at the explicit save action, not at boot: the card may have
+       been inserted or replaced since starting the emulator. */
+    s_videoSaveStatus = MemCardGetStatus(0);
+    DLog("[video-config] card status=%d", (int)s_videoSaveStatus);
     Bool saved = MemCardEnsureSaveDirectory(_SramPath) &&
                  MemCardWriteFile(path, (Uint8 *)&cfg, sizeof(cfg));
     BgmIOEnd();
@@ -1040,8 +1046,18 @@ void CVideoScreen::Input(Uint32 buttons, Uint32 trigger)
 	if (trigger & (PAD_CROSS | PAD_START))
     {
         Bool saved = VideoSettingsSave();
-        MainLoopModalPrintf(60 * 2, "%s", I18nTranslate(saved ?
-            "Settings saved." : "Settings save failed. Check memory card."));
+        if (saved)
+            MainLoopModalPrintf(60 * 2, "%s", I18nTranslate("Settings saved."));
+        else
+        {
+            char error[48];
+            snprintf(error, sizeof(error), I18nTranslate("Err %d"), MemCardGetLastSaveError());
+            const char *reason = s_videoSaveStatus == MEMCARD_STATUS_UNFORMATTED
+                ? "mc0: is not formatted"
+                : "Settings save failed. Check memory card.";
+            MainLoopModalPrintf(60 * 4, "%s\nmc0: %s",
+                I18nTranslate(reason), error);
+        }
     }
 
 	(void)buttons;
