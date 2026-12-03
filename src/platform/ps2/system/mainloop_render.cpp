@@ -445,8 +445,6 @@ void MainLoopRender()
 		}
 
 		static Float32 fColor=0.0f;
-		Float32 dx = 0.0f;
-		Float32 dy = 8.0f;
 
 		if (fColor < fDestColor)
 		{
@@ -466,30 +464,23 @@ void MainLoopRender()
 			}
 		}
 
-        PolyBlend(FALSE);
-        PolyTexture(&_OutTex);
-        /* SNES uses a 512-dot PSMCT16 carrier; NES keeps 256 RGBA32.
-           The physical gsKit mode can be 640 pixels wide, so using the
-           texture's real U range preserves SNES hires detail instead of
-           collapsing it before the final display transform. */
-        PolyUV(0,0,(Int32)_OutTex.uWidth,240);
-		PolyColor4f(fColor, fColor, fColor, 1.0f);
-
-                if (g_GskVideoMode == GSK_VIDMODE_240P && _pSystem == _pNes)
+        /* The SNES GS carrier stores visible lines at rows 1..224/239.
+           The NES carrier starts at row zero. Draw only meaningful rows,
+           centred without extending beyond the 240-line logical canvas.
+           The final GS sprite uses explicit integer XY and fixed-point UV,
+           not the legacy PolyRect half-texel convention. */
+        Uint32 firstLine = 0;
+        Uint32 lines = 240;
+        if (_pSystem == _pSnes && _OutTex.uWidth == 512)
         {
-/*
- * NES 240p overscan compensation.
- *
- * Keep the NES framebuffer at its native 256x240 size and
- * preserve a 1:1 pixel mapping. Only reposition the image
- * to compensate for CRT overscan.
- */
-PolyRect(0.0f, 5.0f, 256.0f, 240.0f);
+            firstLine = 1;
+            lines = _pSnes->GetPPU()->GetFrameVisibleLines();
+            if (lines != 224 && lines != 239) lines = 224;
         }
-        else
-        {
-PolyRect(0.0f, 7.0f, 256.0f, 240.0f);
-        }
+        const Uint32 shade = (Uint32)(fColor * 128.0f);
+        GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
+                       _OutTex.eFilter, firstLine, lines,
+                       shade | (shade << 8) | (shade << 16) | (0x80u << 24));
 
         /* Optional CRT-style scanline overlay. Kept disabled by default and
            hidden while menus are open so configuration text stays clean. */
@@ -499,8 +490,8 @@ PolyRect(0.0f, 7.0f, 256.0f, 240.0f);
             PolyTexture(NULL);
             PolyBlend(TRUE);
             PolyColor4f(0.0f, 0.0f, 0.0f, 0.32f);
-            for (y = 0; y < 120; ++y)
-                PolyRect(0.0f, 7.0f + (Float32)(y * 2), 256.0f, 1.0f);
+            for (y = 0; y < (Int32)lines; y += 2)
+                PolyRect(0.0f, (Float32)((240 - lines) / 2 + y), 256.0f, 1.0f);
         }
 
         PolyBlend(TRUE);

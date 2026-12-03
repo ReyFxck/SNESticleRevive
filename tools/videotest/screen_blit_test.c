@@ -1,0 +1,61 @@
+#include <assert.h>
+#include <stdio.h>
+#include "screen_blit.h"
+
+static unsigned sample(unsigned start, unsigned end, unsigned dest, unsigned i)
+{
+    /* GS nearest: integer pixel-centre XY, UV fixed point, floor texel. */
+    return (unsigned)(((u64)start * dest + (u64)(end-start) * i) / (16u * dest));
+}
+
+int main(void)
+{
+    unsigned cases=0, samples=0;
+    const unsigned ws[] = {256,512,640}, hs[] = {240,480};
+    const unsigned ts[] = {256,512}, visible[] = {224,239,240};
+    for (unsigned w=0; w<3; ++w)
+    for (unsigned h=0; h<2; ++h)
+    for (unsigned t=0; t<2; ++t)
+    for (unsigned n=0; n<3; ++n)
+    for (unsigned f=0; f<2; ++f)
+    {
+        unsigned dw=ws[w], height=hs[h], tw=ts[t], lines=visible[n];
+        unsigned first=lines==240?0:1, sy=height/240;
+        ScreenBlitRect r=ScreenBlitGeometry(dw,height,tw,first,lines);
+        u64 data[SCREEN_BLIT_REGS*2+2] = {0};
+        data[SCREEN_BLIT_REGS*2] = 0xf00d;
+        data[SCREEN_BLIT_REGS*2+1] = 0xbeef;
+        ScreenBlitRegisters(data, &r, 0x8000, 0x8000, 0x2600, tw,
+                            t ? 2 : 0, f, first, lines, 0x80808080);
+        assert(data[SCREEN_BLIT_REGS*2]==0xf00d && data[SCREEN_BLIT_REGS*2+1]==0xbeef);
+        assert(r.y>=0 && r.y+r.height<=(int)height);
+        assert(r.y%sy==0 && r.height==(int)(lines*sy));
+        assert(data[1]==GS_REG_TEXFLUSH && data[3]==GS_REG_TEX0_1);
+        assert((data[2]&0x3fff)==0x2600 && ((data[2]>>14)&63)==tw/64);
+        assert(data[5]==GS_REG_TEX1_1 && data[4]==(f?0x61u:1));
+        assert(data[7]==GS_REG_CLAMP_1 && (data[6]&15)==10);
+        assert(((data[6]>>24)&1023)==first && ((data[6]>>34)&1023)==first+lines-1);
+        assert(data[9]==GS_REG_PRIM && (data[8]&7)==6);
+        assert(data[13]==GS_REG_UV && data[15]==GS_REG_XYZ2);
+        assert(data[17]==GS_REG_UV && data[19]==GS_REG_XYZ2);
+        assert(data[21]==GS_REG_CLAMP_1 && data[20]==0);
+        for (unsigned y=0;y<(unsigned)r.height;++y)
+        {
+            assert(sample(r.v0,r.v1,r.height,y)==first+y/sy);
+            ++samples;
+        }
+        for (unsigned x=0;x<dw;++x)
+        {
+            unsigned tex=sample(r.u0,r.u1,dw,x);
+            assert(tex<tw);
+            if (dw%tw==0) assert(tex==x/(dw/tw));
+            ++samples;
+        }
+        ++cases;
+    }
+    /* Reproduce the old +0.5 offset on exact 2x vertical scaling: the
+       second physical row maps to the next source line. */
+    assert(sample(8,224*16+8,448,0)==0);
+    assert(sample(8,224*16+8,448,1)==1);
+    printf("GS screen blit: %u packet/geometry cases, %u samples PASS\n",cases,samples);
+}

@@ -133,6 +133,11 @@ void GSK_SyncFlip(void);
    hundreds of pixels off-screen (the frozen-menu symptom). */
 void GSK_ResetFrame(void);
 
+/* Final game/background texture: exact fixed-point UV and integer vertical
+   replication, independent of gsKit's generic sprite conversion. */
+void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
+                    Uint32 firstLine, Uint32 lines, Uint32 rgba);
+
 /* Force a TEXFLUSH next time we draw a textured prim. Used by the
    SNES blender after it overwrites texture VRAM via raw DMA. */
 void GSK_InvalidateTextureCache(void);

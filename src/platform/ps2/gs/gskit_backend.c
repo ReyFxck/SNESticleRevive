@@ -18,6 +18,7 @@
 #include "gs.h"
 #include "gskit_backend.h"
 #include "gpprim.h"
+#include "screen_blit.h"
 
 /* Legacy logical coordinate space the entire UI was written in.
    480i keeps the proven 640x480 framebuffer for the homebrew UI. During
@@ -420,7 +421,18 @@ static void _GskApplyDisplay(void)
     gs->StartY = starty;
 
     /* Re-emit DISPLAY1/2 (also folds in the user X/Y offset). */
-    gsKit_set_display_offset(gs, g_GskDispOffX * _gsk_vck, g_GskDispOffY);
+    /* The two fields must start on the same raster parity. gsKit aligns
+       StartY at init, but the overscan transform and saved Y offset can
+       undo that alignment. Progressive output keeps single-line offsets. */
+    int displayOffsetY = g_GskDispOffY;
+    if (gs->Interlace == GS_INTERLACED)
+        displayOffsetY = ((starty + displayOffsetY) & ~1) - starty;
+    gsKit_set_display_offset(gs, g_GskDispOffX * _gsk_vck, displayOffsetY);
+    printf("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d game=%d overscan=%d filter=%d\n",
+           _gsk_active_mode, gs->Interlace, gs->Field, gs->Width, gs->Height,
+           dw, dh, magh, gs->MagV, startx + g_GskDispOffX * _gsk_vck,
+           starty + displayOffsetY, _gsk_gameplay_view, g_GskOverscan,
+           g_GskTextureFilter);
     _GskApplyRenderTransform();
 }
 
@@ -647,6 +659,34 @@ void GSK_ResetFrame(void)
         gsKit_clear(gs, 0);
         gs->PrimAlphaEnable = previous_alpha;
     }
+}
+
+void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
+                    Uint32 firstLine, Uint32 lines, Uint32 rgba)
+{
+    GSGLOBAL *gs = _pGsGlobal;
+    u64 *p;
+    unsigned dstWidth;
+    ScreenBlitRect r;
+
+    if (!_gsk_initialised || !gs || !lines || lines > 240 ||
+        firstLine > 256 - lines || (width != 256 && width != 512))
+        return;
+    dstWidth = (unsigned)(GPPrimGetScaleX() * GSK_LOGICAL_W);
+    r = ScreenBlitGeometry(dstWidth, gs->Height, width, firstLine, lines);
+    /* Preserve the gsKit filter bookkeeping for subsequent UI primitives.
+       TEX0/UV/XYZ are emitted directly so the exclusive UV endpoint is
+       never shortened by a generic texture helper. Region clamp prevents
+       filtering from mixing unused rows or the opposite texture edge. */
+    gsKit_set_texfilter(gs, linear ? GS_FILTER_LINEAR : GS_FILTER_NEAREST);
+    p = (u64 *)gsKit_heap_alloc(gs, SCREEN_BLIT_REGS, SCREEN_BLIT_REGS * 16, GIF_AD);
+    if (!p)
+        return;
+    *p++ = GIF_TAG_AD(SCREEN_BLIT_REGS);
+    *p++ = GIF_AD;
+    ScreenBlitRegisters(p, &r, gs->OffsetX, gs->OffsetY, tbp, width,
+                        psm, linear, firstLine, lines, rgba);
+    _gsk_invalidate_pending = 0;
 }
 
 void GSK_InvalidateTextureCache(void)

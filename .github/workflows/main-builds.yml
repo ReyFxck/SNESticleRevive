@@ -95,6 +95,9 @@ jobs:
       - name: Verify boot origin and lazy storage policy
         run: python3 tools/test_boot_origin.py
 
+      - name: Verify GS presentation geometry and packet layout
+        run: bash tools/videotest/test_screen_blit.sh
+
       - name: Verify PPU hot-path equivalence
         run: bash tools/pputest/test_hotpath.sh
 
