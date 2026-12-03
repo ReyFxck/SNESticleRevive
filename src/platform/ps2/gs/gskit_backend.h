@@ -38,6 +38,8 @@ void GSK_Init(int width, int height,
 #define GSK_VIDMODE_480I_FRAME 4 /* SD interlaced, 640x240 source (test) */
 #define GSK_VIDMODE_480I_FIXED 6 /* SD interlaced, fixed 512x480 window */
 #define GSK_VIDMODE_480I_EXACT 5 /* SD interlaced, 640x480 exact blit (test) */
+#define GSK_VIDMODE_480P 7 /* DTV progressive 640x480 (component/compatible display) */
+#define GSK_VIDMODE_480I_LEGACY 8 /* SD interlaced legacy screen blit control */
 #define GSK_VIDMODE_1080I 3   /* DTV 1280x960 4:3 window in a 1080i raster     */
 
 /* SD TV-standard policy. AUTO follows the loaded game's region; CONSOLE

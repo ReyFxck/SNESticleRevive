@@ -84,9 +84,13 @@ void _MenuEnable(Bool bEnable)
 			/* Publish the menu state before any storage RPC. MainLoopProcess
 			   will render two frames, then run the pending save below. */
 			_bMenu = TRUE;
-			BgmMenuEnter();
 			if (_MainLoop_bAudioReady)
+			{
+				/* Stop the game stream before publishing the menu producer. */
 				Aud_Setvol(0);
+				Aud_Clearbuff();
+			}
+			BgmMenuEnter();
 
 			/* Preserve a write performed in the <30-frame checksum window. */
 			_MainLoopForceCheckSRAM();
@@ -105,9 +109,16 @@ void _MenuEnable(Bool bEnable)
 			s_sramSavePending = FALSE;
 			s_sramSaveDelay = 0;
 			_bMenu = FALSE;
-			BgmStop();
+			BgmStop(); /* joins the BGM producer lock before clearing PCM */
 			if (_MainLoop_bAudioReady)
+			{
+				/* ROM loading/menu inactivity can drain a running IOP ring.
+				   Explicitly stop and flush so gameplay starts prebuffered,
+				   not with stale menu PCM or an empty running SPU2 stream. */
+				Aud_Clearbuff();
 				Aud_Setvol(0x3FFF);
+				Aud_Play();
+			}
 		}
 	}
 }

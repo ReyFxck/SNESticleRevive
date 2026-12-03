@@ -45,7 +45,7 @@ static int       _gsk_initialised = 0;
 static int       _gsk_invalidate_pending = 0;
 
 /* Video mode + display offset (selectable in the Settings screen).
-   480i with the legacy blit is the default; tests are opt-in. */
+   480i uses the exact blit by default; legacy remains available for A/B. */
 int g_GskVideoMode  = GSK_VIDMODE_480I;
 int g_GskTvStandard = GSK_TV_STANDARD_AUTO;
 int g_GskDispOffX  = 0;
@@ -146,6 +146,17 @@ void GSK_Init(int width, int height,
     (void)interlace;
     switch (g_GskVideoMode)
     {
+    case GSK_VIDMODE_480P:
+        /* Progressive comparison: no alternating fields, same 640x480
+           allocation as the default mode. Requires a compatible output. */
+        _pGsGlobal->Mode      = GS_MODE_DTV_480P;
+        _pGsGlobal->Interlace = GS_NONINTERLACED;
+        _pGsGlobal->Field     = GS_FRAME;
+        _gsk_fb_width         = 640;
+        _gsk_fb_height        = 480;
+        _gsk_vck              = 1;
+        break;
+
     case GSK_VIDMODE_1080I:
         /* A full 1920x1080 RGBA framebuffer cannot fit in the PS2's 4 MiB
            VRAM. Use a 640x480 source and let the PCRTC double it vertically.
@@ -203,10 +214,12 @@ void GSK_Init(int width, int height,
 
     case GSK_VIDMODE_480I:
     case GSK_VIDMODE_480I_EXACT:
+    case GSK_VIDMODE_480I_LEGACY:
     default:
         /* Unsupported or removed saved values are normalised to 480i. PAL
            consoles emit the same source centred in their interlaced raster. */
-        if (g_GskVideoMode != GSK_VIDMODE_480I_EXACT)
+        if (g_GskVideoMode != GSK_VIDMODE_480I_EXACT &&
+            g_GskVideoMode != GSK_VIDMODE_480I_LEGACY)
             g_GskVideoMode = GSK_VIDMODE_480I;
         _pGsGlobal->Mode      = _gsk_ResolveTvMode();
         _pGsGlobal->Interlace = GS_INTERLACED;
@@ -350,6 +363,7 @@ void GSK_Init(int width, int height,
 static int _GskIsSDInterlaced(int mode)
 {
     return mode == GSK_VIDMODE_480I ||
+           mode == GSK_VIDMODE_480I_LEGACY ||
            mode == GSK_VIDMODE_480I_EXACT ||
            mode == GSK_VIDMODE_480I_FRAME;
 }
@@ -470,11 +484,12 @@ static void _GskApplyDisplay(void)
         displayOffsetY = 0;
     }
     gsKit_set_display_offset(gs, g_GskDispOffX * _gsk_vck, displayOffsetY);
-    DLog("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d game=%d overscan=%d filter=%d",
+    DLog("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d game=%d overscan=%d filter=%d blit=%s",
            _gsk_active_mode, gs->Interlace, gs->Field, gs->Width, gs->Height,
            dw, dh, magh, gs->MagV, startx + g_GskDispOffX * _gsk_vck,
            starty + displayOffsetY, _gsk_gameplay_view, g_GskOverscan,
-           g_GskTextureFilter);
+           g_GskTextureFilter,
+           _gsk_active_mode == GSK_VIDMODE_480I_LEGACY ? "legacy" : "exact");
     _GskApplyRenderTransform();
 }
 
@@ -539,7 +554,8 @@ int GSK_TvStandardNeedsReinit(void)
 
     if (!_gsk_initialised || !_pGsGlobal)
         return 0;
-    if (_gsk_active_mode == GSK_VIDMODE_1080I)
+    if (_gsk_active_mode == GSK_VIDMODE_1080I ||
+        _gsk_active_mode == GSK_VIDMODE_480P)
         return 0;
 
     target = _gsk_ResolveTvMode();

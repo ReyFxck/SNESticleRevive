@@ -257,6 +257,7 @@ static void Locked_Aud_Clearbuff(void)
     if (!s_ready) return;
     if (!Aud_Result(rfauds2_stop(), "stop")) return;
     if (!Aud_Result(rfauds2_flush(), "flush")) return;
+    if (!Aud_Result(rfauds2_reset_stats(), "reset stats")) return;
     s_read = s_write = s_count = s_flight_frames = 0;
     s_submitted = s_accepted = s_zero_accepts = s_partial_accepts = 0;
     s_stats_launches = s_pending_services = 0;

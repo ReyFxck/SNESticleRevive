@@ -602,6 +602,9 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
 		}
 	}
 
+    /* A different ROM may have the same sample rate: discard the previous
+       game's resampler lookahead rather than interpolating across games. */
+    _AudMix->Reset();
     _MainLoopSetSampleRate(pSystem->GetSampleRate());
 
 	if (bLoadSRAM)

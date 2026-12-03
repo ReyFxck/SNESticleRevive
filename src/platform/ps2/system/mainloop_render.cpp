@@ -464,10 +464,9 @@ void MainLoopRender()
 			}
 		}
 
-        /* Restore the pre-experiment path for the default 480i mode.
-           Keep the exact blit accessible for an A/B test in the same
-           binary (no CPU, HDMA, PPU or timing changes). */
-        if (GSK_GetActiveVideoMode() == GSK_VIDMODE_480I)
+        /* Default 480i now uses the bounded, row-centred screen sprite.
+           Retain the old path under a dedicated legacy comparison ID. */
+        if (GSK_GetActiveVideoMode() == GSK_VIDMODE_480I_LEGACY)
         {
             PolyBlend(FALSE);
             PolyTexture(&_OutTex);

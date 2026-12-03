@@ -123,6 +123,7 @@ int rfauds2_start(void)
     return 0;
 }
 int rfauds2_stop(void) { control(); running = 0; snapshot(); return 0; }
+int rfauds2_reset_stats(void) { control(); underruns = 0; snapshot(); return 0; }
 int rfauds2_flush(void)
 {
     control(); queued = read_pos = write_pos = 0; snapshot(); return 0;
@@ -285,6 +286,19 @@ int main(void)
     }
     assert(sync_controls == controls && !sync_queries);
     assert(!errors);
+    /* Menu-to-game transition: the old SPU2 stream is running and has
+       starved during ROM loading. Reset the stream and ensure that new
+       gameplay PCM does not start until the prebuffer threshold. */
+    underruns = 17;
+    Aud_Clearbuff(); Aud_Play(); reset_oracle();
+    assert(!running && !queued && Aud_GetOutputStats(&stats) && !stats.underruns);
+    enqueue(798, 0);
+    for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }
+    assert(queued == 798 && !running);
+    enqueue(3200, 0);
+    for (i = 0; i < 12; ++i) { advance(); Aud_Service(); }
+    assert(running);
+    drain();
     /* Main producer and I/O helper race at the public boundary. All mock
        protocol progress is inside that boundary during this stress phase. */
     Aud_Clearbuff(); reset_oracle();
