@@ -17,6 +17,11 @@ prefix=r'''
 #include <vector>
 #include "ps2smb.h"
 #include "mainloop_smb.h"
+#include "types.h"
+Bool MemCardEnsureSaveDirectory(const char *path) {
+ struct stat st;
+ return mkdir(path,0777)==0 || (stat(path,&st)==0 && S_ISDIR(st.st_mode));
+}
 char _MainLoop_BootDir[256]="";
 char *_MainLoop_NetConfigPaths[]={nullptr};
 static int usbEnabled,usbLoaded,sdEnabled,sdLoaded,sdLoads,smbEnabled=1;
@@ -115,5 +120,5 @@ int main() {
 '''
 with tempfile.TemporaryDirectory(prefix='smb-flow-') as tmp:
  p=Path(tmp);cpp=p/'fixture.cpp';cpp.write_text(prefix+source[source.index('enum SmbStatusE'):]+suffix)
- subprocess.run(['g++','-std=c++17','-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I'+str(root/'tools/smbtest/include'),'-I'+str(root/'src/platform/ps2/system'),str(cpp),'-o',str(p/'fixture')],check=True)
+ subprocess.run(['g++','-std=c++17','-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I'+str(root/'src/common/base'),'-I'+str(root/'tools/smbtest/include'),'-I'+str(root/'src/platform/ps2/system'),str(cpp),'-o',str(p/'fixture')],check=True)
  subprocess.run([str(p/'fixture')],cwd=p,check=True)

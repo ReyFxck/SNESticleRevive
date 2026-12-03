@@ -111,6 +111,8 @@ static const I18nPhraseT s_Phrases[] =
     { "SMB NETWORK", "REDE SMB", "RED SMB", "SMB 网络" },
     { "Save States", "ESTADOS SALVOS", "ESTADOS GUARDADOS", "存档" },
     { "Save State Location", "LOCAL DOS ESTADOS", "UBICACION DE ESTADOS", "存档位置" },
+    { "Settings saved.", "Configuracoes salvas.", "Configuracion guardada.", "设置已保存。" },
+    { "Settings save failed. Check memory card.", "Falha ao salvar. Verifique o cartao.", "Error al guardar. Compruebe la tarjeta.", "保存失败，请检查记忆卡。" },
     { "Memory Card", "CARTAO DE MEMORIA", "TARJETA DE MEMORIA", "记忆卡" },
     { "System / Tools", "SISTEMA / FERRAMENTAS", "SISTEMA / HERRAMIENTAS", "系统 / 工具" },
     { "File Menu", "MENU DE ARQUIVO", "MENU DE ARCHIVO", "文件菜单" },

@@ -37,7 +37,6 @@ extern "C" {
 
 /* mc0:/SNESticle (defined in mainloop_globals.cpp). */
 extern Char _SramPath[256];
-extern Char _MainLoop_SaveTitle[];
 extern TextureT _OutTex;
 
 #define VIDEO_ITEM_COUNT 24
@@ -261,11 +260,11 @@ static void _VideoCfgPath(char *pOut)
 	strcat(pOut, "/video.cfg");
 }
 
-void VideoSettingsSave(void)
+Bool VideoSettingsSave(void)
 {
 #if PS2_BOOT_RECOVERY
     /* Do not overwrite the user's saved video/device configuration. */
-    return;
+    return FALSE;
 #endif
 	VideoCfgT cfg;
 	char      path[300];
@@ -299,12 +298,11 @@ void VideoSettingsSave(void)
 
 	_VideoCfgPath(path);
 	BgmIOBegin();
-    struct stat st;
-    if (stat(_SramPath, &st) == 0 && S_ISDIR(st.st_mode))
-        MemCardWriteFile(path, (Uint8 *)&cfg, sizeof(cfg));
-    else if (MemCardCreateSave(_SramPath, _MainLoop_SaveTitle, FALSE) >= 0)
-        MemCardWriteFile(path, (Uint8 *)&cfg, sizeof(cfg));
-	BgmIOEnd();
+    Bool saved = MemCardEnsureSaveDirectory(_SramPath) &&
+                 MemCardWriteFile(path, (Uint8 *)&cfg, sizeof(cfg));
+    BgmIOEnd();
+    DLog("[video-config] save path=%s ok=%d", path, (int)saved);
+    return saved;
 }
 
 void VideoSettingsLoad(void)
@@ -435,6 +433,7 @@ void VideoSettingsLoad(void)
 		}
 	}
 
+	DLog("[video-config] load path=%s ok=%d", path, (int)(loaded && cfg.magic == VIDEOCFG_MAGIC));
 	if (loaded && cfg.magic == VIDEOCFG_MAGIC)
 	{
 		/* v1.0.2 allowed both SIO2 storage hooks to be saved at once.
@@ -1039,7 +1038,11 @@ void CVideoScreen::Input(Uint32 buttons, Uint32 trigger)
 		_VideoResetDefaults();
 
 	if (trigger & (PAD_CROSS | PAD_START))
-		VideoSettingsSave();
+    {
+        Bool saved = VideoSettingsSave();
+        MainLoopModalPrintf(60 * 2, "%s", I18nTranslate(saved ?
+            "Settings saved." : "Settings save failed. Check memory card."));
+    }
 
 	(void)buttons;
 }

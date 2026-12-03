@@ -62,6 +62,10 @@ int main() {
   const char *path=_MainLoop_StateManagerStorage[i].pPath;
   auto device=_MainLoopStateManagerStorageDevice(i);
   if (!_MainLoopStateManagerStorageAvailable(i)) {
+   // mass: and mass2..9 are also intentionally hidden from the menu.
+   if (i==MAINLOOP_STATEMANAGER_MASS ||
+       (i>=MAINLOOP_STATEMANAGER_MASS2 && i<=MAINLOOP_STATEMANAGER_MASS9))
+     continue;
    assert(i>=MAINLOOP_STATEMANAGER_MC2 && i<=MAINLOOP_STATEMANAGER_MC7);
    MainLoopStateSetPreferredRoot(path);
    count=_MainLoopStateBuildRoots(device,roots);

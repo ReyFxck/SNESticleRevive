@@ -108,17 +108,6 @@ static const Char *_MainLoopSramGetSystemDirectoryName()
     return _pSystem == _pNes ? "NES" : "SNES";
 }
 
-static Bool _MainLoopSramEnsureOneDir(const Char *pPath)
-{
-    struct stat Status;
-
-    if (mkdir(pPath, 0777) == 0 || errno == EEXIST)
-    {
-        return TRUE;
-    }
-    return stat(pPath, &Status) == 0 && S_ISDIR(Status.st_mode);
-}
-
 static void _MainLoopSramBuildPath(Char *pPath, Int32 nPathBytes,
                                    Bool bLegacyRoot)
 {
@@ -152,24 +141,8 @@ static Bool _MainLoopSramEnsureSystemDirectory()
 
     snprintf(Directory, sizeof(Directory), "%s/%s", _SramPath,
              _MainLoopSramGetSystemDirectoryName());
-    if (_MainLoopSramEnsureOneDir(Directory))
-    {
-        return TRUE;
-    }
-
-    /* The application save may not exist yet on a new/replaced card. Create
-       its icon-bearing root first, then retry the normal nested directory. */
-    int nCreateResult = MemCardCreateSave(
-        _SramPath,
-        _MainLoop_SaveTitle,
-        TRUE
-    );
-    if (nCreateResult < 0)
-    {
-        printf("[SRAM] MemCardCreateSave('%s') failed: %d\n",
-               _SramPath, nCreateResult);
-    }
-    return _MainLoopSramEnsureOneDir(Directory);
+    return MemCardEnsureSaveDirectory(_SramPath) &&
+           MemCardEnsureSaveDirectory(Directory);
 }
 
 static Uint32 _CalcChecksum(Uint32 *pData, Uint32 nWords)
@@ -210,12 +183,8 @@ Bool _MainLoopSaveSRAM(Bool bSync)
 
         ML_TRACE("SRAM save begin: rom='%s' bytes=%d sync=%d", _RomName, (int)nSramBytes, (int)bSync);
         ML_TRACE("SRAM save path: %s", Path);
-        printf("[SRAM] save path='%s' nBytes=%d mcsaveready=%d first16=%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X\n",
-               Path, (int)nSramBytes, (int)_MainLoop_bMCSaveReady,
-               pSRAM[0], pSRAM[1], pSRAM[2], pSRAM[3],
-               pSRAM[4], pSRAM[5], pSRAM[6], pSRAM[7],
-               pSRAM[8], pSRAM[9], pSRAM[10], pSRAM[11],
-               pSRAM[12], pSRAM[13], pSRAM[14], pSRAM[15]);
+        printf("[SRAM] save path='%s' nBytes=%d mcsaveready=%d\n",
+               Path, (int)nSramBytes, (int)_MainLoop_bMCSaveReady);
 
         if (_MainLoop_bMCSaveReady)
         {
@@ -293,7 +262,7 @@ void _MainLoopLoadSRAM()
            mc?:/SNESticle. Read that file only as a fallback. It is never
            deleted; marking SRAM dirty migrates a copy to SNES/ the next
            time the user opens the in-game menu. NES had no old SRAM. */
-        if (!bOk && _pSystem == _pSnes)
+        if (!bOk && pSRAM && _pSystem == _pSnes)
         {
             Char LegacyPath[1024];
             _MainLoopSramBuildPath(LegacyPath, sizeof(LegacyPath), TRUE);
@@ -310,12 +279,8 @@ void _MainLoopLoadSRAM()
         {
             _MainLoop_SRAMChecksum = _CalcChecksum((Uint32 *)pSRAM, nSramBytes / 4);
             ConPrint("SRAM loaded: %s\n", Path);
-            printf("[SRAM] load OK checksum=%08X first16=%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X\n",
-                   (unsigned int)_MainLoop_SRAMChecksum,
-                   pSRAM[0], pSRAM[1], pSRAM[2], pSRAM[3],
-                   pSRAM[4], pSRAM[5], pSRAM[6], pSRAM[7],
-                   pSRAM[8], pSRAM[9], pSRAM[10], pSRAM[11],
-                   pSRAM[12], pSRAM[13], pSRAM[14], pSRAM[15]);
+            printf("[SRAM] load OK checksum=%08X\n",
+                   (unsigned int)_MainLoop_SRAMChecksum);
             ML_TRACE("SRAM load checksum: %08X", (unsigned int)_MainLoop_SRAMChecksum);
         }
         else
@@ -879,7 +844,7 @@ static Bool _MainLoopStateConfigMapPath(
     return snprintf(pMapped, nMappedBytes, "%s", pPath) < nMappedBytes;
 }
 
-static void _MainLoopStateConfigEnsureParent(const Char *pPath)
+static Bool _MainLoopStateConfigEnsureParent(const Char *pPath)
 {
     Char Directory[1024];
     Char *pSlash;
@@ -887,21 +852,22 @@ static void _MainLoopStateConfigEnsureParent(const Char *pPath)
 
     if (!pPath || strlen(pPath) >= sizeof(Directory))
     {
-        return;
+        return FALSE;
     }
 
     strcpy(Directory, pPath);
     pSlash = strrchr(Directory, '/');
     if (!pSlash)
     {
-        return;
+        return TRUE;
     }
     *pSlash = 0;
     nLength = strlen(Directory);
     if (nLength > 0 && Directory[nLength - 1] != ':')
     {
-        _MainLoopStateEnsureOneDir(Directory);
+        return _MainLoopStateEnsureOneDir(Directory);
     }
+    return TRUE;
 }
 
 static Bool _MainLoopStateConfigRead(
@@ -962,7 +928,8 @@ static Bool _MainLoopStateConfigWrite(
         return FALSE;
     }
 
-    _MainLoopStateConfigEnsureParent(MappedPath);
+    if (!_MainLoopStateConfigEnsureParent(MappedPath))
+        return FALSE;
     pFile = fopen(MappedPath, "wb");
     if (!pFile)
     {
@@ -979,12 +946,9 @@ static Bool _MainLoopStateConfigWrite(
         return FALSE;
     }
 
-    snprintf(
-        _MainLoop_StateConfigPath,
-        sizeof(_MainLoop_StateConfigPath),
-        "%s",
-        pPath
-    );
+    if (pPath != _MainLoop_StateConfigPath)
+        snprintf(_MainLoop_StateConfigPath,
+                 sizeof(_MainLoop_StateConfigPath), "%s", pPath);
     return TRUE;
 }
 
@@ -1938,14 +1902,7 @@ Bool MainLoopStatePrepareBrowsePath(const Char *pPath)
 
 static Bool _MainLoopStateEnsureOneDir(const Char *pPath)
 {
-    struct stat Status;
-
-    if (mkdir(pPath, 0777) == 0 || errno == EEXIST)
-    {
-        return TRUE;
-    }
-
-    return stat(pPath, &Status) == 0 && S_ISDIR(Status.st_mode);
+    return MemCardEnsureSaveDirectory(pPath);
 }
 
 static Bool _MainLoopStateEnsureRoot(const MainLoopStateRootT *pRoot)

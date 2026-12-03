@@ -23,12 +23,14 @@ typedef enum MemCardStatusE
 
 void MemCardInit(void);
 void MemCardShutdown(void);
-int  MemCardCreateSave(char *pDir, char *pTitle, Bool bForceWrite);
+int  MemCardCreateSave(const char *pDir, const char *pTitle, Bool bForceWrite);
+/* Prepare a directory; add browser metadata only for the emulator MC root. */
+Bool MemCardEnsureSaveDirectory(const char *pDir);
 Bool MemCardCheckNewCard(void);
 MemCardStatusE MemCardGetStatus(Int32 iPort);
 Bool MemCardFormat(Int32 iPort);
 Bool MemCardReadFile(char *pPath, Uint8 *pData, Uint32 nBytes);
-Bool MemCardWriteFile(char *pPath, Uint8 *pData, Uint32 nBytes);
+Bool MemCardWriteFile(const char *pPath, const Uint8 *pData, Uint32 nBytes);
 
 #ifdef __cplusplus
 }

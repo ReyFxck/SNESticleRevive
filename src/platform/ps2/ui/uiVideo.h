@@ -25,6 +25,6 @@ public:
    VideoSettingsLoad() is called at boot (after the memory card is up)
    to populate g_GskVideoMode / g_GskDispOffX / g_GskDispOffY. */
 void VideoSettingsLoad(void);
-void VideoSettingsSave(void);
+Bool VideoSettingsSave(void);
 
 #endif

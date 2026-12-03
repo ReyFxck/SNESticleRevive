@@ -176,6 +176,12 @@ jobs:
       - name: Verify boot origin and lazy storage policy
         run: python3 tools/test_boot_origin.py
 
+      - name: Verify fresh-card persistence and storage paths
+        run: |
+          python3 tools/memcardtest/check_persistence.py
+          python3 tools/statetest/check_roots.py
+          python3 tools/smbtest/check_smb.py
+
       - name: Verify GS presentation and blank-span packets
         run: bash tools/videotest/test_screen_blit.sh
 

@@ -11,6 +11,7 @@
 #include <fileXio_rpc.h>
 #undef NEWLIB_PORT_AWARE
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -18,6 +19,7 @@
 #include "types.h"
 
 #include "memcard.h"
+#include "audio_log.h"
 
 static Uint8 _MemCard_IconData[]={
 #include "memcard_icon.inc"
@@ -94,10 +96,10 @@ Bool MemCardFormat(Int32 iPort)
    browser da BIOS (era por isso que o nome nao saia).  Cobre espaco,
    0-9, A-Z, a-z (o que o titulo usa); o resto vira '?' fullwidth.
    Retorna o numero de BYTES escritos (2 * num. de chars). */
-static int _TitleToSjis(unsigned char *pDst, const char *pSrc)
+static int _TitleToSjis(unsigned char *pDst, size_t nCapacity, const char *pSrc)
 {
 	int n = 0;
-	for (; *pSrc; pSrc++)
+	for (; *pSrc && (size_t)n + 2 < nCapacity; pSrc++)
 	{
 		unsigned char c = (unsigned char)*pSrc;
 		unsigned short sj;
@@ -114,13 +116,41 @@ static int _TitleToSjis(unsigned char *pDst, const char *pSrc)
 	return n;
 }
 
-int MemCardCreateSave(char *pDir, char *pTitle, Bool bForceWrite)
+static Bool _MemCardDirectoryExists(const char *pDir)
+{
+    struct stat st;
+    return stat(pDir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static Bool _MemCardEnsureDirectory(const char *pDir)
+{
+    if (_MemCardDirectoryExists(pDir))
+        return TRUE;
+    if (mkdir(pDir, 0777) == 0)
+        return TRUE;
+    const int error = errno;
+    /* Some drivers report existing directories via a generic error. Do not
+       treat EEXIST alone as success: a regular file can occupy this path. */
+    if (_MemCardDirectoryExists(pDir))
+        return TRUE;
+    DLog("[save-dir] failed path=%s errno=%d", pDir, error);
+    return FALSE;
+}
+
+static Bool _MemCardFileHasSize(const char *pPath, size_t bytes)
+{
+    struct stat st;
+    return stat(pPath, &st) == 0 && S_ISREG(st.st_mode) &&
+           st.st_size >= 0 && (size_t)st.st_size == bytes;
+}
+
+int MemCardCreateSave(const char *pDir, const char *pTitle, Bool bForceWrite)
 {
 	int icon_size;
 	char* icon_buffer;
 	mcIcon icon_sys;
 	char Path[256];
-	int mkRet;
+	Bool iconOK = TRUE;
 
 	static iconIVECTOR bgcolor[4] = {
 		{  68,  23, 116,  0 },
@@ -150,32 +180,19 @@ int MemCardCreateSave(char *pDir, char *pTitle, Bool bForceWrite)
 
 	if (!_MemCard_bInitialized)
 	{
-		printf("MemCard: CreateSave bail (mc not initialized)\n");
+		DLog("[save-dir] not initialized path=%s", pDir);
 		return -1;
 	}
 
-	/* mkdir() goes through iomanX -> mcman, which accepts paths of
-	   the form "mc0:/SNESticle". On a fresh card the directory does
-	   not exist and mkdir returns 0. On an already-populated card it
-	   returns -1 with errno=EEXIST, which is fine: the existing files
-	   will be overwritten below. */
-	mkRet = mkdir(pDir, 0777);
-	printf("MemCard: mkdir('%s') -> %d (errno=%d)\n",
-	       pDir, mkRet, mkRet < 0 ? errno : 0);
-
-	if (mkRet < 0 && errno != EEXIST)
+	if (!_MemCardEnsureDirectory(pDir))
 	{
-		if (!bForceWrite)
-		{
-			printf("MemCard: CreateSave bail (mkdir failed, no force)\n");
-			return -1;
-		}
+		return -1;
 	}
 
 	memset(&icon_sys, 0, sizeof(mcIcon));
-	strcpy((char *)icon_sys.head, "PS2D");
+	memcpy(icon_sys.head, "PS2D", 4);
 	/* Titulo em Shift-JIS fullwidth (obrigatorio no OSDSYS). */
-	_TitleToSjis((unsigned char *)&icon_sys.title, pTitle);
+	_TitleToSjis((unsigned char *)&icon_sys.title, sizeof(icon_sys.title), pTitle);
 	/* nlOffset = byte onde a 2a linha comeca.  "SNESticle Revive" = 16
 	   chars * 2 bytes = 32 bytes; nlOffset=32 (= fim do texto) deixa
 	   tudo numa LINHA SO' (2a linha vazia). */
@@ -189,24 +206,36 @@ int MemCardCreateSave(char *pDir, char *pTitle, Bool bForceWrite)
 	strcpy((char *)icon_sys.copy, "icon.icn");
 	strcpy((char *)icon_sys.del, "icon.icn");
 
-	sprintf(Path, "%s/icon.sys", pDir);
-	if (!MemCardWriteFile(Path, (Uint8 *)&icon_sys, sizeof(icon_sys)))
-	{
-		printf("MemCard: icon.sys write failed\n");
-		return -5;
-	}
+    /* Browser metadata is not a prerequisite for writing user data.
+       Repair missing/truncated metadata without rewriting valid icons. */
+    if (snprintf(Path, sizeof(Path), "%s/icon.sys", pDir) >= (int)sizeof(Path))
+        return -1;
+    if ((bForceWrite || !_MemCardFileHasSize(Path, sizeof(icon_sys))) &&
+        !MemCardWriteFile(Path, (Uint8 *)&icon_sys, sizeof(icon_sys)))
+        iconOK = FALSE;
 
-	icon_size = sizeof(_MemCard_IconData);
-	icon_buffer = (char *)_MemCard_IconData;
+    icon_size = sizeof(_MemCard_IconData);
+    icon_buffer = (char *)_MemCard_IconData;
+    if (snprintf(Path, sizeof(Path), "%s/icon.icn", pDir) >= (int)sizeof(Path))
+        return -1;
+    if ((bForceWrite || !_MemCardFileHasSize(Path, icon_size)) &&
+        !MemCardWriteFile(Path, (Uint8 *)icon_buffer, icon_size))
+        iconOK = FALSE;
 
-	sprintf(Path, "%s/icon.icn", pDir);
-	if (!MemCardWriteFile(Path, (Uint8 *)icon_buffer, icon_size))
-	{
-		printf("MemCard: icon.icn write failed\n");
-		return -6;
-	}
-	printf("MemCard: CreateSave OK\n");
-	return 0;
+    DLog("[save-dir] ready path=%s icons=%s", pDir, iconOK ? "ok" : "incomplete");
+    return 0;
+}
+
+Bool MemCardEnsureSaveDirectory(const char *pDir)
+{
+    if (!pDir || !*pDir)
+        return FALSE;
+    if (strlen(pDir) == strlen("mc0:/SNESticle") &&
+        pDir[0] == 'm' && pDir[1] == 'c' &&
+        pDir[2] >= '0' && pDir[2] <= '7' &&
+        !strcmp(pDir + 3, ":/SNESticle"))
+        return MemCardCreateSave(pDir, "SNESticle Revive", FALSE) == 0;
+    return _MemCardEnsureDirectory(pDir);
 }
 
 Bool MemCardCheckNewCard()
@@ -259,14 +288,14 @@ void MemCardInit()
    the partial / zero-byte reads we saw with fioRead on real hardware
    - which was the root cause of "save works but load does not". */
 
-Bool MemCardWriteFile(char *pPath, Uint8 *pData, Uint32 nBytes)
+Bool MemCardWriteFile(const char *pPath, const Uint8 *pData, Uint32 nBytes)
 {
 	FILE *fp;
 	size_t result;
 
 	if (!_MemCard_bInitialized)
 	{
-		printf("MemCard: Write skipped (not init): %s\n", pPath);
+		DLog("[save-write] not initialized path=%s", pPath);
 		return FALSE;
 	}
 
@@ -274,17 +303,17 @@ Bool MemCardWriteFile(char *pPath, Uint8 *pData, Uint32 nBytes)
 	printf("MemCard: fopen-W('%s') -> %p\n", pPath, fp);
 	if (!fp)
 	{
-		printf("MemCard: Write FAIL open: %s (errno=%d)\n", pPath, errno);
+		DLog("[save-write] open failed path=%s errno=%d", pPath, errno);
 		return FALSE;
 	}
 
-	result = fwrite(pData, 1, nBytes, fp);
-	fflush(fp);
-	fclose(fp);
-	printf("MemCard: fwrite('%s') %u/%u%s\n",
-	       pPath, (unsigned)result, (unsigned)nBytes,
-	       (result == nBytes) ? "" : " <<< MISMATCH");
-	return (result == nBytes);
+    result = fwrite(pData, 1, nBytes, fp);
+    int flushResult = fflush(fp);
+    int closeResult = fclose(fp);
+    Bool ok = result == nBytes && flushResult == 0 && closeResult == 0;
+    DLog("[save-write] path=%s bytes=%u/%u flush=%d close=%d ok=%d",
+         pPath, (unsigned)result, (unsigned)nBytes, flushResult, closeResult, (int)ok);
+    return ok;
 }
 
 Bool MemCardReadFile(char *pPath, Uint8 *pData, Uint32 nBytes)
@@ -305,14 +334,26 @@ Bool MemCardReadFile(char *pPath, Uint8 *pData, Uint32 nBytes)
 	printf("MemCard: fopen-R('%s') -> %p\n", pPath, fp);
 	if (!fp)
 	{
-		printf("MemCard: Read FAIL open: %s (errno=%d)\n", pPath, errno);
+		DLog("[save-read] open failed path=%s errno=%d", pPath, errno);
 		return FALSE;
 	}
 
-	result = fread(pData, 1, nBytes, fp);
-	fclose(fp);
-	printf("MemCard: fread('%s') %u/%u%s\n",
-	       pPath, (unsigned)result, (unsigned)nBytes,
-	       (result == nBytes) ? "" : " <<< MISMATCH");
-	return (result == nBytes);
+    /* A short/corrupt SRAM file must not partially overwrite the live
+       cartridge RAM before the caller attempts the legacy fallback. */
+    Uint8 *temporary = (Uint8 *)malloc(nBytes ? nBytes : 1);
+    if (!temporary)
+    {
+        fclose(fp);
+        return FALSE;
+    }
+    result = fread(temporary, 1, nBytes, fp);
+    int readError = ferror(fp);
+    int closeResult = fclose(fp);
+    Bool ok = result == nBytes && !readError && closeResult == 0;
+    if (ok)
+        memcpy(pData, temporary, nBytes);
+    free(temporary);
+    DLog("[save-read] path=%s bytes=%u/%u ok=%d",
+         pPath, (unsigned)result, (unsigned)nBytes, (int)ok);
+    return ok;
 }

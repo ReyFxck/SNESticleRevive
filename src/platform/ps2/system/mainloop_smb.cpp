@@ -26,6 +26,7 @@ extern "C" {
 #include "mainloop_iop.h"
 #include "mainloop_net.h"
 #include "mainloop_smb.h"
+#include "memcard.h"
 
 enum SmbStatusE
 {
@@ -429,22 +430,23 @@ static int SmbPathIsSharedConfig(const char *path)
            (strstr(path, "/SYS-CONF/") || strstr(path, "/sys-conf/"));
 }
 
-static void SmbEnsureParentDirectory(const char *path)
+static Bool SmbEnsureParentDirectory(const char *path)
 {
     char directory[512];
     char *slash;
     size_t length;
 
     if (!path || strlen(path) >= sizeof(directory))
-        return;
+        return FALSE;
     strcpy(directory, path);
     slash = strrchr(directory, '/');
     if (!slash)
-        return;
+        return TRUE;
     *slash = '\0';
     length = strlen(directory);
     if (length > 0 && directory[length - 1] != ':')
-        mkdir(directory, 0777);
+        return MemCardEnsureSaveDirectory(directory);
+    return TRUE;
 }
 
 static int SmbWriteConfigFile(const char *path, const SmbConfigT *config)
@@ -466,7 +468,8 @@ static int SmbWriteConfigFile(const char *path, const SmbConfigT *config)
 
     /* Works for mc, mass, mmce and an already mounted pfs0:. The root exists;
        only the emulator-owned SNESticle child may need to be created. */
-    SmbEnsureParentDirectory(openPath);
+    if (!SmbEnsureParentDirectory(openPath))
+        return -1;
 
     file = fopen(openPath, "wb");
     if (!file)
