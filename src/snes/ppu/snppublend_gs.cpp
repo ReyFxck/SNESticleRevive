@@ -13,6 +13,7 @@
 #include "snppurender.h"
 #include "snppublend_gs.h"
 #include "snppucolor.h"
+#include "snppudirectprobe.h"
 #include "sndbglog.h"
 
 #include <tamtypes.h>
@@ -27,6 +28,7 @@ extern "C" {
 #include "ps2mem.h"
 #include "gskit_backend.h"
 #include "gs_black_span.h"
+#include "snes_carrier.h"
 }
 
 /* RenderInfo occupies the beginning of the 16 KiB EE scratchpad. Keep a
@@ -684,8 +686,8 @@ void SNPPUBlendGS::Begin(CRenderSurface *pTarget)
     GSGifTagOpenAD();
 
 	/* gsKit's SCISSOR is sized for the display FB (256x240 in 240p),
-       not the 512x256 offscreen carrier. Reset before raw drawing. */
-    GSGifRegAD(GS_REG_SCISSOR_1, GS_SET_SCISSOR(0,511,0,255));
+       not the offscreen SNES carrier. Reset before raw drawing. */
+    GSGifRegAD(GS_REG_SCISSOR_1, GS_SET_SCISSOR(0, SNES_CARRIER_WIDTH - 1, 0, 255));
     GSGifRegAD(GS_REG_TEXCLUT,256/64);
 
 	GSGifRegAD(GS_REG_TEXA,GS_SET_TEXA(0x00,0,0x80));
@@ -854,7 +856,7 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
 		GSGifTagOpenAD();
 		GSGifRegAD(GS_REG_TEXFLUSH, 0);
 		GSGifRegAD(GS_REG_FRAME_1,
-			GS_SET_FRAME((uOutAddr/0x20), 512/64, GS_PSMCT16, 0));
+			GS_SET_FRAME((uOutAddr/0x20), (SNES_CARRIER_WIDTH/64), SNES_CARRIER_PSM, 0));
 #if SNPPUBLEND_PAL32
 		GSGifRegAD(GS_REG_TEX0_1,
 			GS_SET_TEX0(pList->uInputAddr, 256/64, GS_PSMT8, 8, 4,
@@ -868,7 +870,7 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
 		GSGifRegAD(GS_REG_XYOFFSET_1, 0);
 		GSGifTagCloseAD();
 
-		_SNPPURenderTexLineWH(0, 0, 0x80808080, 0, 512, 256, pList);
+		_SNPPURenderTexLineWH(0, 0, 0x80808080, 0, SNES_CARRIER_WIDTH, 256, pList);
 
 		GSDmaCntClose();
 		GSDmaEnd();
@@ -969,7 +971,7 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
     GSGifRegAD(GS_REG_TEXFLUSH,0);
 
     // setup frame register to point to our output texture
-	GSGifRegAD(GS_REG_FRAME_1, GS_SET_FRAME((uOutAddr/0x20),512/64,GS_PSMCT16,0 ));
+	GSGifRegAD(GS_REG_FRAME_1, GS_SET_FRAME((uOutAddr/0x20),(SNES_CARRIER_WIDTH/64),SNES_CARRIER_PSM,0 ));
 
 	// tex0_1
 	GSGifRegAD(GS_REG_TEX0_1,GS_SET_TEX0(pList->uTempAddr, 256/64, GS_PSMCT32, 8, 3,    1, 0, 0, 0, 0, 0, 0));
@@ -985,10 +987,10 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
     GSGifTagCloseAD();
 
     // render out32 = main32 * attrib
-    _SNPPURenderTexLineWH(0, 0, 0x80808080, 0, 512, 256);
+    _SNPPURenderTexLineWH(0, 0, 0x80808080, 0, SNES_CARRIER_WIDTH, 256);
 
-    // render out16 += sub32 * attrib, duplicated horizontally
-    _SNPPURenderTexLineWH(0, 1, 0x80808080, 1, 512, 256);
+    // render out16 += sub32 * attrib, scaled to the selected carrier width
+    _SNPPURenderTexLineWH(0, 1, 0x80808080, 1, SNES_CARRIER_WIDTH, 256);
 
     /* Preserve the GS state left by the legacy chain even when brightness is
        full.  Only the mathematically redundant drawing primitive is omitted. */
@@ -1001,7 +1003,7 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
     if (bApplyIntensity)
     {
         // render out32 *= intensity
-        _SNPPURenderLineW(0, 1, 512);
+        _SNPPURenderLineW(0, 1, SNES_CARRIER_WIDTH);
     }
 
     // close current dma cnt
@@ -1093,11 +1095,11 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uVramAddr, Uint32 uOutAddr)
 	}
 
 #if SNDBG_LOG
-	DLog("[snes-gs-layout] vram blend/out=%X/%X scratch render/stage=%08X/%08X bytes=%u/%u",
+	DLog("[snes-gs-layout] vram blend/out=%X/%X scratch render/stage=%08X/%08X bytes=%u/%u carrier=%ux256 psm=%u",
 		(unsigned)uVramAddr, (unsigned)uOutAddr,
 		(unsigned)PS2MEM_SCRATCHPAD, (unsigned)SNPPU_DMA_BLENDINFO_ADDR,
 		(unsigned)sizeof(SnesRender8pInfoT),
-		(unsigned)sizeof(SNPPUBlendInfoT));
+		(unsigned)sizeof(SNPPUBlendInfoT), SNES_CARRIER_WIDTH, SNES_CARRIER_PSM);
 #endif
 }
 
@@ -1122,6 +1124,28 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 		return;
 	}
 	FlushBlackLines();
+	/* Diagnostic control: bypass indexed GS texture sampling, CSM1 CLUT and
+	   multi-row sprite for direct-main lines. Use calibrated palette colors,
+	   the selected carrier and its matching raw line upload.
+	   Keep the production/colour-math path unchanged. */
+	if (g_GskRasterProbe && bDirectMain)
+	{
+		FlushDirectLines();
+		DmaSyncGIF();
+		Uint32 *pStage = (Uint32 *)SNPPU_DMA_HIRES_ADDR;
+#if SNES_CARRIER_NATIVE_HIRES
+		SnesPPUProbeExpandDirect(pStage, pInfo->uMain8, pInfo->Pal->Color32);
+#else
+        for (unsigned x = 0; x < 256; ++x)
+        {
+            unsigned i = pInfo->uMain8[x];
+            unsigned slot = (i & ~0x18u) | ((i & 0x10u) >> 1) | ((i & 8u) << 1);
+            pStage[x] = pInfo->Pal->Color32[slot];
+        }
+#endif
+		SubmitHiresLine(iLine);
+		return;
+	}
 	bFixedSub = bFixedSub && !bDirectMain;
 	if (m_nDirectLines &&
 	    (!bDirectMain || m_bPaletteDirty || m_pDmaBlendInfo != pInfo ||
@@ -1421,7 +1445,7 @@ void SNPPUBlendGS::FlushDirectLines()
 	*pList->pDirectRefCount = (Uint16)(nLines * 16u);
 	*pList->pDirectUVEnd = GS_SET_UV(256 << 4, nLines << 4);
 	Uint32 uEndY = 0x8000 + (nLines << 4);
-	*pList->pDirectXYZEnd = GS_SET_XYZ(0xA000, uEndY, 0);
+	*pList->pDirectXYZEnd = GS_SET_XYZ(SNES_CARRIER_XEND, uEndY, 0);
 	Uint128 *pChain = m_bDirectSparsePalette ?
 		BuildSparsePaletteList((PaletteT *)SNPPU_DMA_BLENDINFO_ADDR,
 			m_uDirectDirtyGroups, pList) : pList->Data;
@@ -1445,9 +1469,9 @@ static void _SNPPUBlendBuildHiresList(Uint128 *pDmaList,
 	GSDmaCntOpen();
 	_GPFifoUploadTextureTracked(
 		uOutAddr * 0x100,
-		512, 0, 0, GS_PSMCT16,
+		SNES_CARRIER_WIDTH, 0, 0, SNES_CARRIER_PSM,
 		(void *)(SNPPU_DMA_HIRES_ADDR | 0x80000000),
-		512, 1, ppTrxPos);
+		SNES_CARRIER_WIDTH, 1, ppTrxPos);
 	GSDmaCntClose();
 	GSDmaEnd();
 	GSListEnd();
@@ -1481,6 +1505,7 @@ void SNPPUBlendGS::ExecHires512(const Uint16 *pLine512, Int32 iLine)
 	Uint32 uStart = ProfCtrGetCycle();
 #endif
 	memcpy(pStage, pLine512, SNPPU_DMA_HIRES_BYTES);
+    SnesCarrierFinishHires((Uint32 *)pStage);
 #if SNDBG_LOG
 	_SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - uStart;
 #endif
@@ -1507,6 +1532,7 @@ Bool SNPPUBlendGS::ExecHiresIndexed(const Uint8 *pMain, const Uint8 *pSub,
 	Uint32 *pStage = (Uint32 *)SNPPU_DMA_HIRES_ADDR;
 	SnesPPUBuildHiresOutput32(pStage, pMain, pSub, pPalette);
 	if (pCache) memcpy(pCache, pStage, SNPPU_DMA_HIRES_BYTES);
+    SnesCarrierFinishHires(pStage);
 #if SNDBG_LOG
 	_SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - uStart;
 #endif
@@ -1566,7 +1592,7 @@ void SNPPUBlendGS::FlushBlackLines()
 #endif
 #endif
     u64 regs[GS_BLACK_SPAN_REGS * 2];
-    GSBlackSpanRegisters(regs, m_DmaList.uOutAddr, m_iBlackFirstLine, m_nBlackLines);
+    GSBlackSpanRegistersForCarrier(regs, m_DmaList.uOutAddr, m_iBlackFirstLine, m_nBlackLines, SNES_CARRIER_WIDTH, SNES_CARRIER_PSM);
     Uint128 *chain = (Uint128 *)PS2MEM_UNCACHED(m_BlackDmaList);
     GSListBegin(chain, sizeof(m_BlackDmaList) / sizeof(m_BlackDmaList[0]), NULL);
     GSDmaCntOpen();

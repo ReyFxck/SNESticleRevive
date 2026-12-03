@@ -33,6 +33,7 @@
 extern "C" {
 #include "hw.h"
 #include "gs.h"
+#include "snes_carrier.h"
 #include "gpfifo.h"
 #include "gpprim.h"
 #include "gskit_backend.h"
@@ -467,7 +468,7 @@ void MainLoopRender()
            not the UI. The backend computes an independent destination. */
         Uint32 firstLine = 0;
         Uint32 lines = 240;
-        if (_pSystem == _pSnes && _OutTex.uWidth == 512)
+        if (_pSystem == _pSnes && _OutTex.uWidth == SNES_CARRIER_WIDTH && _OutTex.eFormat == SNES_CARRIER_PSM)
         {
             firstLine = 1;
             lines = _pSnes->GetPPU()->GetFrameVisibleLines();

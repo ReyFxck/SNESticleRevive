@@ -3,6 +3,7 @@
 #include "screen_blit.h"
 #include "gs_black_span.h"
 #include "display_layout.h"
+#include "snes_carrier.h"
 
 static unsigned sample(unsigned start, unsigned end, unsigned dest, unsigned i)
 {
@@ -33,6 +34,42 @@ static void test_black_spans(void)
         ++n;
     }
     printf("GS black spans: %u packet/geometry cases PASS\n",n);
+}
+
+static void test_snes_carrier(void)
+{
+    unsigned bytes = SNES_CARRIER_PSM == GS_PSMCT32 ? 4 : 2;
+    assert(SNES_CARRIER_WIDTH * bytes == SNES_CARRIER_ROW_BYTES);
+    assert(SNES_CARRIER_ROW_BYTES * SNES_CARRIER_HEIGHT == 262144u);
+    unsigned count = 0;
+    for (unsigned color = 0; color < 65536; ++color)
+    {
+        unsigned packed = color | (color << 16);
+        unsigned want = 0x80000000u | ((color & 31u) << 3) |
+            (((color >> 5) & 31u) << 11) | (((color >> 10) & 31u) << 19);
+        assert(SnesCarrierCollapsePair(packed) == want);
+        ++count;
+    }
+    assert(SnesCarrierCollapsePair(0x7fff0000u) == 0x80787878u);
+    assert(SnesCarrierCollapsePair(0x001f7c00u) == 0x80780078u);
+    u32 row[258];
+    row[0] = 0x12345678u;
+    row[257] = 0x87654321u;
+    for (unsigned i=1; i<=256; ++i) row[i] = 0x001f001fu;
+    SnesCarrierFinishHires(row+1);
+    for (unsigned i=1; i<=256; ++i)
+        assert(row[i] == (SNES_CARRIER_NATIVE_HIRES ? 0x001f001fu : 0x800000f8u));
+    assert(row[0] == 0x12345678u && row[257] == 0x87654321u);
+    for (unsigned y=0; y<256; ++y)
+    {
+        u64 p[GS_BLACK_SPAN_REGS*2];
+        GSBlackSpanRegistersForCarrier(p,0x2580,y,1,SNES_CARRIER_WIDTH,SNES_CARRIER_PSM);
+        assert(p[0] == GS_SET_FRAME(0x2580/32,(SNES_CARRIER_WIDTH/64),SNES_CARRIER_PSM,0));
+        assert(p[2] == GS_SET_SCISSOR(0,(SNES_CARRIER_WIDTH-1),0,255));
+        assert((p[12]&65535u) == SNES_CARRIER_XEND);
+    }
+    printf("SNES carrier %ux256 PSM=%u: %u colors, row bounds, 256 clear packets PASS\n",
+           SNES_CARRIER_WIDTH,SNES_CARRIER_PSM,count);
 }
 
 static void test_game_viewport(void)
@@ -67,6 +104,7 @@ static void test_game_viewport(void)
 
 int main(void)
 {
+    test_snes_carrier();
     test_game_viewport();
     test_black_spans();
     unsigned parityCases = 0;
