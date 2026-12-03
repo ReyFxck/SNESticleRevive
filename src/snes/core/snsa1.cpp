@@ -1549,7 +1549,7 @@ Bool SNSA1::ExecuteCpuC()
 
 	if (m_Cpu.nAbortCycles != 0)
 	{
-		m_Cpu.Cycles = m_Cpu.nAbortCycles;
+		m_Cpu.Cycles += m_Cpu.nAbortCycles;
 		m_Cpu.nAbortCycles = 0;
 		return FALSE;
 	}
@@ -1574,7 +1574,7 @@ Bool SNSA1::ExecuteCpuFast()
 	m_Cpu.bRunning = FALSE;
 	if (m_Cpu.nAbortCycles != 0)
 	{
-		m_Cpu.Cycles = m_Cpu.nAbortCycles;
+		m_Cpu.Cycles += m_Cpu.nAbortCycles;
 		m_Cpu.nAbortCycles = 0;
 		return FALSE;
 	}

@@ -215,6 +215,15 @@ public:
 #endif
 		return bQueued;
 	}
+    _INLINE Bool EnqueueWritePair(Uint32 line, Uint32 addr, Uint8 low, Uint8 high)
+    {
+        const Bool queued=m_Queue.EnqueuePair(line,addr,low,high);
+#if SNDBG_LOG
+        if (queued) g_DbgPPUQueuedWrites += 2;
+#endif
+        return queued;
+    }
+
 	#endif
 	/* Sync drains even same-line queued writes. Only skip empty work. */
 	_INLINE Bool            NeedsSync(Uint32 uLine)

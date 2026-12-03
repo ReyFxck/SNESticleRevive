@@ -5,7 +5,7 @@
 
 import unittest
 
-from analyze import analyze_lines
+from analyze import analyze_lines, render_text
 
 class AnalyzeTest(unittest.TestCase):
     def test_prefixed_log_and_anomalies(self):
@@ -50,6 +50,21 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(report["stats"]["scpu_poll_vblank"], 2000)
         self.assertEqual(report["stats"]["scpu_poll_iram"], 400)
         self.assertTrue(any(x["code"] == "sa1-bus-overflow" for x in report["findings"]))
+
+    def test_perf_split(self):
+        report = analyze_lines([
+            "[snes-diag] schema=snesdiag-v1 level=2 window=30",
+            "[snes-perf-split] f=30 avg-cpu/sync/no-sync=100/20/80 avg-hdma/sync/no-sync=150/100/50 cgram-fast/total=5/10",
+            "[snes-perf-split] f=60 avg-cpu/sync/no-sync=200/40/160 avg-hdma/sync/no-sync=250/200/50 cgram-fast/total=10/20",
+            "[snes-perf-split] incomplete line",
+        ])
+        stats = report["stats"]
+        self.assertEqual(stats["perf_split_windows"], 2)
+        self.assertEqual(stats["split_hdma_sync"], 300)
+        self.assertEqual(stats["hdma_cgram_fast_bytes"], 15)
+        text = render_text(report)
+        self.assertIn("HDMA avg cycles total/nested PPU sync/no sync=200/150/50", text)
+        self.assertIn("HDMA CGRAM fast/total=15/30 (50.0%)", text)
 
     def test_missing_window_is_reported(self):
         report = analyze_lines(["ordinary emulator log\n"])

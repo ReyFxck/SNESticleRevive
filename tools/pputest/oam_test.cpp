@@ -602,25 +602,30 @@ static void CheckFixedCGRAMHDMA()
     static Uint8 mem[65536];
     for (unsigned i=0;i<sizeof(mem);++i) mem[i]=(Uint8)(i*13+9);
     unsigned cases=0;
-    for (unsigned mode : {2u,6u})
+    for (unsigned mode : {0u,2u,6u})
+    for (bool canonical : {false,true})
+    for (bool preSync : {false,true})
     for (unsigned indirect : {0u,0x40u})
     for (unsigned line : {1u,225u})
-    for (unsigned clock : {80u,84u,88u,1088u,1092u,1096u})
+    for (unsigned clock : {80u,84u,88u,1088u,1092u,1096u,1104u,1360u})
     for (unsigned start : {0u,0x20ffu,0x2100u,0x7fffu,0xffffu})
     for (unsigned cgaddr : {0u,255u})
     {
+        const unsigned bytes = mode == 0 ? 1 : 2;
         SnesPPU ppu, ref; TestRender r, rr;
         ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
         ref.SetPPURender(&rr); rr.SetPPU(&ref); ref.Reset();
         for (SnesPPU *p : {&ppu,&ref}) {
             p->Write8(0x2100,0x0f);
             p->EnqueueWrite(line,0x2121,(Uint8)cgaddr);
+            if (preSync) p->Sync(line);
         }
         r.uInternalCGRAMAddress=rr.uInternalCGRAMAddress=0x61;
         SNCpuT cpu={}; cpu.Cycles=10000; cpu.Counter[SNCPU_COUNTER_LINE]=10000+clock;
         cpu.uOpenBus=0xe3;
         for (unsigned i=0;i<8;++i) cpu.Bank[i].pMem=mem;
         SnesDMAC dma; dma.SetCPU(&cpu); dma.SetPPU(&ppu);
+        if (canonical) dma.SetCanonicalPPUWrite(SNCPUWrite8);
         SnesDMAChT &ch=dma.m_Channels[0];
         ch.dmapx=(Uint8)(mode|indirect); ch.bbadx=0x22;
         ch.a2ax=indirect?0xaaaa:start; ch.dasx=indirect?start:0x5555;
@@ -629,19 +634,23 @@ static void CheckFixedCGRAMHDMA()
         dma.ProcessHDMACh(0,line);
         g_HDMATestPPU=NULL;
         Uint8 bus=0xe3;
-        for(unsigned i=0;i<2;++i) {
+        unsigned expectedTraps=0;
+        for(unsigned i=0;i<bytes;++i) {
             Uint16 address=(Uint16)(start+i);
             if(!SnesDMAC::IsABusForbidden(address)) bus=mem[address];
+            if (!canonical || clock+i*SNCPU_CYCLE_SLOW < 1096 || ref.NeedsSync(line))
+                ++expectedTraps;
             ref.Sync(line);
             ref.WriteTimed(0x2122,bus,line,clock+i*SNCPU_CYCLE_SLOW);
         }
-        Check("HDMA CGRAM bytes",g_HDMATestWrites,2);
+        Check("HDMA CGRAM trap calls",g_HDMATestWrites,expectedTraps);
+        Check("HDMA CGRAM renderer updates",r.uCGRAMCalls,rr.uCGRAMCalls);
         Check("HDMA CGRAM content",memcmp(ppu.GetCGData(),ref.GetCGData(),512),0);
         Check("HDMA CGRAM regs",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
         Check("HDMA CGRAM bus",cpu.uOpenBus,bus);
-        Check("HDMA CGRAM clocks",cpu.Cycles,10000-2*SNCPU_CYCLE_SLOW);
-        Check("HDMA direct offset",ch.a2ax,indirect?0xaaaa:(Uint16)(start+2));
-        Check("HDMA indirect offset",ch.dasx,indirect?(Uint16)(start+2):0x5555);
+        Check("HDMA CGRAM clocks",cpu.Cycles,10000-bytes*SNCPU_CYCLE_SLOW);
+        Check("HDMA direct offset",ch.a2ax,indirect?0xaaaa:(Uint16)(start+bytes));
+        Check("HDMA indirect offset",ch.dasx,indirect?(Uint16)(start+bytes):0x5555);
         ++cases;
     }
     std::printf("HDMA CGRAM equivalence: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
@@ -787,6 +796,136 @@ static void CheckHDMAWriteFallback()
     std::printf("HDMA queue-full and mapped B-bus fallback: %s\n",g_Failures?"FAIL":"PASS");
 }
 
+static unsigned g_HDMATestReads;
+static Int32 g_HDMATestReadCycles[2];
+static Uint8 g_HDMATestReadBus[2];
+static Uint8 TestHDMAReadTrap(SNCpuT *cpu, Uint32 addr)
+{
+    unsigned n=g_HDMATestReads++;
+    if(n<2) {
+        g_HDMATestReadCycles[n]=cpu->Cycles;
+        g_HDMATestReadBus[n]=cpu->uOpenBus;
+    }
+    return (addr&1)?0x34:0x12;
+}
+static void CheckHDMAPairFallback()
+{
+    static Uint8 mem[65536];mem[0x8000]=0x12;mem[0x8001]=0x34;
+    unsigned cases=0;
+    for(bool trapped:{false,true})
+    for(unsigned freeSlots:{0u,1u,2u,3u})
+    {
+        SnesPPU ppu,ref;TestRender r,rr;ppu.SetPPURender(&r);r.SetPPU(&ppu);ppu.Reset();
+        ref.SetPPURender(&rr);rr.SetPPU(&ref);ref.Reset();
+        SNCpuT cpu={};cpu.Cycles=10000;cpu.uOpenBus=0x77;
+        cpu.Bank[0x8000>>SNCPU_BANK_SHIFT].pMem=trapped?NULL:mem;
+        cpu.Bank[0x8000>>SNCPU_BANK_SHIFT].pReadTrapFunc=TestHDMAReadTrap;
+        cpu.Bank[0x2100>>SNCPU_BANK_SHIFT].pWriteTrapFunc=SNCPUWrite8;
+        SnesDMAC dma;dma.SetCPU(&cpu);dma.SetPPU(&ppu);
+        SnesDMAChT &ch=dma.m_Channels[0];
+        ch.dmapx=2;ch.bbadx=0x0d;ch.a2ax=0x8000;
+        unsigned prefill=SNPPU_QUEUE_SIZE-freeSlots;
+        for(unsigned j=0;j<prefill;++j)
+            Check("HDMA pair queue setup",ppu.EnqueueWrite(1,0x2121,(Uint8)j),TRUE);
+        ref.Write8(0x2121,(Uint8)(prefill-1));
+        ref.Write8(0x210d,0x12);ref.Write8(0x210d,0x34);
+        g_HDMATestPPU=&ppu;g_HDMATestLine=1;g_HDMATestWrites=g_HDMATestReads=0;
+        dma.ProcessHDMACh(0,1);ppu.Sync(2);g_HDMATestPPU=NULL;
+        Check("HDMA pair register ordering",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
+        Check("HDMA pair clocks",cpu.Cycles,9984);
+        Check("HDMA pair final bus",cpu.uOpenBus,0x34);
+        Check("HDMA pair offset",ch.a2ax,0x8002);
+        Check("HDMA pair source traps",g_HDMATestReads,trapped?2:0);
+        Check("HDMA pair queue fallback writes",g_HDMATestWrites,freeSlots<2?1:0);
+        if(trapped) {
+            Check("first read clock",g_HDMATestReadCycles[0],10000);
+            Check("second read clock",g_HDMATestReadCycles[1],9992);
+            Check("first read bus",g_HDMATestReadBus[0],0x77);
+            Check("second read bus",g_HDMATestReadBus[1],0x12);
+        }
+        ++cases;
+    }
+    std::printf("HDMA pair near-full/trapped fallback: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
+static void CheckDMASyncAlignment()
+{
+    unsigned cases=0;
+    for (unsigned speed : {0u,6u,8u,12u,255u})
+    for (Uint32 clocks : {0u,1u,2u,6u,8u,12u,18u,65535u,0xffffffffu})
+    {
+        unsigned actual = (speed==6 || speed==12) ? speed : 8;
+        Check("DMA end alignment", SnesDMAC::CalcEndSync(clocks,speed),
+              actual - (clocks % actual));
+        Check("DMA start alignment",SnesDMAC::CalcStartSync(clocks),
+              8u-(clocks % 8u));
+        ++cases;
+    }
+    std::printf("DMA alignment: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
+// Independent table oracle: $01-$80 transfer once then wait, $81-$ff
+// transfer on each line; $00 terminates. See SNESdev DMA register docs.
+static void CheckHDMATableCounters()
+{
+    static Uint8 mem[65536];
+    unsigned cases=0, scanlines=0;
+    for (unsigned indirect : {0u,0x40u})
+    for (unsigned counter=1;counter<=255;++counter)
+    {
+        memset(mem,0,sizeof mem);
+        const unsigned lines=counter==0x80?128:(counter&0x7f);
+        const bool repeat=counter>0x80;
+        const unsigned xfers=repeat?lines:1;
+        const unsigned table=0x1000, data=0x1800;
+        mem[table]=(Uint8)counter;
+        if (indirect) {
+            mem[table+1]=(Uint8)data;mem[table+2]=(Uint8)(data>>8);
+            mem[table+3]=0;mem[table+4]=0x5a;
+            for(unsigned j=0;j<xfers;++j) mem[data+j]=(Uint8)(j+1);
+        } else {
+            for(unsigned j=0;j<xfers;++j) mem[table+1+j]=(Uint8)(j+1);
+            mem[table+1+xfers]=0;
+        }
+        SnesPPU ppu;TestRender r;ppu.SetPPURender(&r);r.SetPPU(&ppu);ppu.Reset();
+        SNCpuT cpu={};
+        for(unsigned j=0;j<8;++j){cpu.Bank[j].pMem=mem;cpu.Bank[j].uBankCycle=8;}
+        SnesDMAC dma;dma.SetCPU(&cpu);dma.SetPPU(&ppu);dma.SetHDMAEnable(1);
+        SnesDMAChT &ch=dma.m_Channels[0];
+        ch.dmapx=(Uint8)indirect;ch.bbadx=0x0d;ch.a1tx=table;
+        cpu.Cycles=10000;cpu.Counter[SNCPU_COUNTER_TOTAL]=10000;
+        dma.BeginHDMA();
+        Check("HDMA initial table pointer",ch.a2ax,table+(indirect?3:1));
+        Check("HDMA initial counter",ch.ntlrx,counter);
+        Check("HDMA init clocks",cpu.Cycles,10000-(indirect?48:32));
+        if (indirect) Check("HDMA initial indirect pointer",ch.dasx,data);
+        unsigned done=0;
+        for(unsigned line=0;line<lines;++line)
+        {
+            const bool transfer=repeat || line==0;
+            const bool last=line+1==lines;
+            done+=transfer;
+            cpu.Cycles=10000;cpu.Counter[SNCPU_COUNTER_TOTAL]=10000;
+            dma.ProcessHDMA(line);
+            const unsigned clocks=8+8+8+(transfer?8:0)+(last&&indirect?8:0)+8;
+            Check("HDMA per-line clocks",cpu.Cycles,10000-clocks);
+            Check("HDMA table pointer",ch.a2ax,table+(indirect?3:1+done)+(last?(indirect?2:1):0));
+            Check("HDMA line counter",ch.ntlrx,last?0:(Uint8)(counter-line-1));
+            Check("HDMA completion bit",dma.m_HDMAEnded&1,last?1:0);
+            if(indirect) Check("HDMA indirect pointer",ch.dasx,last?0x5a00:data+done);
+            ++scanlines;
+        }
+        // Rewriting the enable bit cannot revive a completed channel.
+        dma.SetHDMAEnable(0);dma.SetHDMAEnable(1);
+        cpu.Cycles=10000;
+        dma.ProcessHDMA(lines);
+        Check("HDMA ended channel stays idle",cpu.Cycles,10000);
+        ++cases;
+    }
+    std::printf("HDMA repeat/stop/table oracle: %u cases, %u scanlines %s\n",
+                cases,scanlines,g_Failures?"FAIL":"PASS");
+}
+
 static void CheckHDMAArbitration()
 {
     static Uint8 mem[65536];
@@ -857,7 +996,10 @@ int main(int argc, char **argv)
     CheckFixedScrollHDMA();
     CheckHDMAAllModes();
     CheckHDMAWriteFallback();
+    CheckHDMAPairFallback();
     CheckHDMAArbitration();
+    CheckDMASyncAlignment();
+    CheckHDMATableCounters();
     CheckMode7Mosaic();
     CheckSyncGuard();
     if (argc == 2 && !std::strcmp(argv[1], "--vram-hotpath"))

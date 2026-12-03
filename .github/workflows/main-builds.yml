@@ -115,6 +115,9 @@ jobs:
           bash tools/cputest/build.sh
           tools/cputest/cpu_test </dev/null
 
+      - name: Verify CPU and HDMA diagnostic splitter
+        run: python3 -m unittest discover -s tools/snesdiag -p test_analyze.py
+
       - name: Verify SA-1 and SuperFX host regressions
         run: |
           bash tools/sa1test/build.sh

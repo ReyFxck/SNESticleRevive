@@ -98,6 +98,20 @@ def analyze_lines(lines: Iterable[str]) -> Dict[str, object]:
                     perf_sum[key] += value
                     perf_count[key] += 1
                     perf_max[key] = max(perf_max[key], value)
+        elif tag == "[snes-perf-split]":
+            cpu = _tuple(payload, "avg-cpu/sync/no-sync", 3)
+            hdma = _tuple(payload, "avg-hdma/sync/no-sync", 3)
+            cgram = _tuple(payload, "cgram-fast/total", 2)
+            if cpu and hdma and cgram:
+                stats["perf_split_windows"] += 1
+                stats["hdma_paired_bytes"] += _uint(payload, "paired-bytes") or 0
+                for name, value in zip(
+                    ("split_cpu_total", "split_cpu_sync", "split_cpu_no_sync",
+                     "split_hdma_total", "split_hdma_sync", "split_hdma_no_sync",
+                     "hdma_cgram_fast_bytes", "hdma_cgram_total_bytes"),
+                    cpu + hdma + cgram,
+                ):
+                    stats[name] += value
         elif tag == "[snes-sa1-hot]":
             calls = _tuple(payload, "advance/noadvance/samples", 3)
             times = _tuple(payload, "sample-cycles bus/step/irq", 3)
@@ -215,6 +229,19 @@ def render_text(report: Dict[str, object]) -> str:
                 f"{item['name']} avg {item['average_percent']:.1f}% max {item['max_percent']}%" for item in hotspots[:4]
             )
         )
+    if stats.get("perf_split_windows"):
+        n = stats["perf_split_windows"]
+        for group in ("cpu", "hdma"):
+            totals = [stats[f"split_{group}_{key}"] for key in ("total", "sync", "no_sync")]
+            share = 100 * totals[1] / totals[0] if totals[0] else 0
+            lines.append(f"{group.upper()} avg cycles total/nested PPU sync/no sync=" +
+                         "/".join(f"{v/n:.0f}" for v in totals) +
+                         f" (nested sync {share:.1f}%; not fully exclusive)")
+        total = stats["hdma_cgram_total_bytes"]
+        fast = stats["hdma_cgram_fast_bytes"]
+        lines.append(f"HDMA CGRAM fast/total={fast}/{total}" +
+                     (f" ({100*fast/total:.1f}%)" if total else ""))
+        lines.append(f"HDMA bytes admitted as a mapped pair={stats.get('hdma_paired_bytes', 0)}")
     if stats.get("sa1_samples"):
         count = stats["sa1_samples"]
         lines.append(f"SA-1 sync advance/noadvance={stats['sa1_advance']}/{stats['sa1_noadvance']} samples={count}; mean sampled cycles bus/step/irq=" + "/".join(f"{stats[k]/count:.1f}" for k in ("sa1_bus_cycles", "sa1_step_cycles", "sa1_irq_cycles")))

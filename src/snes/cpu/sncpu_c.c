@@ -332,7 +332,7 @@ static void _SNCPUSA1TakenBranch(SNCpuT *pCpu, Uint32 uPC)
 				(_TailCycles) * SNCPU_CYCLE_FAST;               \
 			if (nRemain > 0)                                   \
 			{                                                   \
-				pCpu->nAbortCycles = nRemain;                    \
+				pCpu->nAbortCycles = pCpu->Cycles;                    \
 				pCpu->Cycles = 0;                                \
 			}                                                   \
 		}                                                     \
@@ -573,13 +573,15 @@ static Uint16 _SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
 	return  uData;
 }
 
+/* Charge each bus cycle before its own read/write, not all up front.
+   I/O traps can observe H/V, math-unit deadlines and the machine clock. */
 static Uint16 _SNCPURead16Wrap16(SNCpuT *pCpu, Uint32 Addr)
 {
 	Uint32 uAddr1 = (Addr & 0xFF0000) | ((Addr + 1) & 0xFFFF);
 	Uint32 uData;
 	SNCPU_SUBMEMCYCLES(Addr, 1);
-	SNCPU_SUBMEMCYCLES(uAddr1, 1);
 	uData = __SNCPURead8(pCpu, Addr);
+	SNCPU_SUBMEMCYCLES(uAddr1, 1);
 	uData |= __SNCPURead8(pCpu, uAddr1) << 8;
 	return (Uint16)uData;
 }
@@ -593,8 +595,8 @@ static Uint16 _SNCPURead16DPX(SNCpuT *pCpu, Uint32 Addr)
     if ((Addr & 0xFF) == 0xFF && pCpu->Regs.rE)
         hi = Addr & 0xFF00;
     SNCPU_SUBMEMCYCLES(Addr, 1);
-    SNCPU_SUBMEMCYCLES(hi, 1);
     Uint32 data = __SNCPURead8(pCpu, Addr);
+    SNCPU_SUBMEMCYCLES(hi, 1);
     data |= __SNCPURead8(pCpu, hi) << 8;
     return (Uint16)data;
 }
@@ -605,10 +607,10 @@ static Uint32 _SNCPURead24Wrap16(SNCpuT *pCpu, Uint32 Addr)
 	Uint32 uAddr2 = (Addr & 0xFF0000) | ((Addr + 2) & 0xFFFF);
 	Uint32 uData;
 	SNCPU_SUBMEMCYCLES(Addr, 1);
-	SNCPU_SUBMEMCYCLES(uAddr1, 1);
-	SNCPU_SUBMEMCYCLES(uAddr2, 1);
 	uData = __SNCPURead8(pCpu, Addr);
+	SNCPU_SUBMEMCYCLES(uAddr1, 1);
 	uData |= __SNCPURead8(pCpu, uAddr1) << 8;
+	SNCPU_SUBMEMCYCLES(uAddr2, 1);
 	uData |= __SNCPURead8(pCpu, uAddr2) << 16;
 	return uData;
 }
@@ -620,8 +622,8 @@ static Uint16 _SNCPURead16DP(SNCpuT *pCpu, Uint32 Addr, Uint32 uWrap)
 	Uint32 uAddr1 = ((Addr + 1) & uMask) | uBase;
 	Uint32 uData;
 	SNCPU_SUBMEMCYCLES(Addr, 1);
-	SNCPU_SUBMEMCYCLES(uAddr1, 1);
 	uData = __SNCPURead8(pCpu, Addr);
+	SNCPU_SUBMEMCYCLES(uAddr1, 1);
 	uData |= __SNCPURead8(pCpu, uAddr1) << 8;
 	return (Uint16)uData;
 }
@@ -657,8 +659,8 @@ static Uint16 _SNCPUFetch16(SNCpuT *pCpu, Uint32 Addr)
 	Uint32 uData, uAddr1;
 	uAddr1 = (Addr & 0xFF0000) | ((Addr + 1) & 0xFFFF);
 	SNCPU_SUBMEMCYCLES(Addr,1);
-	SNCPU_SUBMEMCYCLES(uAddr1,1);
 	uData =  __SNCPUFetch8(pCpu, Addr);
+	SNCPU_SUBMEMCYCLES(uAddr1,1);
 	uData|= (__SNCPUFetch8(pCpu, uAddr1)<<8);
 	return  uData;
 }
@@ -669,10 +671,10 @@ static Uint32 _SNCPUFetch24(SNCpuT *pCpu, Uint32 Addr)
 	uAddr1 = (Addr & 0xFF0000) | ((Addr + 1) & 0xFFFF);
 	uAddr2 = (Addr & 0xFF0000) | ((Addr + 2) & 0xFFFF);
 	SNCPU_SUBMEMCYCLES(Addr,1);
-	SNCPU_SUBMEMCYCLES(uAddr1,1);
-	SNCPU_SUBMEMCYCLES(uAddr2,1);
 	uData = (__SNCPUFetch8(pCpu, Addr+0) << 0);
+	SNCPU_SUBMEMCYCLES(uAddr1,1);
 	uData|= (__SNCPUFetch8(pCpu, uAddr1) << 8);
+	SNCPU_SUBMEMCYCLES(uAddr2,1);
 	uData|= (__SNCPUFetch8(pCpu, uAddr2) << 16);
 	return  uData;
 }
@@ -717,8 +719,8 @@ static void _SNCPUWrite16Wrap16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 {
 	Uint32 uAddr1 = (Addr & 0xFF0000) | ((Addr + 1) & 0xFFFF);
 	SNCPU_SUBMEMCYCLES(Addr, 1);
-	SNCPU_SUBMEMCYCLES(uAddr1, 1);
 	__SNCPUWrite8(pCpu, Addr, Data);
+	SNCPU_SUBMEMCYCLES(uAddr1, 1);
 	__SNCPUWrite8(pCpu, uAddr1, Data >> 8);
 }
 

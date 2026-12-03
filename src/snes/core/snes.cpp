@@ -83,6 +83,11 @@ static Uint64 g_TmgWinSumObjFetch = 0;
 static Uint64 g_TmgWinSumObjDraw = 0;
 static Uint64 g_TmgWinSumHDMAData = 0;
 static Uint64 g_TmgWinSumHDMATable = 0;
+// Nested SyncPPU cycles, attributed to the caller without extra Count reads.
+static Uint64 g_TmgWinSumCPUSync = 0;
+static Uint64 g_TmgWinSumHDMASync = 0;
+static Uint32 g_TmgCycCPUSync = 0;
+static Uint32 g_TmgCycHDMASync = 0;
 static Int32  g_TmgIrqLineMin = 9999;
 static Int32  g_TmgIrqLineMax = -1;
 static Uint32 g_TmgIrqCount   = 0;   // total de H-IRQs na janela
@@ -168,6 +173,8 @@ Uint32 g_DbgDMAMaxBytes = 0;
 Uint32 g_DbgDMAModes[8] = {0,0,0,0,0,0,0,0};
 Uint32 g_DbgHDMAScrollBytes = 0;
 Uint32 g_DbgHDMACGRAMBytes = 0;
+Uint32 g_DbgHDMACGRAMFastBytes = 0;
+Uint32 g_DbgHDMAPairedWrites = 0;
 Uint32 g_DbgHDMAWindowColorBytes = 0;
 Uint32 g_DbgHDMAOtherBytes = 0;
 Uint32 g_DbgPPUQueuedWrites = 0;
@@ -307,6 +314,7 @@ static void SnesDbgResetWindow(void)
 	g_TmgWinSumObjDraw = 0;
 	g_TmgWinSumHDMAData = 0;
 	g_TmgWinSumHDMATable = 0;
+	g_TmgWinSumCPUSync = g_TmgWinSumHDMASync = 0;
 	g_TmgDspRd = 0;
 	g_TmgDspWr = 0;
 	g_TmgIrqCount = 0;
@@ -355,6 +363,8 @@ static void SnesDbgResetWindow(void)
 	memset(g_DbgDMAModes, 0, sizeof(g_DbgDMAModes));
 	g_DbgHDMAScrollBytes = 0;
 	g_DbgHDMACGRAMBytes = 0;
+	g_DbgHDMACGRAMFastBytes = 0;
+	g_DbgHDMAPairedWrites = 0;
 	g_DbgHDMAWindowColorBytes = 0;
 	g_DbgHDMAOtherBytes = 0;
 	g_DbgPPUQueuedWrites = 0;
@@ -1478,6 +1488,7 @@ SnesSystem::SnesSystem()
 	// setup dma controller
 	m_DMAC.SetCPU(&m_Cpu);
 	m_DMAC.SetPPU(&m_PPU);
+    m_DMAC.SetCanonicalPPUWrite(Write2000);
 	m_DMAC.SetSDD1(&m_SDD1);
 	m_DMAC.SetSA1(&m_SA1);
 
@@ -1789,7 +1800,7 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
     m_Cpu.Regs.rPC=pc;
     m_Cpu.bRunning=FALSE;
     if (m_Cpu.nAbortCycles) {
-        m_Cpu.Cycles=m_Cpu.nAbortCycles;
+        m_Cpu.Cycles+=m_Cpu.nAbortCycles;
         m_Cpu.nAbortCycles=0;
     }
     return TRUE;
@@ -2287,6 +2298,7 @@ void SnesSystem::ExecuteLine()
     // execute CPU during scanline
 #if SNDBG_LOG
 	Uint32 _tCPU = ProfCtrGetCycle();
+	Uint32 _syncBeforeCPU = g_TmgCycPPUSync;
 #endif
     /* The software pixel width (1024 clocks) is not a CPU-visible event.
        For plain carts without dynamic IRQ rescheduling, execute the continuous
@@ -2302,6 +2314,7 @@ void SnesSystem::ExecuteLine()
     }
 #if SNDBG_LOG
 	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
+	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
 #endif
 
 	// A free-running SA-1 can raise an interrupt without an S-CPU access.
@@ -2314,12 +2327,14 @@ void SnesSystem::ExecuteLine()
 
 #if SNDBG_LOG
 	_tCPU = ProfCtrGetCycle();
+	_syncBeforeCPU = g_TmgCycPPUSync;
 #endif
 	/* Mesen2 schedules HDMA at H=276 (1104 master clocks), eight clocks
 	   after HBlank begins. This matters for timed PPU/CGRAM/OAM ports. */
 	ExecuteTimedSlice(nToHDMA, nHIRQCycles, nLineClock);
 #if SNDBG_LOG
 	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
+	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
 #endif
 
     // are we not in vblank?
@@ -2328,22 +2343,26 @@ void SnesSystem::ExecuteLine()
         // perform HDMA
 #if SNDBG_LOG
 		Uint32 _tHDMA = ProfCtrGetCycle();
+		Uint32 _syncBeforeHDMA = g_TmgCycPPUSync;
 #endif
         SNTARGET_BEGIN(_targetHDMA);
         m_DMAC.ProcessHDMA(m_uLine);
         SNTARGET_END(HDMA, _targetHDMA);
 #if SNDBG_LOG
 		g_TmgCycHDMA += ProfCtrGetCycle() - _tHDMA;
+		g_TmgCycHDMASync += g_TmgCycPPUSync - _syncBeforeHDMA;
 #endif
     }
 
     // execute CPU for the remainder of HBlank
 #if SNDBG_LOG
 	_tCPU = ProfCtrGetCycle();
+	_syncBeforeCPU = g_TmgCycPPUSync;
 #endif
     ExecuteTimedSlice(nAfterHDMA, nHIRQCycles, nLineClock);
 #if SNDBG_LOG
 	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
+	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
 #endif
 
 	// Bring the SA-1 to the exact end of the scanline. Shared register,
@@ -2459,6 +2478,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	g_TmgCycObjDraw = 0;
 	g_TmgCycHDMAData = 0;
 	g_TmgCycHDMATable = 0;
+	g_TmgCycCPUSync = g_TmgCycHDMASync = 0;
 	#if SNDBG_DEEP
 	g_DbgFrameBaseOAM = g_DbgOAMWrites;
 	g_DbgFrameBaseVRAM = g_DbgVRAMWrites;
@@ -2662,6 +2682,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 		g_TmgWinSumObjDraw += g_TmgCycObjDraw;
 		g_TmgWinSumHDMAData += g_TmgCycHDMAData;
 		g_TmgWinSumHDMATable += g_TmgCycHDMATable;
+		g_TmgWinSumCPUSync += g_TmgCycCPUSync;
+		g_TmgWinSumHDMASync += g_TmgCycHDMASync;
 		if (cyc < g_TmgWinMinCyc) g_TmgWinMinCyc = cyc;
 		if (cyc > g_TmgWinMaxCyc) g_TmgWinMaxCyc = cyc;
 		if (SnesDbgFrameIsSlow(cyc, uBudget))
@@ -2889,6 +2911,22 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)pCPU, (unsigned)pPPU, (unsigned)pSA1, (unsigned)pGSU,
 				(unsigned)pAPU, (unsigned)pMix, (unsigned)pMDMA,
 				(unsigned)pHDMA);
+            // Exclusive here means only "excluding nested SyncPPU"; CPU
+            // still includes MDMA, interrupt service and other device work.
+            const Uint64 cpuNoSync = g_TmgWinSumCPU >= g_TmgWinSumCPUSync ?
+                g_TmgWinSumCPU - g_TmgWinSumCPUSync : 0;
+            const Uint64 hdmaNoSync = g_TmgWinSumHDMA >= g_TmgWinSumHDMASync ?
+                g_TmgWinSumHDMA - g_TmgWinSumHDMASync : 0;
+            DLog("[snes-perf-split] f=%u avg-cpu/sync/no-sync=%u/%u/%u avg-hdma/sync/no-sync=%u/%u/%u cgram-fast/total=%u/%u paired-bytes=%u",
+                (unsigned)g_TmgFrameNo,
+                (unsigned)(g_TmgWinSumCPU / g_TmgWinFrames),
+                (unsigned)(g_TmgWinSumCPUSync / g_TmgWinFrames),
+                (unsigned)(cpuNoSync / g_TmgWinFrames),
+                (unsigned)(g_TmgWinSumHDMA / g_TmgWinFrames),
+                (unsigned)(g_TmgWinSumHDMASync / g_TmgWinFrames),
+                (unsigned)(hdmaNoSync / g_TmgWinFrames),
+                (unsigned)g_DbgHDMACGRAMFastBytes, (unsigned)g_DbgHDMACGRAMBytes,
+                (unsigned)g_DbgHDMAPairedWrites);
 			DLog("[snes-render] bg+compose=%u%% mode7=%u%% obj=%u%% blend=%u%% dsp=%u/%u hirq=%d..%d n=%u rearm/instant=%u/%u",
 				(unsigned)pPPUOther, (unsigned)pM7, (unsigned)pObj,
 				(unsigned)pBlend,

@@ -48,6 +48,137 @@ extern "C" void SNCPU_TRAPFUNC TestOpenBusWrite(SNCpuT *cpu, Uint32, Uint8)
 	g_TrapObservedBus = cpu->uOpenBus;
 }
 
+static bool CheckSoftReset(SNCpuT *cpu, Uint8 *memory)
+{
+    bool ok = true;
+    memory[SNCPU_VECTOR_RESET] = 0x34;
+    memory[SNCPU_VECTOR_RESET+1] = 0x82;
+    for (unsigned i=0;i<256;++i)
+    {
+        cpu->Regs.rA.w = 0x4321;
+        cpu->Regs.rX.w = (Uint16)(0x8000 | i);
+        cpu->Regs.rY.w = (Uint16)(0xff00 | (255-i));
+        cpu->Regs.rS.w = (Uint16)(0x4200 | i);
+        cpu->Regs.rDP = 0x1234;
+        cpu->Regs.rDB = 0x7e0000;
+        cpu->Regs.rPC = 0x123456;
+        cpu->Regs.rP = 0xff;
+        cpu->Regs.rE = 0;
+        cpu->uSignal = SNCPU_SIGNAL_IRQ | SNCPU_SIGNAL_NMIEDGE;
+        cpu->nAbortCycles = 42;
+        cpu->uNmiDmaDelay = 24;
+        cpu->uIrqPending = 1;
+        SNCPUReset(cpu,FALSE);
+        ok &= cpu->Regs.rDP == 0 && cpu->Regs.rDB == 0 &&
+              cpu->Regs.rX.w == i && cpu->Regs.rY.w == 255-i &&
+              cpu->Regs.rS.w == (0x100 | i) &&
+              cpu->Regs.rPC == 0x8234 && cpu->Regs.rE == 1 &&
+              cpu->Regs.rP == (SNCPU_FLAG_M|SNCPU_FLAG_X|SNCPU_FLAG_I) &&
+              cpu->Regs.rA.w == 0x4321 && !cpu->uSignal &&
+              !cpu->uNmiDmaDelay && !cpu->uIrqPending && !cpu->nAbortCycles;
+    }
+    std::printf("CPU soft reset: 256 cases %s\n",ok?"PASS":"FAIL");
+    return ok;
+}
+
+struct TimedBusAccess {
+    Uint32 Addr, Clock, Machine;
+    Uint8 Data;
+    bool Write;
+};
+static std::vector<TimedBusAccess> g_TimedBus;
+static Uint8 *g_TimedMem;
+static bool g_AbortTimedWrite;
+static Uint8 TimedRead(SNCpuT *cpu, Uint32 addr)
+{
+    g_TimedBus.push_back({addr,(Uint32)SNCPUGetCounter(cpu,SNCPU_COUNTER_LINE),
+                         cpu->uCpuCycleCount,cpu->uOpenBus,false});
+    return g_TimedMem[addr];
+}
+static void TimedWrite(SNCpuT *cpu, Uint32 addr, Uint8 data)
+{
+    g_TimedBus.push_back({addr,(Uint32)SNCPUGetCounter(cpu,SNCPU_COUNTER_LINE),
+                         cpu->uCpuCycleCount,data,true});
+    g_TimedMem[addr]=data;
+    if (g_AbortTimedWrite) SNCPUAbort(cpu);
+}
+static bool CheckTimedWordBus(SNCpuT *cpu, Uint8 *memory)
+{
+    bool ok=true;
+    g_TimedMem=memory;
+    SNCPUSetTrap(cpu,0x2000,SNCPU_BANK_SIZE,TimedRead,TimedWrite);
+    SNCPUSetMemSpeed(cpu,0x2000,SNCPU_BANK_SIZE,8);
+    unsigned cases=0;
+    struct Case { Uint8 op; unsigned pc, dp, bytes; bool write, fetch; };
+    const Case tests[]={
+        {0xa5,0x8000,0x2100,2,false,false}, // direct word
+        {0x85,0x8000,0x2100,2,true,false},
+        {0xad,0x8000,0,2,false,false},      // absolute word
+        {0x8d,0x8000,0,2,true,false},
+        {0xa1,0x8000,0x2100,2,false,false}, // indexed indirect pointer
+        {0xb2,0x8000,0x2100,2,false,false},
+        {0xa7,0x8000,0x2100,3,false,false}, // long pointer
+        {0xa9,0x2200,0,3,false,true},      // opcode + word operand
+        {0x5c,0x2200,0,4,false,true}       // opcode + long operand
+    };
+    for (const Case &test : tests)
+    for (unsigned offset : {0x34u,0xfeu,0xffu})
+    {
+        cpu->Regs.rA.w=0x1234;cpu->Regs.rX.w=0;cpu->Regs.rY.w=0;
+        cpu->Regs.rPC=test.pc;cpu->Regs.rE=0;cpu->Regs.rP=SNCPU_FLAG_I;
+        cpu->Regs.rDP=test.dp;cpu->Regs.rDB=0;cpu->Regs.rS.w=0x1ff;
+        cpu->Cycles=1;cpu->uSignal=0;cpu->uIrqPending=cpu->uNmiDmaDelay=0;
+        cpu->uCpuCycleCount=0;cpu->Counter[SNCPU_COUNTER_LINE]=1;
+        memory[test.pc]=test.op;
+        memory[test.pc+1]=(Uint8)offset;
+        memory[test.pc+2]=0x21;memory[test.pc+3]=0x00;
+        unsigned addr=0x2100+offset;
+        if (!test.fetch) { memory[addr]=0x00;memory[addr+1]=0x40;memory[addr+2]=0x00; }
+        g_TimedBus.clear();
+        SNCPUExecuteOne(cpu);
+        if(g_TimedBus.size()!=test.bytes){ok=false;continue;}
+        for(unsigned i=0;i<g_TimedBus.size();++i)
+        {
+            const TimedBusAccess &a=g_TimedBus[i];
+            ok &= a.Addr==(test.fetch?test.pc:addr)+i && a.Write==test.write;
+            if(i) {
+                ok &= a.Clock==g_TimedBus[i-1].Clock+8;
+                ok &= a.Machine==g_TimedBus[i-1].Machine+1;
+            }
+            if(test.write) ok &= a.Data==(i?0x12:0x34);
+        }
+        ++cases;
+    }
+    // STA $2134 with an abort in both callbacks. The second byte must
+    // still see its own clock, and the scheduler gets the real remainder.
+    g_AbortTimedWrite=true;
+    for (unsigned budget : {27u,100u,1000u})
+    {
+        cpu->Regs.rPC=0x8000;cpu->Regs.rP=SNCPU_FLAG_I;cpu->Regs.rE=0;
+        cpu->Regs.rA.w=0x1234;cpu->Regs.rDB=0;
+        cpu->Cycles=budget;cpu->Counter[SNCPU_COUNTER_LINE]=budget;
+        cpu->uSignal=0;cpu->uCpuCycleCount=0;
+        // STA abs costs three fast fetches plus two slow I/O writes.
+        memory[0x8000]=0x8d;memory[0x8001]=0x34;memory[0x8002]=0x21;
+        memory[0x8003]=0xea;
+        g_TimedBus.clear();
+        ok &= !SNCPUExecute(cpu);
+        ok &= g_TimedBus.size()==2 && cpu->Regs.rPC==0x8003 &&
+              cpu->Cycles==(Int32)budget-34 && cpu->nAbortCycles==0 &&
+              cpu->uCpuCycleCount==5;
+        if (g_TimedBus.size()==2)
+            ok &= g_TimedBus[0].Clock==26 && g_TimedBus[1].Clock==34 &&
+                  g_TimedBus[0].Machine==4 && g_TimedBus[1].Machine==5;
+        ++cases;
+    }
+    g_AbortTimedWrite=false;
+    SNCPUSetBank(cpu,0x2000,SNCPU_BANK_SIZE,memory+0x2000,TRUE);
+    SNCPUSetMemSpeed(cpu,0x2000,SNCPU_BANK_SIZE,SNCPU_CYCLE_FAST);
+    SNCPUMirror24BitBus(cpu);
+    std::printf("CPU word/long per-byte bus timing: %u cases %s\n",cases,ok?"PASS":"FAIL");
+    return ok;
+}
+
 static bool CheckOpenBus(SNCpuT *cpu, Uint8 *memory)
 {
 	bool ok = true;
@@ -573,7 +704,7 @@ int main(int argc, char **argv)
 	SNCPUSetMemSpeed(&cpu, 0, SNCPU_MEM_SIZE, SNCPU_CYCLE_FAST);
 	SNCPUMirror24BitBus(&cpu);
 	SNCPUSetExecuteFunc(SNCPUExecute_C);
-	if (!CheckOpenBus(&cpu, memory) || !Check24BitBusWrap(&cpu, memory))
+	if (!CheckSoftReset(&cpu, memory) || !CheckTimedWordBus(&cpu, memory) || !CheckOpenBus(&cpu, memory) || !Check24BitBusWrap(&cpu, memory))
 	{
 		std::free(memory);
 		return 1;

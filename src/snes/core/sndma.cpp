@@ -71,11 +71,12 @@ SnesDMAC::SnesDMAC()
 	m_uVideoLine = 0;
 	m_pCPU = NULL;
 	m_pPPU = NULL;
+    m_pCanonicalPPUWrite = NULL;
 	m_pSDD1 = NULL;
 	m_pSA1 = NULL;
 }
 
-void SnesDMAC::ConsumeMasterClocks(Int32 nClocks)
+inline void SnesDMAC::ConsumeMasterClocks(Int32 nClocks)
 {
 	if (nClocks <= 0)
 		return;
@@ -559,6 +560,7 @@ void SnesDMAC::SetHDMAEnable(Uint8 uData)
 	/* $420C keeps the programmed enable bits.  A channel that already read
 	   its zero terminator stays stopped until the next frame, even if $420C
 	   is written again (Mesen/Snes9x keep a separate ended-channel mask). */
+	if (m_HDMAEnable == uData) return;
 	m_HDMAEnable = uData;
 #if SNESDMAC_HDMA_ACTIVE_LIST
 	RebuildHDMAActiveList();
@@ -1058,6 +1060,30 @@ void SnesDMAC::BeginHDMA()
 		EndDMATiming();
 }
 
+/* CGDATA is special: never defer a timed memory access into the raster
+   queue. Only elide the canonical trap when its queue barrier is already
+   satisfied AND this byte is certainly in HBlank. A-bus reads still happen
+   before each byte; the second byte recomputes its own clock and guards. */
+inline void SnesDMAC::WriteHDMACGRAMByte(Uint32 uLine, Uint8 data)
+{
+#if SNPPU_WRITEQUEUE
+    const SNCpuBankT &bank = m_pCPU->Bank[0x2122u >> SNCPU_BANK_SHIFT];
+    if (m_pCanonicalPPUWrite && !bank.bRAM &&
+        bank.pWriteTrapFunc == m_pCanonicalPPUWrite && m_pPPU &&
+        SNCPUGetCounter(m_pCPU, SNCPU_COUNTER_LINE) >= 1096 &&
+        !m_pPPU->NeedsSync(uLine))
+    {
+        m_pCPU->uOpenBus = data;
+        m_pPPU->WriteCGDATA(data);
+#if SNDBG_LOG
+        ++g_DbgHDMACGRAMFastBytes;
+#endif
+        return;
+    }
+#endif
+    SnesHDMAWriteB8(m_pCPU, 0x22, data);
+}
+
 void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
 {
 	SnesDMAChT *pChan;
@@ -1084,7 +1110,7 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         for (Uint32 i = 0; i < 2; ++i)
         {
             Uint8 data = ReadABus(bank | *pOffset);
-            SnesHDMAWriteB8(m_pCPU, 0x22, data);
+            WriteHDMACGRAMByte(uLine, data);
             ++*pOffset;
             ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
         }
@@ -1103,6 +1129,35 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         Uint16 *offset = (pChan->dmapx & 0x40) ? &pChan->dasx : &pChan->a2ax;
         const Uint32 bank = (Uint32)((pChan->dmapx & 0x40) ? pChan->dasbx : pChan->a1bx) << 16;
         const Uint32 port = 0x2100u | pChan->bbadx;
+        /* Two mapped, side-effect-free source bytes to a queue-only port can
+           be admitted atomically. No device observes the intermediate bus
+           value or clock; the final bus, 16-bit pointer and both 8-clock
+           debits match the byte path. Any trap, A-bus restriction, boundary,
+           or insufficient queue space keeps the original ordered path. */
+#if SNPPU_WRITEQUEUE
+        const Uint32 addr = bank | *offset;
+        if (m_pPPU && (addr & SNCPU_BANK_MASK) != SNCPU_BANK_MASK &&
+            !IsABusForbidden(addr) && !IsABusForbidden(addr + 1))
+        {
+            const Uint8 *mem = m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
+            if (mem)
+            {
+                const Uint8 low = mem[addr], high = mem[addr + 1];
+                if (m_pPPU->EnqueueWritePair(uLine, port, low, high))
+                {
+                    m_pCPU->uOpenBus = high;
+                    *offset += 2;
+                    ConsumeMasterClocks(2 * SNCPU_CYCLE_SLOW);
+#if SNDBG_LOG
+                    if (pChan->bbadx <= 0x14) g_DbgHDMAScrollBytes += 2;
+                    else g_DbgHDMAOtherBytes += 2;
+                    g_DbgHDMAPairedWrites += 2;
+#endif
+                    return;
+                }
+            }
+        }
+#endif
         for (unsigned i = 0; i < 2; ++i) {
             Uint8 data = ReadABus(bank | *offset);
             if (!m_pPPU->EnqueueWrite(uLine, port, data, FALSE))
@@ -1148,7 +1203,9 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         if (portB != 0x80 || !IsWorkRAMAddress(addrA))
         {
             const Uint8 data = ReadABus(addrA);
-            if (!SnesHDMATryQueuePPUWrite(m_pPPU, uLine, portB, data))
+            if (portB == 0x22)
+                WriteHDMACGRAMByte(uLine, data);
+            else if (!SnesHDMATryQueuePPUWrite(m_pPPU, uLine, portB, data))
                 SnesHDMAWriteB8(m_pCPU, portB, data);
 #if SNDBG_LOG
             if (portB >= 0x0D && portB <= 0x14)
@@ -1230,6 +1287,9 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 	   channel's counter/table phase.  Interleaving those phases changes both
 	   B-bus side effects and the point at which IRQ/NMI can be observed. */
 	ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
+    const Uint8 uTransfer = uActive & m_HDMADoTransfer;
+    if (uTransfer)
+    {
 #if SNESDMAC_HDMA_ACTIVE_LIST
 	for (Uint32 uActiveIndex = 0; uActiveIndex < m_HDMAActiveCount; uActiveIndex++)
 	{
@@ -1249,6 +1309,7 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 			ProcessHDMACh(uChan, uLine);
 		}
 	}
+    }
 
 #if SNDBG_LOG
 	g_TmgCycHDMAData += ProfCtrGetCycle() - _tHDMAData;

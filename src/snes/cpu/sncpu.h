@@ -196,7 +196,9 @@ void SNCPUSetDebug(Bool bDebug, Int32 nDebugCycles);
 
 static _INLINE Int32 SNCPUGetCounter(SNCpuT *pCpu, Int32 iCounter)
 {
-	return pCpu->Counter[iCounter] - pCpu->Cycles;
+	/* A trap may request dispatch exit before the current instruction has
+       finished. Its saved budget is still real time remaining. */
+    return pCpu->Counter[iCounter] - pCpu->Cycles - pCpu->nAbortCycles;
 }
 
 static _INLINE void SNCPUAddCycles(SNCpuT *pCpu, Int32 nCycles)
