@@ -402,6 +402,80 @@ static bool CheckBlockMoveBoundaries(SNCpuT *cpu, Uint8 *memory)
     return ok;
 }
 
+/* Independent expected state and cycle counts for the CPU ROM failures.
+   Pointer reads must stay in the correct page; a native pointer wraps only
+   at the bank boundary. Exercise both reading and writing (dp,X). */
+static bool CheckAddressingAndReturns(SNCpuT *cpu, Uint8 *memory)
+{
+    bool ok = true;
+    unsigned cases = 0;
+    struct PointerCase { unsigned e, dp, x, operand, low, high; };
+    const PointerCase pointers[] = {
+        {1,0x0100,0x10,0xef,0x01ff,0x0100},
+        {1,0x011a,0xee,0xf7,0x02ff,0x0200},
+        {1,0xff00,0x10,0xef,0xffff,0xff00},
+        {1,0x0100,0x10,0xee,0x01fe,0x01ff},
+        {0,0x0100,0x10,0xef,0x01ff,0x0200},
+        {0,0x011a,0xee,0xf7,0x02ff,0x0300},
+        {0,0xff00,0x10,0xef,0xffff,0x0000},
+    };
+    const Uint32 pc = 0x018000;
+    for (const auto &t : pointers) for (unsigned op : {0xa1u,0x81u,0x61u}) {
+        // Distinct high-byte values in all candidate pages to catch bad reads.
+        unsigned next=(t.low+1)&0xffff, page=t.low&0xff00;
+        memory[next]=0x56; memory[page]=0x56;
+        memory[t.low]=0x34; memory[t.high]=0x12;
+        memory[0x7f1234]=0xed; memory[0x7f5634]=0x97;
+        memory[pc]=op; memory[pc+1]=t.operand;
+        cpu->Regs.rPC=pc; cpu->Regs.rDP=t.dp; cpu->Regs.rX.w=t.x;
+        cpu->Regs.rY.w=0; cpu->Regs.rDB=0x7f0000;
+        cpu->Regs.rA.w=0x1112; cpu->Regs.rS.w=0x1ff;
+        cpu->Regs.rE=t.e; cpu->Regs.rP=0x31;
+        cpu->uSignal=0; cpu->Cycles=1000; cpu->uTestCycles=0;
+        SNCPUExecuteOne(cpu);
+        unsigned expected=op==0xa1?0x11ed:op==0x61?0x1100:0x1112;
+        unsigned flags=op==0xa1?0xb1:op==0x61?0x33:0x31;
+        ok &= cpu->Regs.rA.w==expected && cpu->Regs.rP==flags;
+        ok &= cpu->Regs.rPC==pc+2 && cpu->uTestCycles==6+bool(t.dp&0xff);
+        ok &= memory[0x7f1234]==(op==0x81?0x12:0xed);
+        ok &= memory[0x7f5634]==0x97;
+        memory[next]=memory[page]=memory[t.low]=memory[t.high]=0;
+        memory[0x7f1234]=memory[0x7f5634]=0;
+        ++cases;
+    }
+    for(unsigned e : {0u,1u}) for(unsigned bank : {0u,0x7eu,0xffu})
+    for(unsigned ret : {0x1234u,0xffffu}) {
+        memory[pc]=0x6b;
+        memory[0x1f0]=ret; memory[0x1f1]=ret>>8; memory[0x1f2]=bank;
+        cpu->Regs.rPC=pc; cpu->Regs.rS.w=0x1ef;
+        cpu->Regs.rP=0x34; cpu->Regs.rE=e; cpu->uSignal=0;
+        cpu->Cycles=1000; cpu->uTestCycles=0;
+        SNCPUExecuteOne(cpu);
+        ok &= cpu->Regs.rPC==((bank<<16)|((ret+1)&0xffff));
+        ok &= cpu->Regs.rS.w==0x1f2 && cpu->uTestCycles==6;
+        ++cases;
+    }
+    for(unsigned e : {0u,1u}) {
+        memory[pc]=0xfc; memory[pc+1]=memory[pc+2]=0xff;
+        memory[0x010080]=0x00; memory[0x010081]=0x90;
+        memory[0x00ff]=memory[0x0100]=memory[0x01ff]=0;
+        cpu->Regs.rPC=pc; cpu->Regs.rX.w=0x81; cpu->Regs.rS.w=0x100;
+        cpu->Regs.rP=0x34; cpu->Regs.rE=e; cpu->uSignal=0;
+        cpu->Cycles=1000; cpu->uTestCycles=0;
+        SNCPUExecuteOne(cpu);
+        ok &= cpu->Regs.rPC==0x019000;
+        ok &= cpu->Regs.rS.w==(e?0x1fe:0x00fe) && cpu->uTestCycles==8;
+        ok &= memory[0x100]==0x80 && memory[0xff]==0x02 && memory[0x1ff]==0;
+        ++cases;
+    }
+    memory[pc]=memory[pc+1]=memory[pc+2]=0;
+    memory[0x1f0]=memory[0x1f1]=memory[0x1f2]=0;
+    memory[0x010080]=memory[0x010081]=0;
+    memory[0xff]=memory[0x100]=memory[0x1ff]=0;
+    std::printf("DPX/RTL/JSR addressing and stack: %u cases %s\n",cases,ok?"PASS":"FAIL");
+    return ok;
+}
+
 static unsigned ParseNumber(const std::string &text)
 {
 	return (unsigned)std::strtoul(text.c_str(), NULL, 10);
@@ -504,7 +578,7 @@ int main(int argc, char **argv)
 		std::free(memory);
 		return 1;
 	}
-	if (!CheckInterruptSemantics(&cpu, memory) || !CheckBlockMove(&cpu, memory) || !CheckBlockMoveBoundaries(&cpu, memory))
+	if (!CheckInterruptSemantics(&cpu, memory) || !CheckBlockMove(&cpu, memory) || !CheckBlockMoveBoundaries(&cpu, memory) || !CheckAddressingAndReturns(&cpu, memory))
 	{
 		std::free(memory);
 		return 1;

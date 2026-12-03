@@ -176,7 +176,7 @@ static void _SNCPUSA1TakenBranch(SNCpuT *pCpu, Uint32 uPC)
 #define SNCPU_READ24_WRAP16(_Addr, _x) _x = _SNCPURead24Wrap16(pCpu, _Addr);
 #define SNCPU_READ16_DP(_Addr, _x) _x = _SNCPURead16DP(pCpu, _Addr, R_DPMASK);
 #define SNCPU_READ16_DPX(_Addr, _x) \
-	_x = _SNCPURead16Wrap16(pCpu, _Addr);
+	_x = _SNCPURead16DPX(pCpu, _Addr);
 
 #define SNCPU_PUSH8(_Data)	_SNCPUPush8(pCpu, _Data);
 #define SNCPU_PUSH16(_Data)	_SNCPUPush16(pCpu, _Data);
@@ -582,6 +582,21 @@ static Uint16 _SNCPURead16Wrap16(SNCpuT *pCpu, Uint32 Addr)
 	uData = __SNCPURead8(pCpu, Addr);
 	uData |= __SNCPURead8(pCpu, uAddr1) << 8;
 	return (Uint16)uData;
+}
+
+/* (dp,X) has a distinct pointer-byte wrap: in E mode the high
+   byte wraps within the effective page even when DL is nonzero.
+   The effective low-byte address has already been indexed/wrapped. */
+static Uint16 _SNCPURead16DPX(SNCpuT *pCpu, Uint32 Addr)
+{
+    Uint32 hi = (Addr + 1) & 0xFFFF;
+    if ((Addr & 0xFF) == 0xFF && pCpu->Regs.rE)
+        hi = Addr & 0xFF00;
+    SNCPU_SUBMEMCYCLES(Addr, 1);
+    SNCPU_SUBMEMCYCLES(hi, 1);
+    Uint32 data = __SNCPURead8(pCpu, Addr);
+    data |= __SNCPURead8(pCpu, hi) << 8;
+    return (Uint16)data;
 }
 
 static Uint32 _SNCPURead24Wrap16(SNCpuT *pCpu, Uint32 Addr)

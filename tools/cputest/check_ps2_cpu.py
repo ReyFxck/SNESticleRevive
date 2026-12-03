@@ -49,9 +49,9 @@ def hook(cpu,address,size,data):
 uc.hook_add(UC_HOOK_CODE,hook)
 banks=b''.join(struct.pack('<IIIBBBB',BASE,0,0,8,255,0,0) for _ in range(SIZE//8192))
 rng=random.Random(713);zero=bytes(SIZE)
-def check(op,mode=0,p=0x34,dp=0x100,pc=0x018000,cycles=1,core="SNCPUExecute_ASM_Plain",traps=False,operand=0x34,program=None,extra=None,stack=0x1ff,acc=0x1234):
+def check(op,mode=0,p=0x34,dp=0x100,pc=0x018000,cycles=1,core="SNCPUExecute_ASM_Plain",traps=False,operand=0x34,program=None,extra=None,stack=0x1ff,acc=0x1234,index=0x17):
  global trace
- state=bytearray(60);a=acc;x=0x17;y=0x21;s=stack
+ state=bytearray(60);a=acc;x=index;y=0x21;s=stack
  struct.pack_into('<HHHHBBHII',state,0,a,x,y,s,p,mode,dp,pc,0x020000)
  struct.pack_into('<iIIII',state,20,cycles,100,100,100,100);state[49]=1;state[52]=0x75;struct.pack_into('<I',state,56,1000)
  uc.mem_write(BASE,zero);ctypes.memset(mem,0,SIZE)
@@ -172,5 +172,29 @@ if __name__=='__main__':
     program=bytes([op,0x10,0x80,0x03,0xea,0xea])
     result=check(op,p=0x04,pc=pc,cycles=cycles,program=program,extra={0x018010:b'\xea\xea\xea',0x038010:b'\x45\x67'});n+=1
     if result:fails.append(result);print(json.dumps({'case':'jump-long-fetch','core':'plain',**result}),flush=True)
+ # Gilyon CPU regressions: (dp,X), RTL and indexed-indirect JSR.
+ # Use deliberately different bytes at the wrapped and nonwrapped pointers.
+ for core in ['SNCPUExecute_ASM_Plain','SNCPUExecute_ASM']:
+  for e,dp,x,operand,lo,hi in [
+      (1,0x100,0x10,0xef,0x1ff,0x100),
+      (1,0x11a,0xee,0xf7,0x2ff,0x200),
+      (1,0xff00,0x10,0xef,0xffff,0xff00),
+      (0,0x100,0x10,0xef,0x1ff,0x200),
+      (0,0x11a,0xee,0xf7,0x2ff,0x300),
+      (0,0xff00,0x10,0xef,0xffff,0)]:
+   for flag in ([0x34] if e else [0x34,0x04]):
+    for op in [0x01,0x21,0x41,0x61,0x81,0xa1,0xc1,0xe1]:
+     extra={(lo+1)&0xffff:b'\x56',lo&0xff00:b'\x56',
+            lo:b'\x34',hi:b'\x12',0x021234:b'\xed\x81',0x025634:b'\x97\x42'}
+     result=check(op,mode=e,p=flag,dp=dp,index=x,operand=operand,extra=extra,core=core);n+=1
+     if result:fails.append(result);print(json.dumps({'case':'gilyon-dpx','core':core,**result}),flush=True)
+  for e in [0,1]:
+   for bank in [0,0x7e,0xff]:
+    for ret in [0x1234,0xffff]:
+     result=check(0x6b,mode=e,stack=0x1ef,extra={0x1f0:bytes([ret&255,ret>>8,bank])},core=core);n+=1
+     if result:fails.append(result);print(json.dumps({'case':'gilyon-rtl','core':core,**result}),flush=True)
+   result=check(0xfc,mode=e,stack=0x100,index=0x81,program=b'\xfc\xff\xff',
+                extra={0x010080:b'\x00\x90'},core=core);n+=1
+   if result:fails.append(result);print(json.dumps({'case':'gilyon-jsr','core':core,**result}),flush=True)
  print('cases',n,'failures',len(fails))
  raise SystemExit(bool(fails))

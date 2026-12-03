@@ -127,6 +127,9 @@ jobs:
           bash tools/romlab/build.sh
           tools/romlab/romlab self-test
 
+      - name: Verify pinned Gilyon 65C816 Basic and Full ROMs
+        run: python3 tools/romlab/test_gilyon_cpu.py
+
       - name: Build and validate packed release
         shell: bash
         run: bash tools/ci/build-variant.sh release

@@ -673,7 +673,10 @@
 		move	R_Addr,_addr			;\
 		move	_data,R_Data
 
-#define SNCPU_READ16_DPX(_addr,_data) SNCPU_READ16_WRAP16(_addr,_data)
+#define SNCPU_READ16_DPX(_addr,_data) \
+        jal     _SNCPU_Read16DPX        ;\
+        move    R_Addr,_addr            ;\
+        move    _data,R_Data
 
 #define SNCPU_WRITE8(_addr,_data)  	   \
 		move	R_Addr, _addr		;  \
@@ -1834,6 +1837,19 @@ _SNCPU_Read16Wrap16:
 		jr		ra
 		lhu		R_Data,SP_Data0
 
+/* (dp,X): only a page-end pointer needs special handling.  E mode
+   wraps the high byte in the effective page even when DL is nonzero. */
+_SNCPU_Read16DPX:
+        andi    t0,R_Addr,0x00FF
+        xori    t0,t0,0x00FF
+        bne     t0,zr,_SNCPU_Read16
+        nop
+        lbu     t1,SNCPU_rE
+        beq     t1,zr,_SNCPU_Read16Wrap16
+        nop
+        b       _SNCPU_Read16DPBytes
+        andi    t0,R_Addr,0xFF00
+
 /* Direct-page indirect pointers additionally wrap inside D's page in
    emulation mode when DL is zero.  R_DPMASK contains both that page base and
    the regular $FFFF bank-wrap mask. */
@@ -1855,6 +1871,7 @@ _SNCPU_Read16DP:
 		beq		t0,t1,_SNCPU_Read16
 		nop
 
+_SNCPU_Read16DPBytes:
 		sw		ra,SP_RA0
 		sw		t0,SP_WrapAddr
 		jal		_SNCPU_Read8
