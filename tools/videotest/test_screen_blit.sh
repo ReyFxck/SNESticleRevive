@@ -9,3 +9,5 @@ for hires in 0 1; do
   "$root/tools/videotest/screen_blit_test.c" -o "$out"
 "$out"
 done
+
+bash "$root/tools/videotest/test_direct_probe.sh"
