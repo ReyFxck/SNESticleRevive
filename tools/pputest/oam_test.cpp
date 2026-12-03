@@ -18,17 +18,27 @@ extern "C" {
 #include "sncpu.h"
 }
 #include "snppu.h"
-/* Minimal B-bus fixture, only enabled for the HDMA CGRAM test. */
+/* Minimal B-bus fixture for HDMA memory ports and queue-full fallback. */
 static SnesPPU *g_HDMATestPPU;
 static Uint32 g_HDMATestLine;
 static Uint32 g_HDMATestWrites;
 extern "C" void SNCPUWrite8(SNCpuT *cpu, Uint32 addr, Uint8 data)
 {
-    if (!g_HDMATestPPU || addr != 0x2122) std::abort();
     cpu->uOpenBus = data;
-    g_HDMATestPPU->Sync(g_HDMATestLine);
-    g_HDMATestPPU->WriteTimed(addr, data, g_HDMATestLine,
-        SNCPUGetCounter(cpu, SNCPU_COUNTER_LINE));
+    if (cpu->Bank[addr >> SNCPU_BANK_SHIFT].bRAM)
+    {
+        cpu->Bank[addr >> SNCPU_BANK_SHIFT].pMem[addr] = data;
+        return;
+    }
+    if (!g_HDMATestPPU || addr < 0x2100 || addr >= 0x2140) std::abort();
+    if (addr == 0x2122) {
+        g_HDMATestPPU->Sync(g_HDMATestLine);
+        g_HDMATestPPU->WriteTimed(addr, data, g_HDMATestLine,
+            SNCPUGetCounter(cpu, SNCPU_COUNTER_LINE));
+    } else {
+        while (!g_HDMATestPPU->EnqueueWrite(g_HDMATestLine,addr,data))
+            g_HDMATestPPU->Sync(g_HDMATestLine);
+    }
     ++g_HDMATestWrites;
 }
 
@@ -614,6 +624,7 @@ static void CheckFixedCGRAMHDMA()
         SnesDMAChT &ch=dma.m_Channels[0];
         ch.dmapx=(Uint8)(mode|indirect); ch.bbadx=0x22;
         ch.a2ax=indirect?0xaaaa:start; ch.dasx=indirect?start:0x5555;
+        cpu.Bank[0x2122 >> SNCPU_BANK_SHIFT].pWriteTrapFunc=SNCPUWrite8;
         g_HDMATestPPU=&ppu; g_HDMATestLine=line; g_HDMATestWrites=0;
         dma.ProcessHDMACh(0,line);
         g_HDMATestPPU=NULL;
@@ -683,6 +694,143 @@ static void CheckFixedScrollHDMA()
     std::printf("Fixed scroll/matrix HDMA: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
 }
 
+// Compare all eight modes to an independent byte-level transfer pattern.
+static void CheckHDMAAllModes()
+{
+    static const unsigned offsets[8][4] = {
+        {0,0,0,0}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1},
+        {0,1,2,3}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1}
+    };
+    static const unsigned lengths[8] = {1,2,2,4,4,4,2,4};
+    static Uint8 mem[65536], expected[65536];
+    unsigned cases=0;
+    for (unsigned mode=0; mode<8; ++mode)
+    for (unsigned indirect : {0u,0x40u})
+    for (unsigned direction : {0u,0x80u})
+    for (unsigned port : {0x23u,0x7fu,0x80u,0xffu})
+    for (unsigned start : {0u,0x1fffu,0x20ffu,0x2100u,0x7fffu,0xfffeu,0xffffu})
+    {
+        // A->B: test ordinary queued window writes. Non-PPU ports need
+        // their complete I/O handler fixture; B->A below exercises them.
+        if (!direction && port != 0x23 &&
+            !(port==0x80 && (mode==0 || mode==2 || mode==6) &&
+              start+lengths[mode]<=0x2000)) continue;
+        for (unsigned i=0;i<sizeof(mem);++i) mem[i]=(Uint8)(i*13+9);
+        memcpy(expected,mem,sizeof(mem));
+        SnesPPU ppu,ref; TestRender r,rr;
+        ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+        ref.SetPPURender(&rr); rr.SetPPU(&ref); ref.Reset();
+        SNCpuT cpu={}; cpu.Cycles=10000; cpu.uOpenBus=0xe3;
+        for (unsigned i=0;i<8;++i) {
+            cpu.Bank[i].pMem=mem;
+            cpu.Bank[i].bRAM=direction ? TRUE : FALSE;
+        }
+        SnesDMAC dma; dma.SetCPU(&cpu); dma.SetPPU(&ppu);
+        SnesDMAChT &ch=dma.m_Channels[0];
+        ch.dmapx=(Uint8)(mode|indirect|direction); ch.bbadx=(Uint8)port;
+        ch.a2ax=indirect?0xaaaa:start; ch.dasx=indirect?start:0x5555;
+        Uint8 bus=0xe3;
+        for(unsigned i=0;i<lengths[mode];++i) {
+            const Uint16 addr=(Uint16)(start+i);
+            const Uint8 b=(Uint8)(port+offsets[mode][i]);
+            if (direction) {
+                bus=(b==0x80 && addr<0x2000)?0xff:expected[0x2100u|b];
+                if(!SnesDMAC::IsABusForbidden(addr)) expected[addr]=bus;
+            } else if (!(b==0x80 && addr<0x2000)) {
+                if(!SnesDMAC::IsABusForbidden(addr)) bus=expected[addr];
+                ref.Write8(0x2100u|b,bus);
+            }
+        }
+        dma.ProcessHDMACh(0,1); ppu.Sync(2);
+        Check("HDMA mode register state",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
+        Check("HDMA mode A-bus memory",memcmp(mem,expected,sizeof(mem)),0);
+        Check("HDMA mode bus",cpu.uOpenBus,bus);
+        Check("HDMA mode clocks",cpu.Cycles,10000-lengths[mode]*SNCPU_CYCLE_SLOW);
+        Check("HDMA mode direct",ch.a2ax,indirect?0xaaaa:(Uint16)(start+lengths[mode]));
+        Check("HDMA mode indirect",ch.dasx,indirect?(Uint16)(start+lengths[mode]):0x5555);
+        ++cases;
+    }
+    std::printf("HDMA mode/direction/address equivalence: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
+static void CheckHDMAWriteFallback()
+{
+    static Uint8 mem[65536];
+    mem[0x8000]=0x12; mem[0x8001]=0x34;
+    SnesPPU ppu,ref; TestRender r,rr;
+    ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+    ref.SetPPURender(&rr); rr.SetPPU(&ref); ref.Reset();
+    SNCpuT cpu={}; cpu.Cycles=10000;
+    for (unsigned i=0;i<8;++i) cpu.Bank[i].pMem=mem;
+    cpu.Bank[0x2100 >> SNCPU_BANK_SHIFT].pWriteTrapFunc=SNCPUWrite8;
+    SnesDMAC dma; dma.SetCPU(&cpu); dma.SetPPU(&ppu);
+    SnesDMAChT &ch=dma.m_Channels[0];
+    ch.dmapx=2; ch.bbadx=0x0d; ch.a2ax=0x8000;
+    for (unsigned i=0;i<SNPPU_QUEUE_SIZE;++i)
+        Check("HDMA queue full setup",ppu.EnqueueWrite(1,0x2121,(Uint8)i),TRUE);
+    ref.Write8(0x2121,(Uint8)(SNPPU_QUEUE_SIZE-1));
+    ref.Write8(0x210d,0x12); ref.Write8(0x210d,0x34);
+    g_HDMATestPPU=&ppu; g_HDMATestLine=1; g_HDMATestWrites=0;
+    dma.ProcessHDMACh(0,1); ppu.Sync(2);
+    g_HDMATestPPU=NULL;
+    Check("HDMA queue fallback trap count",g_HDMATestWrites,1);
+    Check("HDMA queue fallback registers",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
+    Check("HDMA queue fallback clock",cpu.Cycles,9984);
+    Check("HDMA queue fallback open bus",cpu.uOpenBus,0x34);
+    // A synthetic mapped B-bus page follows SNCPUWrite8 semantics too.
+    cpu.Bank[0x2100 >> SNCPU_BANK_SHIFT].bRAM=TRUE;
+    ch.dmapx=0; ch.bbadx=0x80; ch.a2ax=0x8000;
+    dma.ProcessHDMACh(0,2);
+    Check("HDMA mapped B-bus write",mem[0x2180],0x12);
+    Check("HDMA mapped B-bus open bus",cpu.uOpenBus,0x12);
+    Check("HDMA mapped B-bus clock",cpu.Cycles,9976);
+    std::printf("HDMA queue-full and mapped B-bus fallback: %s\n",g_Failures?"FAIL":"PASS");
+}
+
+static void CheckHDMAArbitration()
+{
+    static Uint8 mem[65536];
+    unsigned cases=0;
+    for (bool init : {false,true})
+    for (bool transfer : {false,true})
+    for (bool ended : {false,true})
+    for (unsigned mdma : {1u,3u,2u})
+    {
+        if (init && ended) continue; // frame init clears ended state
+        memset(mem,0,sizeof(mem)); mem[0x100]=0x82; mem[0x101]=0x55;
+        SnesPPU ppu; TestRender r; ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+        SNCpuT cpu={}; cpu.Cycles=10000; cpu.uSignal=SNCPU_SIGNAL_DMA|SNCPU_SIGNAL_NMIEDGE;
+        for (unsigned i=0;i<8;++i) {cpu.Bank[i].pMem=mem; cpu.Bank[i].uBankCycle=8;}
+        SnesDMAC dma; dma.SetCPU(&cpu); dma.SetPPU(&ppu);
+        dma.SetHDMAEnable(1);
+        dma.SetMDMAEnable((Uint8)mdma);
+        dma.m_MDMAStartedMask=(Uint8)mdma;
+        dma.m_bDMATimingActive=TRUE;
+        dma.m_uDMAClockCounter=16;
+        SnesDMAChT &ch=dma.m_Channels[0];
+        ch.bbadx=0x0d; ch.a1tx=0x100; ch.a2ax=0x101;
+        ch.ntlrx=0x82; ch.dasx=0xa5a5;
+        dma.m_HDMADoTransfer=transfer?1:0;
+        dma.m_HDMAEnded=ended?1:0;
+        if (init) dma.BeginHDMA(); else dma.ProcessHDMA(1);
+        const unsigned remain=ended?mdma:(mdma&~1u);
+        const bool cancelledAll=remain==0;
+        Check("HDMA arbitration remaining MDMA",dma.GetMDMAEnable(),remain);
+        Check("HDMA arbitration started mask",dma.m_MDMAStartedMask,remain);
+        Check("HDMA arbitration CPU signal",cpu.uSignal,
+              SNCPU_SIGNAL_NMIEDGE|(cancelledAll?0:SNCPU_SIGNAL_DMA));
+        Check("HDMA arbitration timing owner",dma.m_bDMATimingActive,!cancelledAll);
+        const unsigned clocks=ended?0:(16+(!init&&transfer?8:0));
+        Check("HDMA arbitration clocks",cpu.Cycles,10000-clocks-(cancelledAll?8:0));
+        Check("HDMA arbitration DMA clock counter",dma.m_uDMAClockCounter,
+              cancelledAll?0:16+clocks);
+        Check("HDMA arbitration address",ch.a1tx,0x100);
+        Check("HDMA arbitration count",ch.dasx,0xa5a5);
+        ++cases;
+    }
+    std::printf("MDMA/HDMA channel arbitration: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
 static void CheckSyncGuard()
 {
     SnesPPU ppu; TestRender r; ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
@@ -707,6 +855,9 @@ int main(int argc, char **argv)
 	CheckFixedPortDMA();
     CheckFixedCGRAMHDMA();
     CheckFixedScrollHDMA();
+    CheckHDMAAllModes();
+    CheckHDMAWriteFallback();
+    CheckHDMAArbitration();
     CheckMode7Mosaic();
     CheckSyncGuard();
     if (argc == 2 && !std::strcmp(argv[1], "--vram-hotpath"))

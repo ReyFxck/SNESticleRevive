@@ -22,7 +22,7 @@ extern "C" {
 
 #define SNESDMA_DEBUG 0
 
-static Uint8	_SNDma_MDMATransfer[8][4]=
+static const Uint8	_SNDma_MDMATransfer[8][4]=
 {
 	// 000 1-address
 	{0,0,0,0},
@@ -42,7 +42,7 @@ static Uint8	_SNDma_MDMATransfer[8][4]=
 	{0,0,1,1},
 };
 
-static Uint8 _SNDma_HDMABytes[8] =
+static const Uint8 _SNDma_HDMABytes[8] =
 {
 	1, 2, 2, 4, 4, 4, 2, 4
 };
@@ -241,6 +241,21 @@ static _INLINE Uint8 SnesHDMARead8(SNCpuT *pCPU, Uint32 uAddr)
 	   byte seen by subsequent open-bus reads. */
 	pCPU->uOpenBus = uData;
 	return uData;
+}
+
+/* Every B-bus address lies in the same 8 KiB CPU mapping. Inline the
+   SNCPUWrite8 equivalent here to avoid an external call and address/page
+   normalization for each timed HDMA byte. Keep mapped RAM support and the
+   live write trap (including SyncPPU, timed CGRAM and debug wrappers). */
+static _INLINE void SnesHDMAWriteB8(SNCpuT *pCPU, Uint8 port, Uint8 data)
+{
+    const Uint32 addr = 0x2100u | port;
+    SNCpuBankT *pBank = &pCPU->Bank[0x2100u >> SNCPU_BANK_SHIFT];
+    pCPU->uOpenBus = data;
+    if (pBank->bRAM)
+        pBank->pMem[addr] = data;
+    else
+        pBank->pWriteTrapFunc(pCPU, addr, data);
 }
 
 #if SNDBG_DEEP
@@ -560,7 +575,7 @@ void SnesDMAC::ProcessMDMAChRead(Uint32 uChan)
 		return;
 
 	Int32 uSrcDelta = _SNDma_MDMAInc[(pChan->dmapx >> 3) & 3];
-	Uint8 *pTransfer = _SNDma_MDMATransfer[pChan->dmapx & 7];
+	const Uint8 *pTransfer = _SNDma_MDMATransfer[pChan->dmapx & 7];
 	Int32 iTransfer = 0;
 
 	do
@@ -671,7 +686,7 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, Uint8 *pData, Int32 nBytes)
 	}
 	else
 	{
-		Uint8 *pTransfer = _SNDma_MDMATransfer[pChan->dmapx & 7];
+		const Uint8 *pTransfer = _SNDma_MDMATransfer[pChan->dmapx & 7];
 		Int32 iTransfer = 0;
 		while (nBytes-- > 0)
 		{
@@ -946,6 +961,26 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
     }
 }
 
+void SnesDMAC::CancelMDMAForHDMA(Uint8 uHDMAChannels)
+{
+    // HDMA owns the shared channel registers, even on a table-only line.
+    // A conflicting MDMA cannot resume with the overwritten DAS/A2A state.
+    const Uint8 cancelled = m_MDMAEnable & uHDMAChannels;
+    if (!cancelled) return;
+    m_MDMAEnable &= (Uint8)~cancelled;
+    m_MDMAStartedMask &= (Uint8)~cancelled;
+#if SNDBG_DEEP
+    if (_SNDmaOAMCapture.Active &&
+        (cancelled & (1u << _SNDmaOAMCapture.Channel)))
+        _SNDmaOAMCapture.Active = FALSE;
+#endif
+    if (!m_MDMAEnable)
+    {
+        m_MDMAStartedMask = 0;
+        m_pCPU->uSignal &= (Uint8)~SNCPU_SIGNAL_DMA;
+    }
+}
+
 void SnesDMAC::BeginHDMA()
 {
 	Uint8 uEnabled = m_HDMAEnable;
@@ -958,6 +993,8 @@ void SnesDMAC::BeginHDMA()
 	Bool bOwnTiming = m_bDMATimingActive ? FALSE : TRUE;
 	if (bOwnTiming)
 		BeginDMATiming();
+
+	CancelMDMAForHDMA(uEnabled);
 
 	/* HDMA initialization has one 8-clock global overhead, then initializes
 	   every enabled channel before the first scanline transfer. */
@@ -1017,14 +1054,14 @@ void SnesDMAC::BeginHDMA()
 		}
 	}
 
-	if (bOwnTiming)
+	if (bOwnTiming || !m_MDMAEnable)
 		EndDMATiming();
 }
 
 void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
 {
 	SnesDMAChT *pChan;
-	Uint8 *pTransfer;
+	const Uint8 *pTransfer;
 	Uint32 uMode;
 	Uint32 nBytes;
 
@@ -1047,7 +1084,7 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         for (Uint32 i = 0; i < 2; ++i)
         {
             Uint8 data = ReadABus(bank | *pOffset);
-            SNCPUWrite8(m_pCPU, 0x2122, data);
+            SnesHDMAWriteB8(m_pCPU, 0x22, data);
             ++*pOffset;
             ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
         }
@@ -1069,7 +1106,7 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         for (unsigned i = 0; i < 2; ++i) {
             Uint8 data = ReadABus(bank | *offset);
             if (!m_pPPU->EnqueueWrite(uLine, port, data, FALSE))
-                SNCPUWrite8(m_pCPU, port, data);
+                SnesHDMAWriteB8(m_pCPU, pChan->bbadx, data);
             ++*offset;
             ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
         }
@@ -1080,57 +1117,53 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         return;
     }
 
-	for (Uint32 i = 0; i < nBytes; i++)
-	{
-		Uint32 uAddrA;
-		Uint8 uPortB = (Uint8)(pChan->bbadx + pTransfer[i]);
-		Uint32 uAddrB = 0x2100 | uPortB;
-		Uint8 uData;
+    // The bank, address register and direction are constant for this
+    // transfer pattern. Keep the offset in the channel so each byte still
+    // wraps at 16 bits before the next A-bus access.
+    Uint16 *offset = (pChan->dmapx & 0x40) ? &pChan->dasx : &pChan->a2ax;
+    const Uint32 bank = (Uint32)((pChan->dmapx & 0x40) ?
+                                pChan->dasbx : pChan->a1bx) << 16;
 
-		if (pChan->dmapx & 0x40)
-			uAddrA = (pChan->dasbx << 16) | pChan->dasx;
-		else
-			uAddrA = (pChan->a1bx << 16) | pChan->a2ax;
+    if (pChan->dmapx & 0x80)
+    {
+        for (Uint32 i = 0; i < nBytes; ++i)
+        {
+            const Uint32 addrA = bank | *offset;
+            const Uint8 portB = (Uint8)(pChan->bbadx + pTransfer[i]);
+            // A WRAM-to-WRAM conflict on B->A writes FF to the A bus.
+            const Uint8 data = (portB == 0x80 && IsWorkRAMAddress(addrA))
+                ? 0xFF : SnesHDMARead8(m_pCPU, 0x2100u | portB);
+            WriteABus(addrA, data);
+            ++*offset;
+            ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
+        }
+        return;
+    }
 
-		if (uPortB == 0x80 && IsWorkRAMAddress(uAddrA))
-		{
-			/* The same WRAM bus conflict applies to HDMA. */
-			if (pChan->dmapx & 0x80) WriteABus(uAddrA, 0xFF);
-		}
-		else if (pChan->dmapx & 0x80)
-		{
-			uData = SnesHDMARead8(m_pCPU, uAddrB);
-			WriteABus(uAddrA, uData);
-		}
-		else
-		{
-			uData = ReadABus(uAddrA);
-			if (!SnesHDMATryQueuePPUWrite(
-			        m_pPPU, uLine, uPortB, uData))
-			{
-				SNCPUWrite8(m_pCPU, uAddrB, uData);
-			}
+    for (Uint32 i = 0; i < nBytes; ++i)
+    {
+        const Uint32 addrA = bank | *offset;
+        const Uint8 portB = (Uint8)(pChan->bbadx + pTransfer[i]);
+        // On A->B WRAM conflict neither bus is accessed.
+        if (portB != 0x80 || !IsWorkRAMAddress(addrA))
+        {
+            const Uint8 data = ReadABus(addrA);
+            if (!SnesHDMATryQueuePPUWrite(m_pPPU, uLine, portB, data))
+                SnesHDMAWriteB8(m_pCPU, portB, data);
 #if SNDBG_LOG
-			{
-				Uint32 uPort = uPortB;
-				if (uPort >= 0x0D && uPort <= 0x14)
-					g_DbgHDMAScrollBytes++;
-				else if (uPort == 0x22)
-					g_DbgHDMACGRAMBytes++;
-				else if (uPort >= 0x23 && uPort <= 0x32)
-					g_DbgHDMAWindowColorBytes++;
-				else
-					g_DbgHDMAOtherBytes++;
-			}
+            if (portB >= 0x0D && portB <= 0x14)
+                g_DbgHDMAScrollBytes++;
+            else if (portB == 0x22)
+                g_DbgHDMACGRAMBytes++;
+            else if (portB >= 0x23 && portB <= 0x32)
+                g_DbgHDMAWindowColorBytes++;
+            else
+                g_DbgHDMAOtherBytes++;
 #endif
-		}
-
-		if (pChan->dmapx & 0x40)
-			pChan->dasx++;
-		else
-			pChan->a2ax++;
-		ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
-	}
+        }
+        ++*offset;
+        ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
+    }
 }
 
 void SnesDMAC::ProcessMDMA()
@@ -1190,6 +1223,8 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 	Uint32 _tHDMAData = ProfCtrGetCycle();
 	g_DbgHDMALines++;
 #endif
+
+	CancelMDMAForHDMA(uActive);
 
 	/* Mesen performs every channel's data phase first, followed by every
 	   channel's counter/table phase.  Interleaving those phases changes both
@@ -1299,7 +1334,7 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 #if SNDBG_LOG
 	g_TmgCycHDMATable += ProfCtrGetCycle() - _tHDMATable;
 #endif
-	if (bOwnTiming)
+	if (bOwnTiming || !m_MDMAEnable)
 		EndDMATiming();
 }
 

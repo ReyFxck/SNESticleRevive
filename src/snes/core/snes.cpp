@@ -2288,16 +2288,18 @@ void SnesSystem::ExecuteLine()
 #if SNDBG_LOG
 	Uint32 _tCPU = ProfCtrGetCycle();
 #endif
-    ExecuteTimedSlice(SNES_VISIBLE_CYCLES, nHIRQCycles, nLineClock);
-#if SNDBG_LOG
-	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
-	_tCPU = ProfCtrGetCycle();
-#endif
-	/* The 256-pixel software renderer stops at 1024 clocks, but hardware
-	   HBlank does not begin until H=274 (1096 clocks). Keep running the
-	   S-CPU through the remaining background-fetch interval before exposing
-	   HBlank to $4212 or starting HDMA. */
-	ExecuteTimedSlice(nToHBlank, nHIRQCycles, nLineClock);
+    /* The software pixel width (1024 clocks) is not a CPU-visible event.
+       For plain carts without dynamic IRQ rescheduling, execute the continuous
+       budget up to real HBlank in one call. ExecuteTimedSlice still splits at
+       the light-gun event and ExecuteWithIRQ still splits at the timer.
+       Keep the existing SA-1 / dynamic IRQ slice boundaries. */
+    if (!m_bSA1 && !m_bLineIRQActive)
+        ExecuteTimedSlice(SNES_HBLANK_START_CYCLES, nHIRQCycles, nLineClock);
+    else
+    {
+        ExecuteTimedSlice(SNES_VISIBLE_CYCLES, nHIRQCycles, nLineClock);
+        ExecuteTimedSlice(nToHBlank, nHIRQCycles, nLineClock);
+    }
 #if SNDBG_LOG
 	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
 #endif

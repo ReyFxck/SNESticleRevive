@@ -100,6 +100,7 @@ private:
 	void                        ProcessMDMAChFast(Uint32 uChan);
 	void                        ProcessHDMACh(Uint32 uChan, Uint32 uLine);
 	void                        ConsumeMasterClocks(Int32 nClocks);
+	void                        CancelMDMAForHDMA(Uint8 uHDMAChannels);
 	void                        BeginDMATiming();
 	void                        EndDMATiming();
 #if SNESDMAC_HDMA_ACTIVE_LIST
