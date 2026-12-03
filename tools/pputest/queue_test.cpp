@@ -43,10 +43,31 @@ static void CheckPair()
     Check("pair fully drained",q.IsEmpty(),TRUE);
 }
 
+template <int N>
+static void CheckGroup()
+{
+    SNQueueT<N> q;
+    const Uint8 offsets[]={0,0,1,1}, data[]={1,2,3,4};
+    for(int i=0;i<N-3;++i) q.Enqueue(i,0x2100,i);
+    Check("group rejects partial capacity",q.EnqueueHDMAGroup(7,0x210d,offsets,data,4),FALSE);
+    for(int i=0;i<N-3;++i) Check("group preserves FIFO",q.Dequeue()->uData,i);
+    Check("group empty after rejection",q.IsEmpty(),TRUE);
+    Check("group wraps",q.EnqueueHDMAGroup(7,0x210d,offsets,data,4),TRUE);
+    for(int i=0;i<4;++i) {
+        SNQueueElementT *e=q.Dequeue();
+        Check("group port",e->uAddr,0x210d+offsets[i]);
+        Check("group byte",e->uData,data[i]);
+        Check("group line",e->uCycle,7);
+    }
+    Check("group empty",q.IsEmpty(),TRUE);
+}
+
 int main()
 {
     CheckPair<8>();
     CheckPair<7>();
+    CheckGroup<8>();
+    CheckGroup<7>();
 	SNQueueT<8> queue;
 	SNQueueElementT *pElement;
 	int i;

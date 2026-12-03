@@ -1060,6 +1060,28 @@ void SnesDMAC::BeginHDMA()
 		EndDMATiming();
 }
 
+/* CGADD is queue-only in the normal path. If this scanline has already
+   rendered and the queue is empty, it is safe to reset the address/byte
+   phase immediately. This avoids a queue insertion and a queue-only sync
+   on the next CGDATA write (common in multi-palette HDMA gradients). */
+inline Bool SnesDMAC::TryHDMACGADD(Uint32 line, Uint8 data)
+{
+#if SNPPU_WRITEQUEUE
+    const SNCpuBankT &bank = m_pCPU->Bank[0x2121u >> SNCPU_BANK_SHIFT];
+    if (m_pCanonicalPPUWrite && !bank.bRAM &&
+        bank.pWriteTrapFunc == m_pCanonicalPPUWrite && m_pPPU &&
+        SNCPUGetCounter(m_pCPU, SNCPU_COUNTER_LINE) >= 1096 &&
+        m_pPPU->TryWriteCGADDAfterSync(line, data))
+    {
+#if SNDBG_LOG
+        ++g_DbgHDMACGADDFastBytes;
+#endif
+        return TRUE;
+    }
+#endif
+    return FALSE;
+}
+
 /* CGDATA is special: never defer a timed memory access into the raster
    queue. Only elide the canonical trap when its queue barrier is already
    satisfied AND this byte is certainly in HBlank. A-bus reads still happen
@@ -1107,6 +1129,29 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         Uint16 *pOffset = (pChan->dmapx & 0x40) ? &pChan->dasx : &pChan->a2ax;
         const Uint32 bank = (Uint32)((pChan->dmapx & 0x40) ?
                                     pChan->dasbx : pChan->a1bx) << 16;
+        const Uint32 addr = bank | *pOffset;
+        const Uint8 *mem = m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
+        /* CGRAM cannot change the A-bus mapping. Fetch mapped source bytes
+           without repeating bank resolution, but keep each bus value and
+           eight-clock debit before the next byte's HBlank guard. */
+        if (mem && m_pCanonicalPPUWrite &&
+            !m_pCPU->Bank[0x2122u >> SNCPU_BANK_SHIFT].bRAM &&
+            m_pCPU->Bank[0x2122u >> SNCPU_BANK_SHIFT].pWriteTrapFunc == m_pCanonicalPPUWrite &&
+            (addr & SNCPU_BANK_MASK) != SNCPU_BANK_MASK &&
+            !IsABusForbidden(addr) && !IsABusForbidden(addr+1))
+        {
+            for (Uint32 i = 0; i < 2; ++i) {
+                const Uint8 data = mem[addr+i];
+                m_pCPU->uOpenBus = data;
+                WriteHDMACGRAMByte(uLine, data);
+                ++*pOffset;
+                ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
+            }
+#if SNDBG_LOG
+            g_DbgHDMACGRAMBytes += 2;
+#endif
+            return;
+        }
         for (Uint32 i = 0; i < 2; ++i)
         {
             Uint8 data = ReadABus(bank | *pOffset);
@@ -1195,6 +1240,41 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         return;
     }
 
+    /* Multi-register scroll/matrix and window groups use the same scanline
+       queue as the byte path. A mapped source and a whole-group reservation
+       avoid intermediate calls/branches; no timed data port, CGADD or
+       wrapped port can enter here. */
+#if SNPPU_WRITEQUEUE
+    if (nBytes > 1 && m_pPPU &&
+        ((pChan->bbadx >= 0x0d && pChan->bbadx + pTransfer[nBytes-1] <= 0x14) ||
+         (pChan->bbadx >= 0x1b && pChan->bbadx + pTransfer[nBytes-1] <= 0x20) ||
+         (pChan->bbadx >= 0x23 && pChan->bbadx + pTransfer[nBytes-1] <= 0x32)))
+    {
+        const Uint32 addr = bank | *offset;
+        if ((addr & SNCPU_BANK_MASK) <= SNCPU_BANK_MASK - (nBytes - 1))
+        {
+            const Uint8 *mem = m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
+            Bool allowed = mem != NULL;
+            for (Uint32 i = 0; allowed && i < nBytes; ++i)
+                allowed = !IsABusForbidden(addr + i);
+            if (allowed && m_pPPU->EnqueueHDMAGroup(uLine,
+                    0x2100u | pChan->bbadx, pTransfer, mem + addr, nBytes))
+            {
+                m_pCPU->uOpenBus = mem[addr + nBytes - 1];
+                *offset += nBytes;
+                ConsumeMasterClocks(nBytes * SNCPU_CYCLE_SLOW);
+#if SNDBG_LOG
+                if (pChan->bbadx <= 0x14) g_DbgHDMAScrollBytes += nBytes;
+                else if (pChan->bbadx >= 0x23) g_DbgHDMAWindowColorBytes += nBytes;
+                else g_DbgHDMAOtherBytes += nBytes;
+                g_DbgHDMAGroupBytes += nBytes;
+#endif
+                return;
+            }
+        }
+    }
+#endif
+
     for (Uint32 i = 0; i < nBytes; ++i)
     {
         const Uint32 addrA = bank | *offset;
@@ -1205,6 +1285,8 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
             const Uint8 data = ReadABus(addrA);
             if (portB == 0x22)
                 WriteHDMACGRAMByte(uLine, data);
+            else if (portB == 0x21 && TryHDMACGADD(uLine, data))
+                ; // address latch applied without queueing
             else if (!SnesHDMATryQueuePPUWrite(m_pPPU, uLine, portB, data))
                 SnesHDMAWriteB8(m_pCPU, portB, data);
 #if SNDBG_LOG

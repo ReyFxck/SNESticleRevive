@@ -589,6 +589,13 @@ Uint8 SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 
 Uint16 SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
 {
+    Addr &= 0xffffffu;
+    const Uint8 *mem = pCpu->Bank[Addr >> SNCPU_BANK_SHIFT].pMem;
+    if (mem && (Addr & SNCPU_BANK_MASK) < SNCPU_BANK_MASK) {
+        const Uint8 lo = mem[Addr], hi = mem[Addr+1];
+        pCpu->uOpenBus = hi;
+        return (Uint16)(lo | (hi << 8));
+    }
 	Uint32 uData;
 	uData =  SNCPURead8(pCpu, Addr);
 	uData|= (SNCPURead8(pCpu, Addr+1)<<8);
@@ -597,6 +604,13 @@ Uint16 SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
 
 Uint32 SNCPURead24(SNCpuT *pCpu, Uint32 Addr)
 {
+    Addr &= 0xffffffu;
+    const Uint8 *mem = pCpu->Bank[Addr >> SNCPU_BANK_SHIFT].pMem;
+    if (mem && (Addr & SNCPU_BANK_MASK) < SNCPU_BANK_MASK-1u) {
+        const Uint8 lo = mem[Addr], mid = mem[Addr+1], hi = mem[Addr+2];
+        pCpu->uOpenBus = hi;
+        return lo | (mid << 8) | ((Uint32)hi << 16);
+    }
 	Uint32 uData;
 	uData = (SNCPURead8(pCpu, Addr+0) << 0);
 	uData|= (SNCPURead8(pCpu, Addr+1) << 8);
@@ -699,6 +713,14 @@ void  SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 
 void  SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 {
+    Addr &= 0xffffffu;
+    SNCpuBankT *bank = &pCpu->Bank[Addr >> SNCPU_BANK_SHIFT];
+    if (bank->bRAM && (Addr & SNCPU_BANK_MASK) < SNCPU_BANK_MASK) {
+        bank->pMem[Addr] = (Uint8)Data;
+        bank->pMem[Addr+1] = (Uint8)(Data >> 8);
+        pCpu->uOpenBus = (Uint8)(Data >> 8);
+        return;
+    }
 	SNCPUWrite8(pCpu, Addr + 0, Data >> 0);
 	SNCPUWrite8(pCpu, Addr + 1, Data >> 8);
 }

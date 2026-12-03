@@ -222,6 +222,7 @@ void GS_SetDispMode(int dx, int dy, int width, int height); // Set the GS displa
    from the live gsKit GSGLOBAL state. */
 u64 GS_GetFrameReg();
 u64 GS_GetOffsetReg();
+u64 GS_GetScissorReg(void);
 
 //
 // DMA stuff - will be moved to dmalib src soon.

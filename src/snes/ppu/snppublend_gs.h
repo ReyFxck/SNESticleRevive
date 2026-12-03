@@ -76,6 +76,10 @@ class SNPPUBlendGS : public ISNPPUBlend
 	SNPPUDmaListT *m_pSparseRenderList;
 
 	void FlushDirectLines();
+    void FlushBlackLines();
+    Uint128 m_BlackDmaList[16] _ALIGN(64);
+    Uint32 m_nBlackLines;
+    Int32 m_iBlackFirstLine;
 
 	void MarkPaletteEntryDirty(Uint32 uAddr);
 	void MarkPaletteAllDirty();

@@ -808,6 +808,139 @@ static Uint8 TestHDMAReadTrap(SNCpuT *cpu, Uint32 addr)
     }
     return (addr&1)?0x34:0x12;
 }
+// Multiple CGADD/CGDATA groups on the same scanline; compare with the
+// byte path at the next observable PPU barrier, including pending writes.
+static void CheckCGADDImmediateGuard()
+{
+    static Uint8 mem[65536];
+    mem[0x8000]=0xfe;
+    unsigned cases=0;
+    for(bool canonical : {false,true})
+    for(bool preSync : {false,true})
+    for(bool pending : {false,true})
+    for(unsigned clock : {1092u,1096u,1104u})
+    {
+        SnesPPU ppu; TestRender r;
+        ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+        ppu.Write8(0x2121,0x11);
+        ppu.Write8(0x2122,0x12);
+        if (preSync) ppu.Sync(1);
+        if (pending) ppu.EnqueueWrite(1,0x210d,0x77);
+        SNCpuT cpu={};cpu.Cycles=10000;
+        cpu.Counter[SNCPU_COUNTER_LINE]=10000+clock;
+        cpu.Bank[0x8000>>SNCPU_BANK_SHIFT].pMem=mem;
+        cpu.Bank[0x2100>>SNCPU_BANK_SHIFT].pWriteTrapFunc=SNCPUWrite8;
+        SnesDMAC dma; dma.SetCPU(&cpu);dma.SetPPU(&ppu);
+        if(canonical) dma.SetCanonicalPPUWrite(SNCPUWrite8);
+        SnesDMAChT &ch=dma.m_Channels[0];ch.dmapx=0;ch.bbadx=0x21;ch.a2ax=0x8000;
+        dma.ProcessHDMACh(0,1);
+        const bool fast=canonical && preSync && !pending && clock>=1096;
+        Check("CGADD guard queue state",ppu.NeedsSync(1),!fast);
+        Check("CGADD guard immediate address",ppu.GetRegs()->cgadd.w,fast?0x1fc:0x23);
+        ppu.Sync(1);
+        Check("CGADD after barrier",ppu.GetRegs()->cgadd.w,0x1fc);
+        Check("CGADD clocks",cpu.Cycles,9992);
+        ++cases;
+    }
+    std::printf("HDMA CGADD immediate guard: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
+static void CheckHDMACGADD()
+{
+    static Uint8 mem[65536];
+    unsigned cases=0;
+    for (bool canonical : {false,true})
+    for (bool preSync : {false,true})
+    for (bool pending : {false,true})
+    for (unsigned clock : {80u,1088u,1096u,1104u,1360u})
+    for (unsigned mode : {3u,7u})
+    for (unsigned addr : {0u,255u})
+    {
+        SnesPPU ppu,ref; TestRender r,rr;
+        ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+        ref.SetPPURender(&rr); rr.SetPPU(&ref); ref.Reset();
+        for (SnesPPU *p : {&ppu,&ref}) {
+            p->Write8(0x2100,0xf);
+            p->Write8(0x2121,0x42);
+            p->Write8(0x2122,0x99); // deliberately odd phase
+            if (preSync) p->Sync(1);
+            if (pending) p->EnqueueWrite(1,0x210d,0x77);
+        }
+        r.uInternalCGRAMAddress=rr.uInternalCGRAMAddress=0x61;
+        SNCpuT cpu={}; cpu.Cycles=10000;
+        cpu.Counter[SNCPU_COUNTER_LINE]=10000+clock;
+        cpu.Bank[0x8000>>SNCPU_BANK_SHIFT].pMem=mem;
+        cpu.Bank[0x2100>>SNCPU_BANK_SHIFT].pWriteTrapFunc=SNCPUWrite8;
+        SnesDMAC dma; dma.SetCPU(&cpu); dma.SetPPU(&ppu);
+        if (canonical) dma.SetCanonicalPPUWrite(SNCPUWrite8);
+        g_HDMATestPPU=&ppu; g_HDMATestLine=1; g_HDMATestWrites=0;
+        for (unsigned j=0;j<3;++j) {
+            const unsigned base=0x8000+j*4;
+            mem[base]=(Uint8)(addr+1); mem[base+1]=(Uint8)addr;
+            mem[base+2]=(Uint8)(j*33+8); mem[base+3]=(Uint8)(j*17+0x80);
+            SnesDMAChT &ch=dma.m_Channels[j];
+            ch.dmapx=(Uint8)mode; ch.bbadx=0x21; ch.a2ax=base;
+            dma.ProcessHDMACh(j,1);
+            ref.EnqueueWrite(1,0x2121,mem[base]);
+            ref.EnqueueWrite(1,0x2121,mem[base+1]);
+            for(unsigned k=2;k<4;++k) {
+                ref.Sync(1);
+                unsigned c=clock+(j*4+k)*8;
+                ref.WriteTimed(0x2122,mem[base+k],1,c>1363?1363:c);
+            }
+            Check("CGADD state after data barrier",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
+            Check("CGADD palette after data barrier",memcmp(ppu.GetCGData(),ref.GetCGData(),512),0);
+            Check("CGADD source pointer",ch.a2ax,base+4);
+            Check("CGADD final bus",cpu.uOpenBus,mem[base+3]);
+            Check("CGADD per-channel clocks",cpu.Cycles,10000-(j+1)*32);
+        }
+        ppu.Sync(1); ref.Sync(1); g_HDMATestPPU=NULL;
+        Check("CGADD renderer calls",r.uCGRAMCalls,rr.uCGRAMCalls);
+        ++cases;
+    }
+    std::printf("HDMA multi-palette CGADD: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
+static void CheckHDMAMappedGroup()
+{
+    static Uint8 mem[65536];
+    unsigned cases=0;
+    for(unsigned mode : {1u,3u,4u,5u,7u})
+    for(unsigned port : {0x0du,0x1bu,0x23u})
+    for(unsigned freeSlots : {0u,1u,2u,3u,4u,5u})
+    for(unsigned start : {0x8000u,0x9ffeu,0xffffu})
+    {
+        static const unsigned offsets[8][4] = {
+            {0,0,0,0},{0,1,0,1},{0,0,0,0},{0,0,1,1},
+            {0,1,2,3},{0,1,0,1},{0,0,0,0},{0,0,1,1}};
+        unsigned n=mode==1?2:4;
+        SnesPPU ppu,ref; TestRender r,rr;
+        ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+        ref.SetPPURender(&rr); rr.SetPPU(&ref); ref.Reset();
+        SNCpuT cpu={}; cpu.Cycles=10000;
+        for(unsigned i=0;i<8;++i) cpu.Bank[i].pMem=mem;
+        cpu.Bank[0x2100>>SNCPU_BANK_SHIFT].pWriteTrapFunc=SNCPUWrite8;
+        SnesDMAC dma; dma.SetCPU(&cpu); dma.SetPPU(&ppu);
+        SnesDMAChT &ch=dma.m_Channels[0]; ch.dmapx=mode; ch.bbadx=port; ch.a2ax=start;
+        for(unsigned i=0;i<SNPPU_QUEUE_SIZE-freeSlots;++i) {
+            ppu.EnqueueWrite(1,0x2121,(Uint8)i);
+            ref.Write8(0x2121,(Uint8)i);
+        }
+        for(unsigned i=0;i<n;++i) {
+            mem[(Uint16)(start+i)]=(Uint8)(0x12+0x31*i);
+            ref.Write8(0x2100| (port+offsets[mode][i]),mem[(Uint16)(start+i)]);
+        }
+        g_HDMATestPPU=&ppu; g_HDMATestLine=1; g_HDMATestWrites=0;
+        dma.ProcessHDMACh(0,1); ppu.Sync(2); g_HDMATestPPU=NULL;
+        Check("mapped group regs",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
+        Check("mapped group clocks",cpu.Cycles,10000-n*8);
+        Check("mapped group pointer",ch.a2ax,(Uint16)(start+n));
+        Check("mapped group bus",cpu.uOpenBus,mem[(Uint16)(start+n-1)]);
+        ++cases;
+    }
+    std::printf("HDMA mapped group/full/wrap: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
 static void CheckHDMAPairFallback()
 {
     static Uint8 mem[65536];mem[0x8000]=0x12;mem[0x8001]=0x34;
@@ -997,6 +1130,9 @@ int main(int argc, char **argv)
     CheckHDMAAllModes();
     CheckHDMAWriteFallback();
     CheckHDMAPairFallback();
+    CheckCGADDImmediateGuard();
+    CheckHDMACGADD();
+    CheckHDMAMappedGroup();
     CheckHDMAArbitration();
     CheckDMASyncAlignment();
     CheckHDMATableCounters();

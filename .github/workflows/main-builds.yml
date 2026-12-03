@@ -95,7 +95,7 @@ jobs:
       - name: Verify boot origin and lazy storage policy
         run: python3 tools/test_boot_origin.py
 
-      - name: Verify GS presentation geometry and packet layout
+      - name: Verify GS presentation and blank-span packets
         run: bash tools/videotest/test_screen_blit.sh
 
       - name: Verify PPU hot-path equivalence
@@ -106,6 +106,9 @@ jobs:
 
       - name: Verify DSP mixer feedback and PCM
         run: bash tools/pputest/test_mixer_feedback.sh
+
+      - name: Verify asynchronous RF-AUDSRV transport and prebuffer
+        run: bash tools/rfauds2test/build.sh
 
       - name: Verify SPC700 I/O timing and BRR decode
         run: bash tools/pputest/test_spc_brr_hotpath.sh

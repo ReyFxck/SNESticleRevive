@@ -55,7 +55,8 @@ class AnalyzeTest(unittest.TestCase):
         report = analyze_lines([
             "[snes-diag] schema=snesdiag-v1 level=2 window=30",
             "[snes-perf-split] f=30 avg-cpu/sync/no-sync=100/20/80 avg-hdma/sync/no-sync=150/100/50 cgram-fast/total=5/10",
-            "[snes-perf-split] f=60 avg-cpu/sync/no-sync=200/40/160 avg-hdma/sync/no-sync=250/200/50 cgram-fast/total=10/20",
+            "[snes-perf-split] f=60 avg-cpu/sync/no-sync=200/40/160 avg-hdma/sync/no-sync=250/200/50 cgram-fast/total=10/20 cgadd-fast=13 group-bytes=24 queue-only-syncs=11 queue-only-avg=99",
+            "[snes-gs] frames/lines=30/6720 avgcyc sync/copy/kick=10/20/2",
             "[snes-perf-split] incomplete line",
         ])
         stats = report["stats"]
@@ -65,6 +66,24 @@ class AnalyzeTest(unittest.TestCase):
         text = render_text(report)
         self.assertIn("HDMA avg cycles total/nested PPU sync/no sync=200/150/50", text)
         self.assertIn("HDMA CGRAM fast/total=15/30 (50.0%)", text)
+        self.assertIn("HDMA CGADD direct=13 mapped group bytes=24", text)
+        self.assertIn("PPU queue-only syncs=11 avg ticks/frame=99", text)
+        self.assertIn("GS blend EE avg ticks/frame sync/copy/kick=2240/4480/448", text)
+
+    def test_gs_black_spans_use_exact_ticks(self):
+        report = analyze_lines([
+            "[snes-diag] schema=snesdiag-v1 level=2 window=120",
+            "[snes-gs] frames/lines=120/26880 avgcyc sync/copy/kick=999/999/999 "
+            "black-lines=26880 black-spans=120 ticks-sync/copy/kick=1200/0/2400 sync-calls=240",
+        ])
+        stats = report["stats"]
+        self.assertEqual(stats["gs_sync_ticks"], 1200)
+        self.assertEqual(stats["gs_copy_ticks"], 0)
+        self.assertEqual(stats["gs_kick_ticks"], 2400)
+        self.assertEqual(stats["gs_exact_windows"], 1)
+        output = render_text(report)
+        self.assertIn("GS blend EE avg ticks/frame sync/copy/kick=10/0/20", output)
+        self.assertIn("26880/120 (224.0 rows per span)", output)
 
     def test_missing_window_is_reported(self):
         report = analyze_lines(["ordinary emulator log\n"])

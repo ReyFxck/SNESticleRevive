@@ -105,6 +105,7 @@ private:
 	void                        ProcessMDMAChRead(Uint32 uChan);
 	void                        ProcessMDMAChFast(Uint32 uChan);
 	void                        ProcessHDMACh(Uint32 uChan, Uint32 uLine);
+    Bool                        TryHDMACGADD(Uint32 uLine, Uint8 data);
     void                        WriteHDMACGRAMByte(Uint32 uLine, Uint8 data);
 	void                        ConsumeMasterClocks(Int32 nClocks);
 	void                        CancelMDMAForHDMA(Uint8 uHDMAChannels);

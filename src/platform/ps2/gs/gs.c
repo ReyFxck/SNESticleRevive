@@ -85,3 +85,10 @@ u64 GS_GetOffsetReg(void)
        into that space, exactly what the XYOFFSET register expects. */
     return GS_SET_XYOFFSET(gs->OffsetX, gs->OffsetY);
 }
+
+/* The SNES carrier and the current screen are independent GS targets. */
+u64 GS_GetScissorReg(void)
+{
+    GSGLOBAL *gs = GSK_GetGlobal();
+    return gs ? GS_SET_SCISSOR(0, gs->Width - 1, 0, gs->Height - 1) : 0;
+}

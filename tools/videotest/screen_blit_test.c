@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "screen_blit.h"
+#include "gs_black_span.h"
 
 static unsigned sample(unsigned start, unsigned end, unsigned dest, unsigned i)
 {
@@ -8,8 +9,34 @@ static unsigned sample(unsigned start, unsigned end, unsigned dest, unsigned i)
     return (unsigned)(((u64)start * dest + (u64)(end-start) * i) / (16u * dest));
 }
 
+static void test_black_spans(void)
+{
+    unsigned n = 0;
+    for (unsigned first=0; first<256; ++first)
+    for (unsigned count=1; count<=256-first; ++count) {
+        u64 regs[GS_BLACK_SPAN_REGS*2+1] = {0};
+        regs[GS_BLACK_SPAN_REGS*2] = 0xaabbccdd;
+        GSBlackSpanRegisters(regs, 0x2580, first, count);
+        assert(regs[1]==GS_REG_FRAME_1 && regs[0]==GS_SET_FRAME(0x2580/32,8,GS_PSMCT16,0));
+        assert(regs[3]==GS_REG_SCISSOR_1 && regs[2]==GS_SET_SCISSOR(0,511,0,255));
+        assert(regs[5]==GS_REG_XYOFFSET_1 && regs[4]==GS_SET_XYOFFSET(0x8000,0x8000));
+        assert(regs[7]==GS_REG_PRIM && (regs[6]&0x57)==6);
+        assert(regs[9]==GS_REG_RGBAQ && (regs[8]&0xffffffu)==0);
+        assert(regs[11]==GS_REG_XYZ2 && regs[13]==GS_REG_XYZ2);
+        assert((regs[10]&0xffff)==0x8000 && (regs[12]&0xffff)==0xa000);
+        assert(((regs[10]>>16)&0xffff)==0x8000+first*16);
+        assert(((regs[12]>>16)&0xffff)==0x8000+(first+count)*16);
+        assert(regs[14]==0xaabbccdd);
+        assert(!GSBlackSpanExtends(first,count,first));
+        assert(GSBlackSpanExtends(first,count,first+count)==(first+count<256));
+        ++n;
+    }
+    printf("GS black spans: %u packet/geometry cases PASS\n",n);
+}
+
 int main(void)
 {
+    test_black_spans();
     unsigned cases=0, samples=0;
     const unsigned ws[] = {256,512,640}, hs[] = {240,480};
     const unsigned ts[] = {256,512}, visible[] = {224,239,240};

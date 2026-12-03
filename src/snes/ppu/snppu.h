@@ -224,12 +224,39 @@ public:
         return queued;
     }
 
+    _INLINE Bool EnqueueHDMAGroup(Uint32 line, Uint32 base,
+                                const Uint8 *offsets, const Uint8 *data,
+                                Uint32 count)
+    {
+        const Bool queued = m_Queue.EnqueueHDMAGroup(line, base, offsets, data, count);
+#if SNDBG_LOG
+        if (queued) g_DbgPPUQueuedWrites += count;
+#endif
+        return queued;
+    }
+
 	#endif
 	/* Sync drains even same-line queued writes. Only skip empty work. */
 	_INLINE Bool            NeedsSync(Uint32 uLine)
 	{
-		return (!m_bVBlank && m_uLine <= uLine) || !m_Queue.IsEmpty();
+		return HasPendingLines(uLine) || !m_Queue.IsEmpty();
 	}
+    _INLINE Bool HasPendingLines(Uint32 line) const
+    {
+        return !m_bVBlank && m_uLine <= line;
+    }
+    /* The caller has verified the canonical bus mapping and HBlank.
+       Do not pass queued writes or render the current line early. */
+    _INLINE Bool TryWriteCGADDAfterSync(Uint32 line, Uint8 data)
+    {
+        if (NeedsSync(line)) return FALSE;
+#if SNDBG_DEEP
+        Write8(0x2121, data); // preserve per-port tracing
+#else
+        m_Regs.cgadd.w = (Uint16)data << 1;
+#endif
+        return TRUE;
+    }
 	void                    Sync(Uint32 uLine);
 
 	void                    WriteCGDATA(Uint8 uData);

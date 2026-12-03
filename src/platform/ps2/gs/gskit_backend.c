@@ -603,7 +603,7 @@ void GSK_ResetFrame(void)
 
     gs = _pGsGlobal;
 
-    /* Allocate a four-register A+D GIF tag in gsKit's heap.  The
+    /* Allocate a five-register A+D GIF tag in gsKit's heap.  The
        queue will dispatch it before any subsequent prim, so FRAME_1,
        XYOFFSET_1, ALPHA_1 and COLCLAMP are all refreshed before
        drawing actually happens.
@@ -650,12 +650,12 @@ void GSK_ResetFrame(void)
        in those regions while BG1-only pixels (the borders) stay
        intact.  Restoring it per-frame here matches the cadence of
        the FRAME / XYOFFSET / ALPHA restores. */
-    p_data = (u64 *)gsKit_heap_alloc(gs, 4, 64, GIF_AD);
+    p_data = (u64 *)gsKit_heap_alloc(gs, 5, 80, GIF_AD);
     if (!p_data) {
         return;
     }
 
-    *p_data++ = GIF_TAG_AD(4);
+    *p_data++ = GIF_TAG_AD(5);
     *p_data++ = GIF_AD;
     *p_data++ = GS_SETREG_FRAME_1(
         gs->ScreenBuffer[gs->ActiveBuffer & 1] / 8192,
@@ -672,6 +672,9 @@ void GSK_ResetFrame(void)
     /* COLCLAMP = 1 (clamp).  Register 0x46 takes a single bit. */
     *p_data++ = (u64)1;
     *p_data++ = (u64)GS_REG_COLCLAMP;
+
+    *p_data++ = GS_GetScissorReg();
+    *p_data++ = GS_REG_SCISSOR_1;
 
     /* Clear the complete PHYSICAL framebuffer, not only the transformed
        256x240 canvas, so overscan borders never retain stale pixels. */

@@ -11,8 +11,8 @@ extern void DLog(const char *fmt, ...);
 #define AUD_EE_FRAMES 8192u
 #define AUD_EE_MASK (AUD_EE_FRAMES - 1u)
 /* More headroom for transient late frames, not sustained slowdown. */
-#define AUD_LATENCY_MS 64u
-#define AUD_PREBUFFER_FRAMES 2560u
+#define AUD_LATENCY_MS 85u
+#define AUD_PREBUFFER_FRAMES 3584u
 
 static short s_pcm[AUD_EE_FRAMES * 2u] __attribute__((aligned(64)));
 static unsigned int s_read, s_write, s_count, s_flight_frames;
@@ -150,7 +150,7 @@ static int Locked_Aud_Init(int sync, int buffersize, int maxenqueuesamples)
     s_play_requested = 1;
     result = rfauds2_bind();
     if (!Aud_Result(result, "bind")) return result;
-    /* 64 ms = 3072 frames; prebuffer five 512-frame blocks. */
+    /* 85 ms rounds to the 4096-frame ring; prebuffer seven 512-frame blocks. */
     result = rfauds2_set_latency_ms(AUD_LATENCY_MS);
     if (!Aud_Result(result, "latency")) return result;
     result = rfauds2_set_volume(RFAUDS2_VOLUME_MAX);

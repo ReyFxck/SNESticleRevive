@@ -74,6 +74,27 @@ public:
         return TRUE;
     }
 
+    // Admission of an entire mapped HDMA group, with distinct register
+    // offsets. No partial enqueue on overflow or invalid group length.
+    inline Bool EnqueueHDMAGroup(Uint32 cycle, Uint32 base,
+                                 const Uint8 *offsets, const Uint8 *data,
+                                 Uint32 count)
+    {
+        if ((count != 2 && count != 4) || m_nCount > t_nSize - (Int32)count)
+            return FALSE;
+        Int32 tail = m_iTail;
+        for (Uint32 i = 0; i < count; ++i) {
+            SNQueueElementT &e = m_Elements[tail];
+            e.uCycle = cycle;
+            e.uAddr = (Uint16)(base + offsets[i]);
+            e.uData = data[i];
+            tail = Next(tail);
+        }
+        m_iTail = tail;
+        m_nCount += count;
+        return TRUE;
+    }
+
 	inline SNQueueElementT	*Dequeue(Uint32 uCycle)
 	{
 		// dequeue element only if it is earlier than cycle time given

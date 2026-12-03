@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 
-def make_rom(htime):
+def make_rom(htime, multi=False):
     rom = bytearray([0xff]) * 0x8000
     header = 0x7fc0
     rom[header:header + 32] = bytes(32)
@@ -24,15 +24,19 @@ def make_rom(htime):
 
     reg(0x2100, 0x0f)
     # Direct HDMA: CGADD, CGDATA (two writes), BG1 horizontal scroll.
-    for channel, mode, port, table in (
+    channels = [
         (0, 0, 0x21, 0x8200),
         (1, 2, 0x22, 0x8400),
         (2, 2, 0x0d, 0x8600),
-    ):
+    ]
+    if multi:
+        channels += [(3, 3, 0x21, 0x8800), (4, 7, 0x21, 0x8c00),
+                     (5, 3, 0x0f, 0x9000)]
+    for channel, mode, port, table in channels:
         start = 0x4300 + channel * 16
         for i, value in enumerate((mode, port, table & 255, table >> 8, 0)):
             reg(start + i, value)
-    reg(0x420c, 7)
+    reg(0x420c, 0x3f if multi else 7)
     reg(0x4207, htime & 255)
     reg(0x4208, htime >> 8)
     reg(0x4200, 0x10)
@@ -45,13 +49,19 @@ def make_rom(htime):
          0x85, 0x03, 0xe6, 0x01, 0x68, 0x40))
     for vector in (0x7ffa, 0x7ffc, 0x7ffe):
         rom[vector:vector + 2] = (0x8100 if vector == 0x7ffe else 0x8000).to_bytes(2, "little")
-    for channel, base, width in ((0, 0x200, 1), (1, 0x400, 2), (2, 0x600, 2)):
+    tables = [(0, 0x200, 1), (1, 0x400, 2), (2, 0x600, 2)]
+    if multi:
+        tables += [(3, 0x800, 4), (4, 0xc00, 4), (5, 0x1000, 4)]
+    for channel, base, width in tables:
         table = bytearray()
         for lines in (127, 97):
             table.append(0x80 | lines)
             for i in range(lines):
-                table.extend(((i + channel * 3) & 255,) if width == 1 else
-                             ((i * 7) & 255, (i * 3) & 0x7f))
+                values = ((i + channel * 3) & 255,) if width == 1 else (
+                    (i * 7) & 255, (i * 3) & 0x7f)
+                if width == 4:
+                    values += ((i * 5 + channel) & 255, (i * 11) & 0x7f)
+                table.extend(values)
         table.append(0)
         rom[base:base + len(table)] = table
     return rom
@@ -66,17 +76,17 @@ def main():
     clocks = (252, 253, 270, 271, 272, 273, 274, 275, 276, 277)
     with tempfile.TemporaryDirectory(prefix="snes-raster-ab-") as tmp:
         root = Path(tmp)
-        for htime in clocks:
+        for htime, multi in [(h, m) for m in (False, True) for h in clocks]:
             rom = root / f"h{htime}.sfc"
-            rom.write_bytes(make_rom(htime))
+            rom.write_bytes(make_rom(htime, multi))
             traces = [root / f"{name}{htime}.jsonl" for name in ("old", "new")]
             for executable, trace in zip((old, new), traces):
                 subprocess.run([str(executable), "run", "--rom", str(rom),
                                 "--frames", "8", "--trace", str(trace)],
                                stdout=subprocess.DEVNULL, check=True)
-            print(f"HTIME {htime}", flush=True)
+            print(f"HTIME {htime} multi={multi}", flush=True)
             subprocess.run([str(new), "diff", *map(str, traces)], check=True)
-    print(f"Raster CPU/HDMA A/B: {len(clocks) * 8} matching frame checkpoints")
+    print(f"Raster CPU/HDMA A/B: {len(clocks) * 16} matching frame checkpoints")
 
 
 if __name__ == "__main__":

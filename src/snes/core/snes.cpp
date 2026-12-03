@@ -174,6 +174,10 @@ Uint32 g_DbgDMAModes[8] = {0,0,0,0,0,0,0,0};
 Uint32 g_DbgHDMAScrollBytes = 0;
 Uint32 g_DbgHDMACGRAMBytes = 0;
 Uint32 g_DbgHDMACGRAMFastBytes = 0;
+Uint32 g_DbgHDMACGADDFastBytes = 0;
+Uint32 g_DbgHDMAGroupBytes = 0;
+static Uint32 g_DbgPPUQueueOnlySyncs = 0;
+static Uint64 g_DbgPPUQueueOnlyTicks = 0;
 Uint32 g_DbgHDMAPairedWrites = 0;
 Uint32 g_DbgHDMAWindowColorBytes = 0;
 Uint32 g_DbgHDMAOtherBytes = 0;
@@ -259,6 +263,7 @@ static Uint32 g_DbgFrameBaseOpaque = 0;
 static Uint32 g_DbgFrameBaseCandidate = 0;
 static Uint32 g_DbgFrameBaseDrawn = 0;
 static Uint32 g_DbgPrevObjDrawn = 0;
+static Uint32 g_DbgPrevObjCandidate = 0;
 static Uint32 g_DbgObjEventCooldown = 0;
 
 static Uint32 SnesDbgHash32(const void *pData, Uint32 nBytes)
@@ -364,6 +369,10 @@ static void SnesDbgResetWindow(void)
 	g_DbgHDMAScrollBytes = 0;
 	g_DbgHDMACGRAMBytes = 0;
 	g_DbgHDMACGRAMFastBytes = 0;
+    g_DbgHDMACGADDFastBytes = 0;
+    g_DbgHDMAGroupBytes = 0;
+    g_DbgPPUQueueOnlySyncs = 0;
+    g_DbgPPUQueueOnlyTicks = 0;
 	g_DbgHDMAPairedWrites = 0;
 	g_DbgHDMAWindowColorBytes = 0;
 	g_DbgHDMAOtherBytes = 0;
@@ -458,6 +467,7 @@ static void SnesDbgResetSession(void)
 	g_DbgFrameBaseCandidate = 0;
 	g_DbgFrameBaseDrawn = 0;
 	g_DbgPrevObjDrawn = 0;
+	g_DbgPrevObjCandidate = 0;
 	g_DbgObjEventCooldown = 0;
 #endif
 }
@@ -604,13 +614,19 @@ inline void SnesSystem::SyncPPU()
 {
 	if (!m_PPU.NeedsSync(m_uLine)) return;
 #if SNDBG_LOG
+    const Bool queueOnly = !m_PPU.HasPendingLines(m_uLine);
 	Uint32 _tSync = ProfCtrGetCycle();
 	g_DbgPPUSyncCalls++;
 #endif
 	// sync ppu to current line
 	m_PPU.Sync(m_uLine);
 #if SNDBG_LOG
-	g_TmgCycPPUSync += ProfCtrGetCycle() - _tSync;
+    const Uint32 elapsed = ProfCtrGetCycle() - _tSync;
+	g_TmgCycPPUSync += elapsed;
+    if (queueOnly) {
+        ++g_DbgPPUQueueOnlySyncs;
+        g_DbgPPUQueueOnlyTicks += elapsed;
+    }
 #endif
 }
 
@@ -629,6 +645,57 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 
 	uAddr &= 0xFFFF;
+
+	/* The APU/PPU ranges are disjoint from cartridge devices. Decode
+	   these frequent 5A22 I/O reads first (including SPC polling), with
+	   unchanged synchronization, open-bus and beam latch semantics. */
+	// APUIO0-3 mirror every four bytes through $217F; polling needs both bytes.
+	if (uAddr >= 0x2140 && uAddr <= 0x217F)
+	{
+		pSnes->SyncSPC();
+		return pSnes->m_SpcIO.m_Regs.apu_r[uAddr & 3];
+	}
+
+	/* Every address in $2100-$213F is decoded by the PPU. Most are
+	   write-only, but their reads still have defined PPU1/CPU open-bus
+	   behavior and must not be reported as missing MMIO. */
+	if (uAddr >= 0x2100 && uAddr <= 0x213F)
+	{
+		Bool bCounterLatchEnabled =
+			(pSnes->m_IO.m_Regs.wrio & 0x80) ? TRUE : FALSE;
+
+		/* Data ports and the Mode-7 product observe all writes queued before
+		   the current scanline. Counter/status ports use the live beam state. */
+		if ((uAddr >= 0x2134 && uAddr <= 0x2136) ||
+		    (uAddr >= 0x2138 && uAddr <= 0x213B))
+		{
+#if SNPPU_WRITEQUEUE
+			pSnes->SyncPPU();
+#endif
+		}
+
+		if (uAddr == 0x2137 && bCounterLatchEnabled)
+		{
+			pSnes->m_PPU.LatchCounters(
+				(Uint16)((SNCPUGetCounter(&pSnes->m_Cpu,
+				 SNCPU_COUNTER_LINE) + 14) >> 2),
+				(Uint16)pSnes->m_uLine);
+		}
+
+		/* Write-only PPU ports expose the byte currently retained by the 5A22
+		   CPU data bus. PPU1/PPU2 keep their own independent retained buses. */
+		Uint8 uData = pSnes->m_PPU.ReadTimed(
+			uAddr, pCpu->uOpenBus, bCounterLatchEnabled,
+			pSnes->m_uLine, pSnes->GetSCPULineClock());
+#if SNESTICLE_ROMLAB && ROMLAB_TRACE_HANDLED_IO
+		static Uint32 s_uTracePPUReads = 0;
+		if (s_uTracePPUReads++ < 512)
+			fprintf(stderr, "ppu-read pc=%06X addr=%04X data=%02X\n",
+				(unsigned)pCpu->Regs.rPC, (unsigned)uAddr,
+				(unsigned)uData);
+#endif
+		return uData;
+	}
 
 	// SA-1 registers and 2 KiB I-RAM share the existing PPU0 trap page.
 	if (pSnes->m_bSA1)
@@ -680,53 +747,6 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 		return v;
 	}
 
-	// APUIO0-3 mirror every four bytes through $217F; polling needs both bytes.
-	if (uAddr >= 0x2140 && uAddr <= 0x217F)
-	{
-		pSnes->SyncSPC();
-		return pSnes->m_SpcIO.m_Regs.apu_r[uAddr & 3];
-	}
-
-	/* Every address in $2100-$213F is decoded by the PPU. Most are
-	   write-only, but their reads still have defined PPU1/CPU open-bus
-	   behavior and must not be reported as missing MMIO. */
-	if (uAddr >= 0x2100 && uAddr <= 0x213F)
-	{
-		Bool bCounterLatchEnabled =
-			(pSnes->m_IO.m_Regs.wrio & 0x80) ? TRUE : FALSE;
-
-		/* Data ports and the Mode-7 product observe all writes queued before
-		   the current scanline. Counter/status ports use the live beam state. */
-		if ((uAddr >= 0x2134 && uAddr <= 0x2136) ||
-		    (uAddr >= 0x2138 && uAddr <= 0x213B))
-		{
-#if SNPPU_WRITEQUEUE
-			pSnes->SyncPPU();
-#endif
-		}
-
-		if (uAddr == 0x2137 && bCounterLatchEnabled)
-		{
-			pSnes->m_PPU.LatchCounters(
-				(Uint16)((SNCPUGetCounter(&pSnes->m_Cpu,
-				 SNCPU_COUNTER_LINE) + 14) >> 2),
-				(Uint16)pSnes->m_uLine);
-		}
-
-		/* Write-only PPU ports expose the byte currently retained by the 5A22
-		   CPU data bus. PPU1/PPU2 keep their own independent retained buses. */
-		Uint8 uData = pSnes->m_PPU.ReadTimed(
-			uAddr, pCpu->uOpenBus, bCounterLatchEnabled,
-			pSnes->m_uLine, pSnes->GetSCPULineClock());
-#if SNESTICLE_ROMLAB && ROMLAB_TRACE_HANDLED_IO
-		static Uint32 s_uTracePPUReads = 0;
-		if (s_uTracePPUReads++ < 512)
-			fprintf(stderr, "ppu-read pc=%06X addr=%04X data=%02X\n",
-				(unsigned)pCpu->Regs.rPC, (unsigned)uAddr,
-				(unsigned)uData);
-#endif
-		return uData;
-	}
 
 	switch (uAddr)
 	{
@@ -2412,7 +2432,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	if (!g_DbgCaptureSessionFrame)
 		g_DbgCaptureSessionFrame = 1;
 	/* A full capture forces bounded portable probes and emits many DLog calls.
-	   Capture frame 1, one periodic sample per report window, or the next
+	   Capture frame 1, a periodic sample every 180 frames, or the next
 	   anomaly/manual request. Non-manual events wait through the cooldown so
 	   the profiler cannot become the bottleneck it is measuring. */
 	g_DbgCaptureActive = FALSE;
@@ -2721,10 +2741,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				Uint32 hOAM = SnesDbgHash32(m_PPU.GetOAM(), sizeof(SnesOAMT));
 				Uint32 hVRAM = SnesDbgHash32(m_PPU.GetVramPtr(0), 0x10000);
 				Uint32 hCGRAM = SnesDbgHash32(m_PPU.GetCGData(), 512);
-				DLog("[snes-obj-event] f=%u reason=%s drawn=%u->%u candidate=%u refs/tiles/opaque=%u/%u/%u writes=%u/%u/%u",
+				DLog("[snes-obj-event] f=%u reason=%s drawn=%u->%u candidate=%u prev-candidate=%u refs/tiles/opaque=%u/%u/%u writes=%u/%u/%u",
 					(unsigned)g_TmgFrameNo, bEmpty ? "empty" : "drop",
 					(unsigned)g_DbgPrevObjDrawn, (unsigned)fDrawn,
-					(unsigned)fCandidate, (unsigned)fRefs,
+					(unsigned)fCandidate, (unsigned)g_DbgPrevObjCandidate, (unsigned)fRefs,
 					(unsigned)fTiles, (unsigned)fOpaque,
 					(unsigned)fOAM, (unsigned)fVRAM, (unsigned)fCGRAM);
 				DLog("[snes-state] hash oam/vram/cgram=%08X/%08X/%08X regs mode/obsel/tm/ts=%02X/%02X/%02X/%02X cg=%02X/%02X first=%u bgsc=%02X/%02X/%02X/%02X",
@@ -2739,6 +2759,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				g_DbgObjEventCooldown = 30;
 			}
 			g_DbgPrevObjDrawn = fDrawn;
+			g_DbgPrevObjCandidate = fCandidate;
 		}
 		if (g_DbgCaptureActive)
 		{
@@ -2917,7 +2938,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 g_TmgWinSumCPU - g_TmgWinSumCPUSync : 0;
             const Uint64 hdmaNoSync = g_TmgWinSumHDMA >= g_TmgWinSumHDMASync ?
                 g_TmgWinSumHDMA - g_TmgWinSumHDMASync : 0;
-            DLog("[snes-perf-split] f=%u avg-cpu/sync/no-sync=%u/%u/%u avg-hdma/sync/no-sync=%u/%u/%u cgram-fast/total=%u/%u paired-bytes=%u",
+            DLog("[snes-perf-split] f=%u avg-cpu/sync/no-sync=%u/%u/%u avg-hdma/sync/no-sync=%u/%u/%u cgram-fast/total=%u/%u paired-bytes=%u cgadd-fast=%u group-bytes=%u queue-only-syncs=%u queue-only-avg=%u",
                 (unsigned)g_TmgFrameNo,
                 (unsigned)(g_TmgWinSumCPU / g_TmgWinFrames),
                 (unsigned)(g_TmgWinSumCPUSync / g_TmgWinFrames),
@@ -2926,7 +2947,9 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)(g_TmgWinSumHDMASync / g_TmgWinFrames),
                 (unsigned)(hdmaNoSync / g_TmgWinFrames),
                 (unsigned)g_DbgHDMACGRAMFastBytes, (unsigned)g_DbgHDMACGRAMBytes,
-                (unsigned)g_DbgHDMAPairedWrites);
+                (unsigned)g_DbgHDMAPairedWrites, (unsigned)g_DbgHDMACGADDFastBytes, (unsigned)g_DbgHDMAGroupBytes,
+                (unsigned)g_DbgPPUQueueOnlySyncs,
+                (unsigned)(g_DbgPPUQueueOnlyTicks / g_TmgWinFrames));
 			DLog("[snes-render] bg+compose=%u%% mode7=%u%% obj=%u%% blend=%u%% dsp=%u/%u hirq=%d..%d n=%u rearm/instant=%u/%u",
 				(unsigned)pPPUOther, (unsigned)pM7, (unsigned)pObj,
 				(unsigned)pBlend,

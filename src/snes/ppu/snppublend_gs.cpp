@@ -26,6 +26,7 @@ extern "C" {
 #include "gslist.h"
 #include "ps2mem.h"
 #include "gskit_backend.h"
+#include "gs_black_span.h"
 }
 
 /* RenderInfo occupies the beginning of the 16 KiB EE scratchpad. Keep a
@@ -77,6 +78,8 @@ struct SNPPUGSDiagT
 	Uint32 PaletteSparseUploads;
 	Uint32 PaletteTransferBytes;
 	Uint32 IntensityLines;
+	Uint32 BlackLines;
+	Uint32 BlackSpans;
 	Uint32 DirectMainLines;
 	Uint32 FixedSubLines;
 	Uint32 StageMismatch;
@@ -625,6 +628,7 @@ static void _SNPPURenderLine(Int32 iDestLine, int abe)
 void SNPPUBlendGS::Begin(CRenderSurface *pTarget)
 {
 	FlushDirectLines();
+	m_nBlackLines = 0;
 #if SNDBG_LOG
 	_SNPPUGSDiagEnsureSession();
 	/* End() ja esperou a ultima chain. O mixer de audio tambem usa o
@@ -679,7 +683,10 @@ void SNPPUBlendGS::Begin(CRenderSurface *pTarget)
 
     GSGifTagOpenAD();
 
-	GSGifRegAD(GS_REG_TEXCLUT,256/64);
+	/* gsKit's SCISSOR is sized for the display FB (256x240 in 240p),
+       not the 512x256 offscreen carrier. Reset before raw drawing. */
+    GSGifRegAD(GS_REG_SCISSOR_1, GS_SET_SCISSOR(0,511,0,255));
+    GSGifRegAD(GS_REG_TEXCLUT,256/64);
 
 	GSGifRegAD(GS_REG_TEXA,GS_SET_TEXA(0x00,0,0x80));
 
@@ -702,6 +709,7 @@ void SNPPUBlendGS::End()
 	}
 
 	FlushDirectLines();
+	FlushBlackLines();
 	// wait for previous dma to finish
 #if SNDBG_LOG
 	{
@@ -725,6 +733,7 @@ void SNPPUBlendGS::End()
     // reset frame register
 	GSGifRegAD(GS_REG_FRAME_1, GS_GetFrameReg());
 	GSGifRegAD(GS_REG_XYOFFSET_1, GS_GetOffsetReg());
+    GSGifRegAD(GS_REG_SCISSOR_1, GS_GetScissorReg());
     GSGifTagCloseAD();
 
     /* The blender chain has just rendered into _OutTex via raw GIF
@@ -750,7 +759,7 @@ void SNPPUBlendGS::End()
 	{
 		Uint32 uLines = _SNPPUGSDiag.Lines ? _SNPPUGSDiag.Lines : 1;
 		Uint32 uSync = _SNPPUGSDiag.SyncCalls ? _SNPPUGSDiag.SyncCalls : 1;
-		DLog("[snes-gs] frames/lines=%u/%u avgcyc sync/copy/kick=%u/%u/%u avg-copy-bytes=%u pal-uploads/full/sparse=%u/%u/%u pal-gif-bytes=%u intensity-lines=%u direct-main-lines=%u fixed-sub-lines=%u",
+		DLog("[snes-gs] frames/lines=%u/%u avgcyc sync/copy/kick=%u/%u/%u avg-copy-bytes=%u pal-uploads/full/sparse=%u/%u/%u pal-gif-bytes=%u intensity-lines=%u direct-main-lines=%u fixed-sub-lines=%u black-lines=%u black-spans=%u ticks-sync/copy/kick=%u/%u/%u sync-calls=%u",
 			(unsigned)_SNPPUGSDiag.Frames, (unsigned)_SNPPUGSDiag.Lines,
 			(unsigned)(_SNPPUGSDiag.SyncCycles / uSync),
 			(unsigned)(_SNPPUGSDiag.CopyCycles / uLines),
@@ -762,7 +771,13 @@ void SNPPUBlendGS::End()
 			(unsigned)_SNPPUGSDiag.PaletteTransferBytes,
 			(unsigned)_SNPPUGSDiag.IntensityLines,
 			(unsigned)_SNPPUGSDiag.DirectMainLines,
-			(unsigned)_SNPPUGSDiag.FixedSubLines);
+			(unsigned)_SNPPUGSDiag.FixedSubLines,
+			(unsigned)_SNPPUGSDiag.BlackLines,
+			(unsigned)_SNPPUGSDiag.BlackSpans,
+			(unsigned)_SNPPUGSDiag.SyncCycles,
+			(unsigned)_SNPPUGSDiag.CopyCycles,
+			(unsigned)_SNPPUGSDiag.KickCycles,
+			(unsigned)_SNPPUGSDiag.SyncCalls);
 		#if SNDBG_DEEP
 		DLog("[snes-gs-deep] mismatch stage/copy=%u/%u",
 			(unsigned)_SNPPUGSDiag.StageMismatch,
@@ -1046,6 +1061,8 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uVramAddr, Uint32 uOutAddr)
 	m_pHiresTrxPos = NULL;
 	m_bHiresDmaListReady = FALSE;
 	m_nDirectLines = 0;
+	m_nBlackLines = 0;
+	m_iBlackFirstLine = 0;
 	m_pDirectExecList = NULL;
 	m_bSparsePaletteListReady = FALSE;
 
@@ -1104,6 +1121,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 	{
 		return;
 	}
+	FlushBlackLines();
 	bFixedSub = bFixedSub && !bDirectMain;
 	if (m_nDirectLines &&
 	    (!bDirectMain || m_bPaletteDirty || m_pDmaBlendInfo != pInfo ||
@@ -1442,6 +1460,7 @@ void SNPPUBlendGS::ExecHires512(const Uint16 *pLine512, Int32 iLine)
 	if (!m_pTarget || !pLine512)
 		return;
 	FlushDirectLines();
+	FlushBlackLines();
 
 	/* One GIF transfer per rendered scanline, just like the normal blender.
 	   The EE owns SNES semantics and writes final BGR555 pixels; the GS owns
@@ -1473,6 +1492,7 @@ Bool SNPPUBlendGS::ExecHiresIndexed(const Uint8 *pMain, const Uint8 *pSub,
 {
 	if (!m_pTarget) return FALSE;
 	FlushDirectLines();
+	FlushBlackLines();
 	/* The previous transfer owns this staging area until GIF completes.
 	   Build final pixels directly here instead of stack -> scratchpad copy. */
 #if SNDBG_LOG
@@ -1527,10 +1547,62 @@ void SNPPUBlendGS::SubmitHiresLine(Int32 iLine)
 #endif
 }
 
+/* One opaque black GS sprite per contiguous run. No palette, source pixel
+   upload, scratchpad or colour math required. Publish the chain only after
+   the prior GIF transfer has released it. */
+void SNPPUBlendGS::FlushBlackLines()
+{
+    if (!m_nBlackLines) return;
+#if SNDBG_LOG
+    Uint32 start = ProfCtrGetCycle();
+#endif
+    DmaSyncGIF();
+#if SNDBG_LOG
+    _SNPPUGSDiag.SyncCycles += ProfCtrGetCycle() - start;
+    ++_SNPPUGSDiag.SyncCalls;
+#if SNDBG_DEEP
+    _SNPPUGSValidateStage((const SNPPUBlendInfoT *)SNPPU_DMA_BLENDINFO_ADDR);
+    _SNPPUGSDiag.HasExpected = FALSE;
+#endif
+#endif
+    u64 regs[GS_BLACK_SPAN_REGS * 2];
+    GSBlackSpanRegisters(regs, m_DmaList.uOutAddr, m_iBlackFirstLine, m_nBlackLines);
+    Uint128 *chain = (Uint128 *)PS2MEM_UNCACHED(m_BlackDmaList);
+    GSListBegin(chain, sizeof(m_BlackDmaList) / sizeof(m_BlackDmaList[0]), NULL);
+    GSDmaCntOpen();
+    GSGifTagOpenAD();
+    for (unsigned i = 0; i < GS_BLACK_SPAN_REGS; ++i)
+        GSGifRegAD((Uint32)regs[2*i+1], regs[2*i]);
+    GSGifTagCloseAD();
+    GSDmaCntClose();
+    GSDmaEnd();
+    GSListEnd();
+    __asm__ __volatile__("sync.l");
+#if SNDBG_LOG
+    start = ProfCtrGetCycle();
+#endif
+    DmaExecGIFChain(m_BlackDmaList);
+#if SNDBG_LOG
+    _SNPPUGSDiag.KickCycles += ProfCtrGetCycle() - start;
+    ++_SNPPUGSDiag.BlackSpans;
+#endif
+    m_nBlackLines = 0;
+}
+
 void SNPPUBlendGS::Clear(SNPPUBlendInfoT *pInfo, Int32 iLine)
 {
-    // render clear line
-    Exec(pInfo, iLine, 0, NULL, 0, 0, FALSE);
+    (void)pInfo;
+    if (!m_pTarget || iLine < 0 || iLine >= 256) return;
+    FlushDirectLines();
+    if (m_nBlackLines && !GSBlackSpanExtends(m_iBlackFirstLine, m_nBlackLines, iLine))
+        FlushBlackLines();
+    if (!m_nBlackLines) m_iBlackFirstLine = iLine;
+    ++m_nBlackLines;
+#if SNDBG_LOG
+    ++_SNPPUGSDiag.Lines;
+    ++_SNPPUGSDiag.IntensityLines;
+    ++_SNPPUGSDiag.BlackLines;
+#endif
 }
 
 #endif
