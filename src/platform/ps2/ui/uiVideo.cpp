@@ -450,11 +450,6 @@ void VideoSettingsLoad(void)
 
 		if (cfg.mode == GSK_VIDMODE_240P ||
 		    cfg.mode == GSK_VIDMODE_480I ||
-		    cfg.mode == GSK_VIDMODE_480I_EXACT ||
-		    cfg.mode == GSK_VIDMODE_480I_FIXED ||
-		    cfg.mode == GSK_VIDMODE_480I_FRAME ||
-		    cfg.mode == GSK_VIDMODE_480I_LEGACY ||
-		    cfg.mode == GSK_VIDMODE_480P ||
 		    cfg.mode == GSK_VIDMODE_1080I)
 			g_GskVideoMode = cfg.mode;
 		else
@@ -631,11 +626,6 @@ static const VideoModeChoiceT _VideoModes[] =
 {
 	{ GSK_VIDMODE_240P,  "240p/288p (CRT)" },
 	{ GSK_VIDMODE_480I,  "480i (default)" },
-	{ GSK_VIDMODE_480I_LEGACY, "480i (Legacy blit)" },
-	{ GSK_VIDMODE_480I_EXACT, "480i (Exact test)" },
-	{ GSK_VIDMODE_480I_FIXED, "480i (Fixed window)" },
-	{ GSK_VIDMODE_480I_FRAME, "480i (Frame test)" },
-	{ GSK_VIDMODE_480P, "480p (Progressive)" },
 	{ GSK_VIDMODE_1080I, "1080i" }
 };
 
@@ -695,7 +685,7 @@ void CVideoScreen::Draw()
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[1] - scroll, 1, m_iSelect,
 	          I18nTranslate("TV Standard"), pStandard);
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[2] - scroll, 2, m_iSelect,
-	          I18nGetText(I18N_WIDESCREEN), pWide);
+	          I18nTranslate("Game 16:9"), pWide);
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[3] - scroll, 3, m_iSelect,
 	          I18nGetText(I18N_SNES_COLORS), pColor);
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[4] - scroll, 4, m_iSelect,
@@ -704,13 +694,13 @@ void CVideoScreen::Draw()
 	          I18nGetText(I18N_SCANLINES), g_GskScanlines ? I18nGetText(I18N_ON) : I18nGetText(I18N_OFF));
 	snprintf(buf, sizeof(buf), "%d", g_GskOverscan);
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[6] - scroll, 6, m_iSelect,
-	          I18nGetText(I18N_OVERSCAN), buf);
+	          I18nTranslate("Game overscan"), buf);
 	snprintf(buf, sizeof(buf), "%d", g_GskDispOffX);
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[7] - scroll, 7, m_iSelect,
-	          I18nGetText(I18N_OFFSET_X), buf);
+	          I18nTranslate("Game offset X"), buf);
 	snprintf(buf, sizeof(buf), "%d", g_GskDispOffY);
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[8] - scroll, 8, m_iSelect,
-	          I18nGetText(I18N_OFFSET_Y), buf);
+	          I18nTranslate("Game offset Y"), buf);
 
 	/* Interface */
 	_VideoSection(VIDEO_VIEW_TOP + 126 - scroll, I18nGetText(I18N_INTERFACE));

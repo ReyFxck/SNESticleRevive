@@ -17,23 +17,34 @@ static inline unsigned ScreenBlitPhase(unsigned source, unsigned dest)
     return (8u * source + dest / 2u) / dest;
 }
 
-static inline ScreenBlitRect ScreenBlitGeometry(unsigned dstWidth,
-    unsigned fbHeight, unsigned texWidth, unsigned firstLine, unsigned lines)
+static inline ScreenBlitRect ScreenBlitGeometryViewport(int x, int y, unsigned dstWidth,
+    unsigned canvasHeight, unsigned texWidth, unsigned firstLine, unsigned lines)
 {
     ScreenBlitRect r;
-    const unsigned scaleY = fbHeight / 240u;
+    const unsigned height = lines * canvasHeight / 240u;
     const unsigned phaseU = ScreenBlitPhase(texWidth, dstWidth);
-    const unsigned phaseV = ScreenBlitPhase(lines, lines * scaleY);
-    r.x = 0;
-    /* Place the first visible line on an even physical row in interlace. */
-    r.y = (int)(((240u - lines) / 2u) * scaleY);
+    const unsigned phaseV = ScreenBlitPhase(lines, height);
+    r.x = x;
+    /* Preserve the original integer row centering at native heights.
+       At custom heights, align the first line to the field grid. */
+    if (canvasHeight % 240u == 0)
+        r.y = y + (int)(((240u - lines) / 2u) * (canvasHeight / 240u));
+    else
+        r.y = y + (int)((canvasHeight - height) / 2u);
+    if (canvasHeight > 240u) r.y &= ~1;
     r.width = (int)dstWidth;
-    r.height = (int)(lines * scaleY);
+    r.height = (int)height;
     r.u0 = phaseU;
     r.u1 = (texWidth << 4) + phaseU;
     r.v0 = (firstLine << 4) + phaseV;
     r.v1 = ((firstLine + lines) << 4) + phaseV;
     return r;
+}
+
+static inline ScreenBlitRect ScreenBlitGeometry(unsigned dstWidth,
+    unsigned fbHeight, unsigned texWidth, unsigned firstLine, unsigned lines)
+{
+    return ScreenBlitGeometryViewport(0, 0, dstWidth, fbHeight, texWidth, firstLine, lines);
 }
 
 #define SCREEN_BLIT_REGS 11
@@ -45,8 +56,8 @@ static inline void ScreenBlitRegisters(u64 *p, const ScreenBlitRect *r,
     unsigned offsetX, unsigned offsetY, unsigned tbp, unsigned texWidth,
     unsigned psm, int linear, unsigned firstLine, unsigned lines, unsigned rgba)
 {
-    const unsigned x0 = offsetX + (r->x << 4);
-    const unsigned y0 = offsetY + (r->y << 4);
+    const unsigned x0 = offsetX + (r->x * 16);
+    const unsigned y0 = offsetY + (r->y * 16);
     const unsigned x1 = x0 + (r->width << 4);
     const unsigned y1 = y0 + (r->height << 4);
     *p++ = 0; *p++ = GS_REG_TEXFLUSH;

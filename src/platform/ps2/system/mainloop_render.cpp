@@ -397,9 +397,8 @@ void MainLoopRender()
 	static Uint32 _iFrame=0;
         static int whichdrawbuf = 0;
 
-    /* Keep the homebrew/menu on each mode's normal presentation. During
-       gameplay the backend uses the exact-2x 480i source window and the
-       native 240p CRT aperture; 1080i is left unchanged. */
+    /* Mark the presentation state without changing the UI's transform
+       or physical scanout. The game rectangle is drawn independently. */
     GSK_SetGameplayViewport(_bMenu ? 0 : 1);
 
     /* Re-anchor FRAME_1 to gsKit's current draw buffer before any
@@ -464,58 +463,45 @@ void MainLoopRender()
 			}
 		}
 
-        /* Default 480i now uses the bounded, row-centred screen sprite.
-           Retain the old path under a dedicated legacy comparison ID. */
-        if (GSK_GetActiveVideoMode() == GSK_VIDMODE_480I_LEGACY)
+        /* The carrier dimensions and visible rows belong to the game,
+           not the UI. The backend computes an independent destination. */
+        Uint32 firstLine = 0;
+        Uint32 lines = 240;
+        if (_pSystem == _pSnes && _OutTex.uWidth == 512)
         {
-            PolyBlend(FALSE);
-            PolyTexture(&_OutTex);
-            PolyUV(0, 0, (Int32)_OutTex.uWidth, 240);
-            PolyColor4f(fColor, fColor, fColor, 1.0f);
-            PolyRect(0.0f, 7.0f, 256.0f, 240.0f);
-            if (g_GskScanlines && !_bMenu)
+            firstLine = 1;
+            lines = _pSnes->GetPPU()->GetFrameVisibleLines();
+            if (lines != 224 && lines != 239) lines = 224;
+        }
+        const Uint32 shade = (Uint32)(fColor * 128.0f);
+        GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
+                       _OutTex.eFilter, firstLine, lines,
+                       shade | (shade << 8) | (shade << 16) | (0x80u << 24),
+                       g_GskScanlines && !_bMenu);
+
+        PolyBlend(TRUE);
+    }
+
+    /* Draw a static row ruler directly into the display framebuffer.
+       It bypasses SNES PPU, carrier texture, CLUT and final texture sampling.
+       Alternating rows and 8/16-row markers reveal missing/repeated lines.
+       The game stays visible beside the narrow strip. */
+    if (!_bMenu && _pSystem == _pSnes && g_GskRasterProbe == 2)
+    {
+        PolyTexture(NULL);
+        PolyBlend(FALSE);
+        for (Int32 y = 8; y < 232; ++y)
+        {
+            Float32 shade = ((y - 8) & 1) ? 0.35f : 0.75f;
+            PolyColor4f(shade, shade, shade, 1.0f);
+            PolyRect(224.0f, (Float32)y, 32.0f, 1.0f);
+            if (((y - 8) & 7) == 0)
             {
-                PolyTexture(NULL);
-                PolyBlend(TRUE);
-                PolyColor4f(0.0f, 0.0f, 0.0f, 0.32f);
-                for (Int32 y = 0; y < 120; ++y)
-                    PolyRect(0.0f, 7.0f + (Float32)(y * 2), 256.0f, 1.0f);
+                PolyColor4f(0.2f, 0.8f, 0.5f, 1.0f);
+                PolyRect(224.0f, (Float32)y,
+                         ((y - 8) & 15) ? 8.0f : 16.0f, 1.0f);
             }
         }
-        else
-        {
-            /* The SNES GS carrier stores visible lines at rows 1..224/239.
-               The NES carrier starts at row zero. Draw only meaningful rows,
-               centred without extending beyond the 240-line logical canvas.
-               The final GS sprite uses explicit integer XY and fixed-point UV,
-               not the legacy PolyRect half-texel convention. */
-            Uint32 firstLine = 0;
-            Uint32 lines = 240;
-            if (_pSystem == _pSnes && _OutTex.uWidth == 512)
-            {
-                firstLine = 1;
-                lines = _pSnes->GetPPU()->GetFrameVisibleLines();
-                if (lines != 224 && lines != 239) lines = 224;
-            }
-            const Uint32 shade = (Uint32)(fColor * 128.0f);
-            GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
-                           _OutTex.eFilter, firstLine, lines,
-                           shade | (shade << 8) | (shade << 16) | (0x80u << 24));
-
-            /* Optional CRT-style scanline overlay. Kept disabled by default and
-               hidden while menus are open so configuration text stays clean. */
-            if (g_GskScanlines && !_bMenu)
-            {
-                Int32 y;
-                PolyTexture(NULL);
-                PolyBlend(TRUE);
-                PolyColor4f(0.0f, 0.0f, 0.0f, 0.32f);
-                for (y = 0; y < (Int32)lines; y += 2)
-                    PolyRect(0.0f, (Float32)((240 - lines) / 2 + y), 256.0f, 1.0f);
-            }
-
-        }
-
         PolyBlend(TRUE);
     }
 

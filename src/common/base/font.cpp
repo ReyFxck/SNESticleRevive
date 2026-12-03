@@ -11,7 +11,6 @@
 #include "types.h"
 #include "font.h"
 #include "surface.h"
-#include "font_scale.h"
 extern "C" {
 #include "gs.h"
 #include "gpprim.h"
@@ -29,8 +28,6 @@ extern "C" {
  * Sampling the glyph atlas through it makes glyph shapes vary with screen
  * position. Draw glyphs directly in framebuffer space at an exact integer
  * scale: 1x in native 240p and 2x in the 480-line framebuffer modes.
- * Interlaced FRAME uses a half-height source, so glyphs need independent
- * X and Y scales to keep their aspect on the television.
  *
  * Layout still lives in the 256x240 logical space, so advances and
  * FontGetStrWidth convert the physical glyph size back to logical with
@@ -42,15 +39,12 @@ void FontSetCompact(Bool compact)
     s_FontCompact = compact;
 }
 
-static inline bool _FontHalfHeightFrame(void)
-{
-    const int mode = GSK_GetActiveVideoMode();
-    return mode == GSK_VIDMODE_480I || mode == GSK_VIDMODE_480I_FRAME;
-}
-
 static inline Int32 _FontDrawScale(void)
 {
-    return FontIntegerScale(GPPrimGetScaleY(), s_FontCompact, _FontHalfHeightFrame());
+    /* Round upward so integer glyph scaling remains crisp. */
+    int n = (int)(GPPrimGetScaleY() + 0.999f);
+    if (s_FontCompact && n > 1) n = (n + 1) / 2;
+    return (n < 1) ? 1 : n;
 }
 #define FONT_DRAW_SCALE (_FontDrawScale())
 
@@ -185,9 +179,8 @@ static const Char *_FontNextCode(const Char *pStr, Uint32 *pCp)
 struct FontDrawContextT
 {
     float sx, sy, ox, oy;
-    Int32 scale, scaleY;
+    Int32 scale;
     Bool compact;
-    bool halfHeightFrame;
 };
 
 static inline FontDrawContextT _FontGetDrawContext()
@@ -197,10 +190,10 @@ static inline FontDrawContextT _FontGetDrawContext()
     ctx.sy = GPPrimGetScaleY();
     ctx.ox = GPPrimGetOffsetX();
     ctx.oy = GPPrimGetOffsetY();
+    ctx.scale = (Int32)(ctx.sy + 0.999f);
     ctx.compact = s_FontCompact;
-    ctx.halfHeightFrame = _FontHalfHeightFrame();
-    ctx.scale = FontIntegerScale(ctx.sy, ctx.compact, ctx.halfHeightFrame);
-    ctx.scaleY = FontIntegerScale(ctx.sy, ctx.compact, false);
+    if (ctx.compact && ctx.scale > 1) ctx.scale = (ctx.scale + 1) / 2;
+    if (ctx.scale < 1) ctx.scale = 1;
     if (ctx.sx <= 0.0f) ctx.sx = 1.0f;
     if (ctx.sy <= 0.0f) ctx.sy = 1.0f;
     return ctx;
@@ -235,7 +228,7 @@ static Int32 _FontDrawChar(FontCharT *pFontChar, float fX, float fY, float z1, U
 
     px0 = fX * ctx.sx + ctx.ox;
     py0 = fY * ctx.sy + ctx.oy;
-    if (ctx.halfHeightFrame || (ctx.compact && ctx.scale == 1 && (ctx.sx != 1.0f || ctx.sy != 1.0f)))
+    if (ctx.compact && ctx.scale == 1 && (ctx.sx != 1.0f || ctx.sy != 1.0f))
     {
         px0 = (float)((Int32)(px0 + 0.5f));
         py0 = (float)((Int32)(py0 + 0.5f));
@@ -266,7 +259,7 @@ static Int32 _FontDrawChar(FontCharT *pFontChar, float fX, float fY, float z1, U
         v1 = (pFontChar->v1 << 4);
 
         px1 = px0 + (float)(width  * ctx.scale);
-        py1 = py0 + (float)(height * ctx.scaleY);
+        py1 = py0 + (float)(height * ctx.scale);
     }
 
     x0 = ((Uint32)FIXED4(px0)) & 0xFFFF;
@@ -302,7 +295,7 @@ static Int32 _FontDrawCharCJK(Int32 iGlyph, float fX, float fY, Uint32 uColor, c
     Uint32 x0, y0, x1, y1;
     float px0, py0, px1, py1;
     Int32 tu, tv;
-    Int32 disp, dispY;          /* on-screen glyph size, source pixels */
+    Int32 disp;                 /* on-screen glyph size, physical pixels */
 
     tu = (iGlyph % CJK_CELLS_ROW) * CJK_GLYPH_SIZE;
     tv = (iGlyph / CJK_CELLS_ROW) * CJK_GLYPH_SIZE;
@@ -324,9 +317,8 @@ static Int32 _FontDrawCharCJK(Int32 iGlyph, float fX, float fY, Uint32 uColor, c
     /* 480i(2x): 16x16 texels -> 16x16 px = native 1:1.
        240p(1x): 16x16 texels -> 8x8 px (2:1, LINEAR-averaged). */
     disp = CJK_GLYPH_SIZE * ctx.scale / 2;
-    dispY = CJK_GLYPH_SIZE * ctx.scaleY / 2;
 
-    if (disp == CJK_GLYPH_SIZE && dispY == CJK_GLYPH_SIZE)
+    if (disp == CJK_GLYPH_SIZE)
     {
         /* Exact 1:1 over a snapped-integer origin.  The GS evaluates the
            interpolated UV at each pixel centre (x = x0 + k + 0.5), so to
@@ -354,7 +346,7 @@ static Int32 _FontDrawCharCJK(Int32 iGlyph, float fX, float fY, Uint32 uColor, c
         v1 = ((tv + CJK_GLYPH_SIZE) << 4);
 
         px1 = px0 + (float)disp;
-        py1 = py0 + (float)dispY;
+        py1 = py0 + (float)disp;
     }
 
     x0 = ((Uint32)FIXED4(px0)) & 0xFFFF;

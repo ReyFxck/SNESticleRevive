@@ -22,11 +22,9 @@
 #include "display_layout.h"
 #include "audio_log.h"
 
-/* Legacy logical coordinate space the entire UI was written in.
-   480i keeps the proven 640x480 framebuffer for the homebrew UI. During
-   gameplay only, the PCRTC reads a 512-pixel-wide source window and the
-   logical renderer switches to exact 2x horizontal scaling. 1080i keeps
-   its existing 640x480 source path. */
+/* Frontend coordinates retain the original 256x240 logical canvas.
+   Gameplay is drawn in a separate framebuffer rectangle, never by
+   changing the frontend transform or PCRTC at a menu transition. */
 #define GSK_LOGICAL_W   256
 #define GSK_LOGICAL_H   240
 
@@ -44,8 +42,7 @@ static GSGLOBAL *_pGsGlobal = NULL;
 static int       _gsk_initialised = 0;
 static int       _gsk_invalidate_pending = 0;
 
-/* Video mode + display offset (selectable in the Settings screen).
-   480i uses the exact blit by default; legacy remains available for A/B. */
+/* Output mode is independent of the game viewport settings. */
 int g_GskVideoMode  = GSK_VIDMODE_480I;
 int g_GskTvStandard = GSK_TV_STANDARD_AUTO;
 int g_GskDispOffX  = 0;
@@ -147,17 +144,6 @@ void GSK_Init(int width, int height,
     (void)interlace;
     switch (g_GskVideoMode)
     {
-    case GSK_VIDMODE_480P:
-        /* Progressive comparison: no alternating fields, 640x480
-           allocation comparable to the older field mode. Requires a compatible output. */
-        _pGsGlobal->Mode      = GS_MODE_DTV_480P;
-        _pGsGlobal->Interlace = GS_NONINTERLACED;
-        _pGsGlobal->Field     = GS_FRAME;
-        _gsk_fb_width         = 640;
-        _gsk_fb_height        = 480;
-        _gsk_vck              = 1;
-        break;
-
     case GSK_VIDMODE_1080I:
         /* A full 1920x1080 RGBA framebuffer cannot fit in the PS2's 4 MiB
            VRAM. Use a 640x480 source and let the PCRTC double it vertically.
@@ -189,58 +175,17 @@ void GSK_Init(int width, int height,
         _gsk_vck              = 4;
         break;
 
-    case GSK_VIDMODE_480I_FIXED:
-        /* Use the same 512-pixel window for menus and games. In SD,
-           512 * 5 VCK = 2560 VCK, equal to the legacy 640 * 4 window.
-           Each SNES row is drawn twice into a full-height field buffer. */
-        _pGsGlobal->Mode      = _gsk_ResolveTvMode();
-        _pGsGlobal->Interlace = GS_INTERLACED;
-        _pGsGlobal->Field     = GS_FIELD;
-        _gsk_fb_width         = 512;
-        _gsk_fb_height        = 480;
-        _gsk_vck              = 5;
-        break;
-
-    case GSK_VIDMODE_480I_FRAME:
-        /* gsKit modetest uses half-height buffers with interlaced GS_FRAME.
-           Both fields scan the same source row grid, not alternating rows
-           of a 480-line framebuffer. The video timing stays NTSC/PAL. */
-        _pGsGlobal->Mode      = _gsk_ResolveTvMode();
-        _pGsGlobal->Interlace = GS_INTERLACED;
-        _pGsGlobal->Field     = GS_FRAME;
-        _gsk_fb_width         = 640;
-        _gsk_fb_height        = 240;
-        _gsk_vck              = 4;
-        break;
-
-    case GSK_VIDMODE_480I_EXACT:
-    case GSK_VIDMODE_480I_LEGACY:
-        _pGsGlobal->Mode      = _gsk_ResolveTvMode();
-        _pGsGlobal->Interlace = GS_INTERLACED;
-        _pGsGlobal->Field     = GS_FIELD;
-        /* Keep the physical framebuffer at 640x480 so the homebrew UI keeps
-           its original 2.5x horizontal layout and VRAM geometry. Gameplay
-           switches presentation only: the same framebuffer is drawn at 2x
-           (512 source pixels) and PCRTC MAGH is raised so those 512 pixels
-           still occupy the exact same TV output width. This avoids a costly
-           GS/VRAM reinitialisation when entering/leaving the menu. */
-        _gsk_fb_width         = 640;
-        _gsk_fb_height        = 480;
-        _gsk_vck              = 4;
-        break;
-
     case GSK_VIDMODE_480I:
     default:
-        /* Keep NTSC/PAL interlaced signalling but give both fields the
-           same 240-line source grid. Never switch DISPLAY or the source
-           width on transitions between the homebrew menu and gameplay. */
+        /* Restore the 1.1.1 full-height UI framebuffer. Retired test
+           IDs also resolve here without changing the saved config format. */
         g_GskVideoMode        = GSK_VIDMODE_480I;
         _pGsGlobal->Mode      = _gsk_ResolveTvMode();
         _pGsGlobal->Interlace = GS_INTERLACED;
-        _pGsGlobal->Field     = GS_FRAME;
-        _gsk_fb_width         = SD_FRAME_SOURCE_WIDTH;
-        _gsk_fb_height        = SD_FRAME_SOURCE_HEIGHT;
-        _gsk_vck              = SD_FRAME_VCK;
+        _pGsGlobal->Field     = GS_FIELD;
+        _gsk_fb_width         = 640;
+        _gsk_fb_height        = 480;
+        _gsk_vck              = 4;
         break;
     }
     _gsk_active_mode = g_GskVideoMode;
@@ -295,18 +240,7 @@ void GSK_Init(int width, int height,
         _pGsGlobal->DW   = aspect_dw;
     }
 
-    /* Use the same centred 2560-VCK aperture as the old 640x480
-       configuration. Do not depend on SDK-dependent MAGH rounding. */
-    if (_gsk_active_mode == GSK_VIDMODE_480I)
-    {
-        const int dw = SD_FRAME_SOURCE_WIDTH * SD_FRAME_VCK;
-        _pGsGlobal->StartX += (_pGsGlobal->DW - dw) / 2;
-        _pGsGlobal->MagH = SD_FRAME_VCK - 1;
-        _pGsGlobal->DW = dw;
-    }
-
-    /* Capture gsKit's computed DISPLAY params as the baseline for the
-       overscan / widescreen transform. */
+    /* Capture the fixed scanout geometry computed by gsKit. */
     _gsk_base_dw     = _pGsGlobal->DW;
     _gsk_base_dh     = _pGsGlobal->DH;
     _gsk_base_magh   = _pGsGlobal->MagH;
@@ -320,7 +254,8 @@ void GSK_Init(int width, int height,
        a boot-time GS reinitialisation. */
     _gsk_initialised = 1;
 
-    /* Apply offset + overscan + widescreen (0/off = mode baseline). */
+    /* Apply the fixed frontend/display geometry. Game options are handled
+       by the final game sprite only. */
     _GskApplyDisplay();
 
     /* PMODE / DISPLAY1 / DISPLAY2 are now left at the values that
@@ -374,186 +309,58 @@ void GSK_Init(int width, int height,
 
 }
 
-/* Only the old 640-wide SD modes need a gameplay aperture switch.
-   The default uses a fixed 512-wide source for both UI and gameplay. */
-static int _GskUsesShared640Window(int mode)
-{
-    return mode == GSK_VIDMODE_480I_LEGACY ||
-           mode == GSK_VIDMODE_480I_EXACT ||
-           mode == GSK_VIDMODE_480I_FRAME;
-}
-
+/* A fixed scanout and frontend transform for the selected output mode.
+   Game overscan/aspect/position no longer program display registers. */
 static void _GskApplyRenderTransform(void)
 {
-    float sx = (float)_gsk_fb_width / (float)GSK_LOGICAL_W;
-    float sy = (float)_gsk_fb_height / (float)GSK_LOGICAL_H;
-
-    if (_GskUsesShared640Window(_gsk_active_mode) && _gsk_gameplay_view)
-        sx = 2.0f;
-
-    GPPrimSetTransform(sx, sy, 0.0f, 0.0f);
+    GPPrimSetTransform((float)_gsk_fb_width / GSK_LOGICAL_W,
+                       (float)_gsk_fb_height / GSK_LOGICAL_H, 0.0f, 0.0f);
 }
 
 static void _GskApplyDisplay(void)
 {
     GSGLOBAL *gs = _pGsGlobal;
-    int dw, dh, magh, startx, starty;
-
-    if (!_gsk_initialised || !gs) {
+    if (!_gsk_initialised || !gs)
         return;
-    }
-
-    dw     = _gsk_base_dw;
-    dh     = _gsk_base_dh;
-    magh   = _gsk_base_magh;
-    startx = _gsk_base_startx;
-    starty = _gsk_base_starty;
-
-    /* 480i gameplay integer-scale path.
-       NTSC and PAL SD both use the same 2560-VCK horizontal active width
-       after gsKit normalisation. Raising MAGH from 3 to 4 makes DISPLAY read
-       2560 / (4+1) = 512 framebuffer pixels instead of 640, while keeping
-       the exact same output width and leaving PAL/NTSC timing untouched. */
-    if (_GskUsesShared640Window(_gsk_active_mode) && _gsk_gameplay_view)
-        magh = 4;
-
-    /* Native SNES/NES 240p aperture.
-       Keep the full 256x240 framebuffer untouched and narrow only the PCRTC
-       sample width during gameplay. With a 256-wide 240p framebuffer gsKit
-       normally resolves to 11 VCK/source-pixel; using 10 VCK/source-pixel
-       keeps every source column uniform while pulling the picture inside a
-       real CRT's visible aperture. The small X/Y bias follows the
-       hardware-tested presentation used by SNESticle Aurora.
-       Technique independently reimplemented for Revive; credit:
-       Vinicius Nunes (@itsveenee), SNESticle Aurora. */
-    if (_gsk_active_mode == GSK_VIDMODE_240P &&
-        _gsk_gameplay_view &&
-        g_GskOverscan == 0 &&
-        _gsk_base_magh > 0)
-    {
-        int old_magh1 = _gsk_base_magh + 1;
-        int new_magh1 = old_magh1 - 1;
-        int srcpix = _gsk_base_dw / old_magh1;
-        int new_dw = srcpix * new_magh1;
-
-        if (new_magh1 < 1)
-            new_magh1 = 1;
-
-        startx += (dw - new_dw) / 2 - (2 * new_magh1);
-        starty += 1;
-        dw = new_dw;
-        magh = new_magh1 - 1;
-    }
-
-    /* Overscan: shrink the active area and recentre (adds a border to
-       compensate TVs that crop the edges). */
-    if (g_GskOverscan > 0)
-    {
-        int sx = (_gsk_base_dw * g_GskOverscan) / 1300;
-        int sy = (_gsk_base_dh * g_GskOverscan) / 1300;
-        dw     = _gsk_base_dw - sx * 2;
-        dh     = _gsk_base_dh - sy * 2;
-        startx = _gsk_base_startx + sx;
-        starty = _gsk_base_starty + sy;
-    }
-
-    /* Widescreen is a GAMEPLAY presentation choice. Keep the homebrew UI
-       on the normal 4:3 aperture so CRT overscan cannot hide browser
-       columns/buttons (GitHub #60). The game keeps the same anamorphic
-       ~16:9 path as before. */
-    if (g_GskWidescreen && _gsk_gameplay_view)
-    {
-        int magh1  = magh + 1;
-        int srcpix = magh1 ? dw / magh1 : dw;
-        int new_magh1 = (magh1 * 4 + 1) / 3;   /* ~ x1.333 (4:3 -> 16:9) */
-        int new_dw1;
-
-        if (new_magh1 > 16) new_magh1 = 16;    /* MAGH is a 4-bit field  */
-        if (new_magh1 < 1)  new_magh1 = 1;
-        new_dw1 = new_magh1 * srcpix;
-
-        startx -= (new_dw1 - dw) / 2;          /* keep the picture centred */
-        dw   = new_dw1;
-        magh = new_magh1 - 1;
-    }
-
-    gs->DW     = dw;
-    gs->DH     = dh;
-    gs->MagH   = magh;
-    gs->MagV   = _gsk_base_magv;
-    gs->StartX = startx;
-    gs->StartY = starty;
-
-    /* Re-emit DISPLAY1/2 (also folds in the user X/Y offset). */
-    /* The two fields must start on the same raster parity. gsKit aligns
-       StartY at init, but the overscan transform and saved Y offset can
-       undo that alignment. Progressive output retains its offset semantics. */
-    int displayOffsetY = g_GskDispOffY;
-    if (gs->Interlace == GS_INTERLACED)
-    {
-        /* gsKit masks StartYOffset to even, independently of StartY.
-           Align the combined origin, then pass an even StartY and zero
-           offset so gsKit cannot undo the correction. */
-        gs->StartY = DisplayAlignInterlacedY(starty, displayOffsetY);
-        starty = gs->StartY;
-        displayOffsetY = 0;
-    }
-    gsKit_set_display_offset(gs, g_GskDispOffX * _gsk_vck, displayOffsetY);
-    DLog("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d game=%d overscan=%d filter=%d blit=%s",
-           _gsk_active_mode, gs->Interlace, gs->Field, gs->Width, gs->Height,
-           dw, dh, magh, gs->MagV, startx + g_GskDispOffX * _gsk_vck,
-           starty + displayOffsetY, _gsk_gameplay_view, g_GskOverscan,
-           g_GskTextureFilter,
-           _gsk_active_mode == GSK_VIDMODE_480I_LEGACY ? "legacy" : "exact");
+    gs->DW = _gsk_base_dw;
+    gs->DH = _gsk_base_dh;
+    gs->MagH = _gsk_base_magh;
+    gs->MagV = _gsk_base_magv;
+    gs->StartX = _gsk_base_startx;
+    gs->StartY = gs->Interlace == GS_INTERLACED
+        ? DisplayAlignInterlacedY(_gsk_base_starty, 0) : _gsk_base_starty;
+    gsKit_set_display_offset(gs, 0, 0);
     _GskApplyRenderTransform();
+    DLog("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d ui=fixed",
+         _gsk_active_mode, gs->Interlace, gs->Field, gs->Width, gs->Height,
+         gs->DW, gs->DH, gs->MagH, gs->MagV, gs->StartX, gs->StartY);
 }
 
 void GSK_SetGameplayViewport(int on)
 {
     int new_state = on ? 1 : 0;
-
     if (_gsk_gameplay_view == new_state)
         return;
-
     _gsk_gameplay_view = new_state;
-
-    /* Gameplay/UI presentation can differ in every mode when widescreen is
-       enabled. 480i also switches its 512-source integer window and 240p its
-       CRT aperture; 1080i only needs the widescreen state change. */
-    if (_gsk_initialised)
-    {
-        /* In fixed-window mode with normal aspect, the physical display
-           geometry is identical. Avoid rewriting scanout on menu toggles. */
-        if ((_gsk_active_mode == GSK_VIDMODE_480I ||
-             _gsk_active_mode == GSK_VIDMODE_480I_FIXED) && !g_GskWidescreen)
-        {
-            _GskApplyRenderTransform();
-            DLog("[video-viewport] fixed mode=%d game=%d scanout unchanged", _gsk_active_mode, _gsk_gameplay_view);
-        }
-        else
-            _GskApplyDisplay();
-    }
+    DLog("[video-viewport] game=%d scanout and frontend unchanged", new_state);
 }
 
 void GSK_SetDisplayOffset(int x, int y)
 {
     g_GskDispOffX = x;
     g_GskDispOffY = y;
-    _GskApplyDisplay();
 }
 
 void GSK_SetOverscan(int percent)
 {
-    if (percent < 0)   percent = 0;
+    if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
     g_GskOverscan = percent;
-    _GskApplyDisplay();
 }
 
 void GSK_SetWidescreen(int on)
 {
     g_GskWidescreen = on ? 1 : 0;
-    _GskApplyDisplay();
 }
 
 void GSK_SetContentRegion(int region)
@@ -570,8 +377,7 @@ int GSK_TvStandardNeedsReinit(void)
 
     if (!_gsk_initialised || !_pGsGlobal)
         return 0;
-    if (_gsk_active_mode == GSK_VIDMODE_1080I ||
-        _gsk_active_mode == GSK_VIDMODE_480P)
+    if (_gsk_active_mode == GSK_VIDMODE_1080I)
         return 0;
 
     target = _gsk_ResolveTvMode();
@@ -749,18 +555,20 @@ void GSK_ResetFrame(void)
 }
 
 void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
-                    Uint32 firstLine, Uint32 lines, Uint32 rgba)
+                    Uint32 firstLine, Uint32 lines, Uint32 rgba, int scanlines)
 {
     GSGLOBAL *gs = _pGsGlobal;
     u64 *p;
-    unsigned dstWidth;
     ScreenBlitRect r;
+    GameViewport v;
 
     if (!_gsk_initialised || !gs || !lines || lines > 240 ||
         firstLine > 256 - lines || (width != 256 && width != 512))
         return;
-    dstWidth = (unsigned)(GPPrimGetScaleX() * GSK_LOGICAL_W);
-    r = ScreenBlitGeometry(dstWidth, gs->Height, width, firstLine, lines);
+    v = DisplayGameViewport(gs->Width, gs->Height, g_GskOverscan,
+                            g_GskWidescreen, g_GskDispOffX, g_GskDispOffY,
+                            _gsk_vck, gs->MagH + 1, gs->Interlace == GS_INTERLACED);
+    r = ScreenBlitGeometryViewport(v.x, v.y, v.width, v.height, width, firstLine, lines);
     /* Preserve the gsKit filter bookkeeping for subsequent UI primitives.
        TEX0/UV/XYZ are emitted directly so the exclusive UV endpoint is
        never shortened by a generic texture helper. Region clamp prevents
@@ -774,6 +582,21 @@ void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
     ScreenBlitRegisters(p, &r, gs->OffsetX, gs->OffsetY, tbp, width,
                         psm, linear, firstLine, lines, rgba);
     _gsk_invalidate_pending = 0;
+
+    if (scanlines)
+    {
+        u8 previous_alpha = gs->PrimAlphaEnable;
+        gs->PrimAlphaEnable = GS_SETTING_ON;
+        for (unsigned y = 0; y < lines; y += 2)
+        {
+            int y0 = r.y + (int)(y * r.height / lines);
+            int y1 = r.y + (int)((y + 1) * r.height / lines);
+            if (y1 > y0)
+                gsKit_prim_sprite(gs, r.x, y0, r.x + r.width, y1,
+                                  10, 0x3f80000029000000ULL);
+        }
+        gs->PrimAlphaEnable = previous_alpha;
+    }
 }
 
 void GSK_InvalidateTextureCache(void)

@@ -3,7 +3,6 @@
 #include "screen_blit.h"
 #include "gs_black_span.h"
 #include "display_layout.h"
-#include "font_scale.h"
 
 static unsigned sample(unsigned start, unsigned end, unsigned dest, unsigned i)
 {
@@ -36,42 +35,39 @@ static void test_black_spans(void)
     printf("GS black spans: %u packet/geometry cases PASS\n",n);
 }
 
-/* Model the two fields of SD FRAME scanout: each field reads the
-   same source row grid. This verifies the intended geometry and packet
-   sampling, not physical PCRTC behaviour on a real console. */
-static void test_sd_frame(void)
+static void test_game_viewport(void)
 {
-    unsigned rows = 0;
-    assert(SD_FRAME_SOURCE_WIDTH * SD_FRAME_VCK == 640 * 4);
-    assert(SD_FRAME_SOURCE_HEIGHT * 2 == 480);
-    assert(SD_FRAME_SOURCE_WIDTH / 256 == 2);
-    const unsigned heights[] = {224,239,240};
-    for (unsigned i = 0; i < 3; ++i) {
-        unsigned lines = heights[i], first = lines == 240 ? 0 : 1;
-        const ScreenBlitRect rect = ScreenBlitGeometry(
-            SD_FRAME_SOURCE_WIDTH, SD_FRAME_SOURCE_HEIGHT, 512, first, lines);
-        assert(rect.height == (int)lines);
-        for (unsigned field = 0; field < 2; ++field)
-        for (unsigned y = 0; y < lines; ++y) {
-            unsigned rasterRow = 2 * (rect.y + y) + field;
-            unsigned sourceRow = rasterRow / 2 - rect.y;
-            assert(sample(rect.v0, rect.v1, rect.height, sourceRow) == first + y);
-            ++rows;
-        }
+    const GameViewport normal = DisplayGameViewport(640,480,0,0,0,0,4,4,1);
+    assert(normal.x == 0 && normal.y == 0 && normal.width == 640 && normal.height == 480);
+    const GameViewport wide = DisplayGameViewport(640,480,0,1,0,0,4,4,1);
+    assert(wide.x == 0 && wide.y == 60 && wide.width == 640 && wide.height == 360);
+    const GameViewport moved = DisplayGameViewport(640,480,0,0,-10,-3,4,4,1);
+    assert(moved.x == -10 && moved.y == -4);
+    unsigned cases = 0;
+    for (int overscan = 0; overscan <= 100; overscan += 5)
+    for (int wide = 0; wide <= 1; ++wide)
+    for (int x = -64; x <= 64; x += 8)
+    for (int y = -64; y <= 64; y += 8)
+    {
+        GameViewport v = DisplayGameViewport(640,480,overscan,wide,x,y,4,4,1);
+        ScreenBlitRect r = ScreenBlitGeometryViewport(v.x,v.y,v.width,v.height,512,1,224);
+        assert(v.width <= 640 && v.height <= 480 && v.height > 0);
+        assert(r.width == (int)v.width && r.height > 0 && r.height <= (int)v.height);
+        assert((r.y & 1) == 0);
+        assert(r.y >= v.y && r.y+r.height <= v.y+(int)v.height);
+        assert(r.x == v.x);
+        u64 packet[SCREEN_BLIT_REGS*2] = {0};
+        ScreenBlitRegisters(packet,&r,0x8000,0x8000,0x2600,512,2,0,1,224,0x80808080);
+        assert((packet[14]&65535u) == (unsigned)(0x8000+r.x*16));
+        assert(((packet[14]>>16)&65535u) == (unsigned)(0x8000+r.y*16));
+        ++cases;
     }
-    /* Regular fonts keep the 2x output size on both axes; old modes
-       remain unchanged. The compact font still has at least one row. */
-    assert(FontIntegerScale(1, 0, 1) == 2);
-    assert(FontIntegerScale(1, 0, 0) == 1);
-    assert(FontIntegerScale(2, 0, 0) == 2);
-    assert(FontIntegerScale(1, 1, 1) == 1);
-    assert(FontIntegerScale(2, 1, 0) == 1);
-    printf("SD FRAME: %u modelled field/texture rows, font scales PASS\n", rows);
+    printf("Independent game viewport: %u geometry and packet cases PASS\n",cases);
 }
 
 int main(void)
 {
-    test_sd_frame();
+    test_game_viewport();
     test_black_spans();
     unsigned parityCases = 0;
     for (int start=30; start<=90; ++start)
