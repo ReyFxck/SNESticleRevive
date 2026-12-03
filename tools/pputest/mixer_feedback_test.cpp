@@ -162,6 +162,56 @@ static bool CheckEchoWriteDisable()
     std::printf("echo write-disable readback: %s\n",ok?"PASS":"FAIL");
     return ok;
 }
+// Compare two identical DSP timelines; one is muted for the middle block.
+static bool CheckMasterMute()
+{
+    uint64_t hashes[2][3] = {};
+    Uint8 feedback[2][3][3] = {};
+    Capture zero; zero.rate=32000; zero.samples=137;
+    for(int n=0;n<zero.samples*2;++n) zero.Add(0);
+    for(unsigned mode=0;mode<2;++mode)
+    {
+        Uint8 ram[65536] = {};
+        SNSpcDsp dsp{}; SNSpcDspMixFull mixer{};
+        dsp.SetMem(ram); dsp.SetMixer(0,&mixer); dsp.SetMixer(1,NULL);
+        mixer.SetDsp(&dsp); dsp.Reset(); mixer.Reset();
+        ram[0x1001]=ram[0x1003]=0x20;
+        ram[0x2000]=0x80; ram[0x2009]=0x83;
+        for(unsigned i=1;i<9;++i)
+        {
+            ram[0x2000+i]=(Uint8)(i*17);
+            ram[0x2009+i]=(Uint8)(i*31);
+        }
+        dsp.Write8(SNSPCDSP_REG_DIR,0x10);
+        dsp.Write8(SNSPCDSP_REG_VOLL,127); dsp.Write8(SNSPCDSP_REG_VOLR,99);
+        dsp.Write8(SNSPCDSP_REG_PITCHHI,0x0C); dsp.Write8(SNSPCDSP_REG_PITCHLO,0x21);
+        dsp.Write8(SNSPCDSP_REG_GAIN,127);
+        dsp.Write8(SNSPCDSP_REG_EON,1); dsp.Write8(SNSPCDSP_REG_EDL,0);
+        dsp.Write8(SNSPCDSP_REG_EFB,31); dsp.Write8(SNSPCDSP_REG_ECHOFIR0,127);
+        dsp.Write8(SNSPCDSP_REG_EVOLL,80); dsp.Write8(SNSPCDSP_REG_EVOLR,80);
+        dsp.Write8(SNSPCDSP_REG_MVOLL,127); dsp.Write8(SNSPCDSP_REG_MVOLR,127);
+        dsp.Write8(SNSPCDSP_REG_KON,1);
+        for(unsigned step=0;step<3;++step)
+        {
+            dsp.Write8(SNSPCDSP_REG_FLG,mode && step==1 ? 0x40 : 0);
+            Capture out; out.rate=32000; out.samples=137;
+            mixer.Mix(&out);
+            if(out.produced!=137) return false;
+            hashes[mode][step]=out.hash;
+            dsp.UpdateFlags(&mixer);
+            feedback[mode][step][0]=dsp.Read8(SNSPCDSP_REG_ENVX);
+            feedback[mode][step][1]=dsp.Read8(SNSPCDSP_REG_OUTX);
+            feedback[mode][step][2]=dsp.Read8(SNSPCDSP_REG_ENDX);
+        }
+    }
+    bool ok=hashes[0][0]==hashes[1][0] &&
+            hashes[0][1]!=zero.hash && hashes[1][1]==zero.hash &&
+            hashes[0][2]!=zero.hash && hashes[0][2]==hashes[1][2] &&
+            !memcmp(feedback[0],feedback[1],sizeof(feedback[0]));
+    std::printf("DSP master mute / timeline: %s\n",ok?"PASS":"FAIL");
+    return ok;
+}
+
 int main()
 {
 	static const Uint32 rates[] = { 32000, 44100, 48000 };
@@ -170,6 +220,7 @@ int main()
 		UINT64_C(0xCD9D6A629D9DBC95)
 	};
 	int failures = CheckEchoWriteDisable() ? 0 : 1;
+	if (!CheckMasterMute()) failures++;
 	for (Uint32 i = 0; i < 3; i++)
 	{
 		uint64_t result = Exercise(rates[i]);

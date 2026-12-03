@@ -87,3 +87,26 @@ implicated (including effects of framebuffer height). On a compatible display,
 240p is another useful reference. The physical PS2 remains the authority.
 
 See also PS2SDK FFMD definitions: https://github.com/ps2dev/ps2sdk/blob/master/ee/libgs/include/libgs.h
+
+## Fixed-window follow-up
+
+The previous test did not conclusively isolate missing rows. A separate
+source-level problem exists in interlaced display positioning: gsKit clears
+bit 0 of StartYOffset, so aligning the combined Y offset and then passing
+the correction as an odd offset fails if overscan made StartY odd. Align
+the final StartY instead and pass zero StartYOffset in all interlaced modes.
+[video-layout] now uses DLog, not the invisible printf route. The original
+default 480i sprite remains the comparison control.
+
+New ID 6, **480i (Fixed window)**, uses a 512x480 full-height FIELD
+framebuffer in both menus and games. The 512 source pixels at five VCK each
+match the original 640 at four VCK. The exact blit maps each SNES row to
+two adjacent rows, and the 4:3 scanout registers stay unchanged on menu
+transitions. With widescreen enabled its normal aspect switch is retained.
+The 512x480 allocation is managed by the same dynamic VRAM layout.
+This is a controlled target experiment, not proof of a hardware fix.
+
+Compare with 480i (default), Exact test, Frame test, and 240p if supported.
+Use the synthetic stripes and horizontal scroll ROMs; record [video-layout]
+and [video-viewport]. Keep overscan/offset/scanlines/widescreen off and use
+sharp filter. The mode is opt-in; saved choices retain their IDs.

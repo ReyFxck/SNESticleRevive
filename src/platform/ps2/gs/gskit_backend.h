@@ -36,6 +36,7 @@ void GSK_Init(int width, int height,
 #define GSK_VIDMODE_240P  0   /* NTSC/PAL 256x240 progressive (CRT/AV)        */
 #define GSK_VIDMODE_480I  1   /* NTSC/PAL 640x480 interlaced source            */
 #define GSK_VIDMODE_480I_FRAME 4 /* SD interlaced, 640x240 source (test) */
+#define GSK_VIDMODE_480I_FIXED 6 /* SD interlaced, fixed 512x480 window */
 #define GSK_VIDMODE_480I_EXACT 5 /* SD interlaced, 640x480 exact blit (test) */
 #define GSK_VIDMODE_1080I 3   /* DTV 1280x960 4:3 window in a 1080i raster     */
 

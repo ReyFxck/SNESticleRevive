@@ -294,6 +294,7 @@ static const I18nPhraseT s_Phrases[] =
     { "SRAM save failed: cannot create system directory", "Falha ao salvar SRAM: nao foi possivel criar a pasta do sistema", "Fallo al guardar SRAM: no se pudo crear la carpeta del sistema", "SRAM 保存失败: 无法创建系统目录" },
     { "SRAM save skipped: no SRAM", "SRAM nao salva: jogo sem SRAM", "SRAM omitida: el juego no usa SRAM", "未保存 SRAM: 游戏没有 SRAM" },
     { "480i (default)", "480i (padrao)", "480i (predeterminado)", "480i (默认)" },
+    { "480i (Fixed window)", "480i (Janela fixa)", "480i (Ventana fija)", "480i (固定窗口)" },
     { "480i (Exact test)", "480i (Teste exato)", "480i (Prueba exacta)", "480i (精确测试)" },
     { "480i (Frame test)", "480i (Teste frame)", "480i (Prueba frame)", "480i (帧测试)" },
     { "Err %d", "Erro %d", "Error %d", "错误 %d" },

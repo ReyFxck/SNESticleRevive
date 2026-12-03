@@ -1133,9 +1133,9 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 			PROF_LEAVE("SNSpcDspOutputNoise");
 		}
 
-		// check mute
-		if (!(uFlags & 0x40))
-		{
+        /* FLG.6 mutes only the final DAC output. Voices, envelopes,
+           pitch modulation and echo RAM must continue advancing. */
+        {
 			/* DSP writes were synchronized above and registers stay stable for
 			   this block. PMON bit 0 is ignored; only a following modulated voice
 			   consumes the full preceding voice-output buffer. */
@@ -1243,6 +1243,12 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 		_MixEcho(OutRightData, pData->Main[1], pData->Echo[1], nSamples,
 			(Int8)m_pDsp->GetReg(SNSPCDSP_REG_MVOLR), (Int8)m_pDsp->GetReg(SNSPCDSP_REG_EVOLR));
 		PROF_LEAVE("SNSpcDspMixEcho");
+
+        if (uFlags & 0x40)
+        {
+            memset(OutLeftData, 0, sizeof(Int16) * nSamples);
+            memset(OutRightData, 0, sizeof(Int16) * nSamples);
+        }
 
 		// output buffer to sound hardware
 		if (nSampleChannels == 2)
@@ -1374,8 +1380,8 @@ void SNSpcDspMixSilent::Mix(CMixBuffer *pMixBuf)
 		m_nSampleRate = nSampleRate;
 	}
 
-	if (!(m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x40)) // check mute
-	{
+    /* Even with DAC mute enabled, the voice timeline keeps running. */
+    {
 		for (iChannel=0; iChannel < SNSPCDSP_CHANNEL_NUM; iChannel++)
 		{
 			// calculate envelope values for channel

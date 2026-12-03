@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include "screen_blit.h"
 #include "gs_black_span.h"
+#include "display_layout.h"
 
 static unsigned sample(unsigned start, unsigned end, unsigned dest, unsigned i)
 {
@@ -37,6 +38,19 @@ static void test_black_spans(void)
 int main(void)
 {
     test_black_spans();
+    unsigned parityCases = 0;
+    for (int start=30; start<=90; ++start)
+    for (int offset=-64; offset<=64; ++offset)
+    {
+        int aligned = DisplayAlignInterlacedY(start, offset);
+        assert((aligned & 1) == 0);
+        assert(start + offset - aligned >= 0 && start + offset - aligned <= 1);
+        /* gsKit independently clears bit zero of the passed offset. */
+        assert(aligned + (0 & ~1) == aligned);
+        ++parityCases;
+    }
+    assert(512 * 5 == 640 * 4);
+    printf("GS interlaced origin: %u parity cases PASS\n", parityCases);
     unsigned cases=0, samples=0;
     const unsigned ws[] = {256,512,640}, hs[] = {240,480};
     const unsigned ts[] = {256,512}, visible[] = {224,239,240};

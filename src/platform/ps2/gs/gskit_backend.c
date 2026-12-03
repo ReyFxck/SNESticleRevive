@@ -19,6 +19,8 @@
 #include "gskit_backend.h"
 #include "gpprim.h"
 #include "screen_blit.h"
+#include "display_layout.h"
+#include "audio_log.h"
 
 /* Legacy logical coordinate space the entire UI was written in.
    480i keeps the proven 640x480 framebuffer for the homebrew UI. During
@@ -173,6 +175,18 @@ void GSK_Init(int width, int height,
         _gsk_fb_width         = 256;
         _gsk_fb_height        = 240;
         _gsk_vck              = 4;
+        break;
+
+    case GSK_VIDMODE_480I_FIXED:
+        /* Use the same 512-pixel window for menus and games. In SD,
+           512 * 5 VCK = 2560 VCK, equal to the legacy 640 * 4 window.
+           Each SNES row is drawn twice into a full-height field buffer. */
+        _pGsGlobal->Mode      = _gsk_ResolveTvMode();
+        _pGsGlobal->Interlace = GS_INTERLACED;
+        _pGsGlobal->Field     = GS_FIELD;
+        _gsk_fb_width         = 512;
+        _gsk_fb_height        = 480;
+        _gsk_vck              = 5;
         break;
 
     case GSK_VIDMODE_480I_FRAME:
@@ -444,13 +458,19 @@ static void _GskApplyDisplay(void)
     /* Re-emit DISPLAY1/2 (also folds in the user X/Y offset). */
     /* The two fields must start on the same raster parity. gsKit aligns
        StartY at init, but the overscan transform and saved Y offset can
-       undo that alignment. Progressive output and the legacy A/B control
-       preserve their previous offset semantics. */
+       undo that alignment. Progressive output retains its offset semantics. */
     int displayOffsetY = g_GskDispOffY;
-    if (gs->Interlace == GS_INTERLACED && _gsk_active_mode != GSK_VIDMODE_480I)
-        displayOffsetY = ((starty + displayOffsetY) & ~1) - starty;
+    if (gs->Interlace == GS_INTERLACED)
+    {
+        /* gsKit masks StartYOffset to even, independently of StartY.
+           Align the combined origin, then pass an even StartY and zero
+           offset so gsKit cannot undo the correction. */
+        gs->StartY = DisplayAlignInterlacedY(starty, displayOffsetY);
+        starty = gs->StartY;
+        displayOffsetY = 0;
+    }
     gsKit_set_display_offset(gs, g_GskDispOffX * _gsk_vck, displayOffsetY);
-    printf("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d game=%d overscan=%d filter=%d\n",
+    DLog("[video-layout] mode=%d interlace=%d field=%d fb=%dx%d display=%dx%d mag=%d/%d start=%d/%d game=%d overscan=%d filter=%d",
            _gsk_active_mode, gs->Interlace, gs->Field, gs->Width, gs->Height,
            dw, dh, magh, gs->MagV, startx + g_GskDispOffX * _gsk_vck,
            starty + displayOffsetY, _gsk_gameplay_view, g_GskOverscan,
@@ -471,7 +491,17 @@ void GSK_SetGameplayViewport(int on)
        enabled. 480i also switches its 512-source integer window and 240p its
        CRT aperture; 1080i only needs the widescreen state change. */
     if (_gsk_initialised)
-        _GskApplyDisplay();
+    {
+        /* In fixed-window mode with normal aspect, the physical display
+           geometry is identical. Avoid rewriting scanout on menu toggles. */
+        if (_gsk_active_mode == GSK_VIDMODE_480I_FIXED && !g_GskWidescreen)
+        {
+            _GskApplyRenderTransform();
+            DLog("[video-viewport] fixed mode=%d game=%d scanout unchanged", _gsk_active_mode, _gsk_gameplay_view);
+        }
+        else
+            _GskApplyDisplay();
+    }
 }
 
 void GSK_SetDisplayOffset(int x, int y)

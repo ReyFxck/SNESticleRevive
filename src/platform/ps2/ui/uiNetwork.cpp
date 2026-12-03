@@ -311,9 +311,9 @@ void CNetworkScreen::Input(Uint32 buttons, Uint32 trigger)
         else if (m_iSelect == 5)
         {
             CommitEditIP();
-            MainLoopModalPrintf(1, "%s", I18nTranslate("SMB: Saving config..."));
+            MainLoopInfoPrintf(1, "%s", I18nTranslate("SMB: Saving config..."));
             if (SmbSaveAndConnect(&m_Config) == 0)
-                MainLoopModalPrintf(60 * 2, "SMB: Connected\n%s",
+                MainLoopInfoPrintf(60 * 2, "SMB: Connected\n%s",
                                     SmbGetConfigPath());
             else
                 MainLoopModalPrintf(60 * 3, "SMB: %s (error %d)",
@@ -326,7 +326,7 @@ void CNetworkScreen::Input(Uint32 buttons, Uint32 trigger)
             BgmIOBegin();
             SmbDisconnect();
             BgmIOEnd();
-            MainLoopModalPrintf(60, "%s", I18nTranslate("SMB: Disconnected"));
+            MainLoopInfoPrintf(60, "%s", I18nTranslate("SMB: Disconnected"));
         }
     }
 
