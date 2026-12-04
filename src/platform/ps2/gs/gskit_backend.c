@@ -59,6 +59,14 @@ static int _gsk_fb_width    = 640; /* active FB width                     */
 static int _gsk_fb_height   = 480; /* active FB height                    */
 static int _gsk_active_mode = GSK_VIDMODE_480I; /* mode the GS is in now   */
 static int _gsk_gameplay_view = 0; /* UI/game presentation selector       */
+#if SNDBG_LOG
+/* CSR.FIELD bit 13 is the hardware field sample, distinct from gsKit's
+   static Field configuration. Sample after flip; no register writes. */
+static unsigned _rasterFieldCount[2], _rasterFieldRepeat, _rasterFlipCount;
+static int _rasterPreviousField = -1;
+static int _rasterPreviousBuffer = -1;
+static unsigned _rasterBufferRepeat;
+#endif
 static int _gsk_content_region = GSK_CONTENT_UNKNOWN; /* loaded game region */
 
 /* gsKit's computed DISPLAY params, captured after gsKit_init_screen so
@@ -460,6 +468,23 @@ void GSK_SyncFlip(void)
     }
 
     gsKit_sync_flip(_pGsGlobal);
+#if SNDBG_LOG
+    if (_gsk_gameplay_view && _pGsGlobal->Interlace == GS_INTERLACED)
+    {
+        unsigned field = (unsigned)((*(volatile u64 *)0x12001000u >> 13) & 1u);
+        int buffer = _pGsGlobal->ActiveBuffer & 1;
+        ++_rasterFieldCount[field];
+        ++_rasterFlipCount;
+        if (_rasterPreviousField == (int)field) ++_rasterFieldRepeat;
+        if (_rasterPreviousBuffer == buffer) ++_rasterBufferRepeat;
+        _rasterPreviousField = (int)field;
+        _rasterPreviousBuffer = buffer;
+    }
+    else
+    {
+        _rasterPreviousField = _rasterPreviousBuffer = -1;
+    }
+#endif
 }
 
 static ScreenBlitRect _GskScreenRect(GSGLOBAL *gs, unsigned width, unsigned first, unsigned lines)
@@ -670,6 +695,8 @@ static unsigned _rasterSerial, _rasterReported, _rasterLastMissing, _rasterLastD
 static unsigned _rasterLastLines;
 static int _rasterLastMode = -1, _rasterProducerMode;
 static unsigned _rasterLastLog;
+static int _rasterLayoutValid;
+static int _rasterLastGeometry[14];
 static unsigned _rasterWindowFrames, _rasterWindowBad, _rasterWindowMaxMissing, _rasterWindowMaxDuplicate;
 static int _rasterWindowFirstMissing = -1;
 
@@ -703,9 +730,22 @@ void GSK_RasterReport(unsigned first, unsigned count)
         DLog("[raster-gif] submits math/direct/raw/black=%u/%u/%u/%u rows=%u/%u/%u/%u",
             _raster.submits[0], _raster.submits[1], _raster.submits[2], _raster.submits[3],
             _raster.rows[0], _raster.rows[1], _raster.rows[2], _raster.rows[3]);
-        DLog("[raster-fit] fb=%dx%d field=%d int=%d buf=%d rect=%d,%d %dx%d uv=%u,%u-%u,%u filter=%d",
-            gs->Width, gs->Height, gs->Field, gs->Interlace, gs->ActiveBuffer,
-            r.x,r.y,r.width,r.height,r.u0,r.v0,r.u1,r.v1,g_GskTextureFilter);
+        int geometry[14] = {gs->Width, gs->Height, gs->Field, gs->Interlace,
+            r.x, r.y, r.width, r.height, (int)r.u0, (int)r.v0, (int)r.u1, (int)r.v1,
+            g_GskTextureFilter, _gsk_active_mode};
+        if (!_rasterLayoutValid || memcmp(geometry, _rasterLastGeometry, sizeof geometry))
+        {
+            DLog("[raster-fit] fb=%dx%d field-mode=%d int=%d rect=%d,%d %dx%d uv=%u,%u-%u,%u filter=%d",
+                gs->Width, gs->Height, gs->Field, gs->Interlace,
+                r.x,r.y,r.width,r.height,r.u0,r.v0,r.u1,r.v1,g_GskTextureFilter);
+            memcpy(_rasterLastGeometry, geometry, sizeof geometry);
+            _rasterLayoutValid = 1;
+        }
+        DLog("[raster-flip] flips=%u field0/1=%u/%u repeated-field=%u repeated-buffer=%u drawbuf=%d",
+            _rasterFlipCount, _rasterFieldCount[0], _rasterFieldCount[1],
+            _rasterFieldRepeat, _rasterBufferRepeat, gs->ActiveBuffer);
+        _rasterFlipCount = _rasterFieldCount[0] = _rasterFieldCount[1] = 0;
+        _rasterFieldRepeat = _rasterBufferRepeat = 0;
         DLog("[raster-window] frames=%u bad=%u max-missing=%u first=%d max-dup=%u",
              _rasterWindowFrames, _rasterWindowBad, _rasterWindowMaxMissing,
              _rasterWindowFirstMissing, _rasterWindowMaxDuplicate);

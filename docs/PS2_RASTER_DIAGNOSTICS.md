@@ -53,3 +53,19 @@ clear pixels, not 93% faster rendering). Correctness depends on actual
 opaque blit coverage, so visual validation on real hardware is required.
 Host tests cover geometry, packet encoding, trace counts and border
 partition; they do not model the GS or display hardware.
+
+## Follow-up: menu selector and field timing (2026-12-03)
+
+The diag1/diag2 configuration menu now exposes GS Diagnostic > Raster probe
+at the end of the scrollable settings list. Select a mode with left/right;
+it is temporary and does not change video.cfg. Return to the game normally.
+The L3+R3 shortcut remains available. Square (reset defaults) resets the probe.
+
+raster-fit is emitted on configuration/geometry changes only; unchanged
+480i geometry no longer repeats every reporting window. raster-flip reports
+samples of CSR.FIELD (bit 13, read after gsKit_sync_flip), repeated field
+samples and repeated ActiveBuffer indices. These are sampled observations,
+not exact vblank interrupt counts; correlate with the existing ps2-cadence
+and ps2-vblank-irq reports. No changes are made to the physical CRT registers.
+The menu still has only the original three video choices: 240p/288p, 480i,
+1080i. Raster probes are separate from video modes.
