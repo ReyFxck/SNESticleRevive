@@ -171,11 +171,11 @@ private:
 
     // Pipeline real de 1 byte do GSU. R15 aponta para o proximo byte a ser
     // prebuscado; m_Pipeline guarda o byte que sera executado agora. Escrever
-    // R15 marca o PC como modificado para impedir o incremento automatico ao
-    // fim da instrucao. Este modelo reproduz inclusive delay slots partidos
+    // R15 aplica um bias interno de -1 antes do incremento de aposentadoria
+    // da instrucao. Este modelo reproduz inclusive delay slots partidos
     // (opcode na origem e operandos no destino do salto).
     Uint8  m_Pipeline;
-    Bool   m_PCModified;
+    Bool   m_PCModified; // retained for state layout; always false at retirement
 
     // ultimo endereco de RAM acessado (para SBK)
     Uint16 m_LastRamAddr;
@@ -208,6 +208,7 @@ private:
     Uint8  RawCodeRead(Uint16 uAddr) const;             // sem passar pelo code-cache
     Uint8  CodeRead(Uint16 uAddr, Int32 &nFetchClocks);  // le opcode/cache e informa custo
     Uint8  CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks);
+    Uint16 PipeWord();                                  // two cached operand bytes
     Uint8  Pipe();                                       // consome byte do pipeline
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
     void   AdvancePendingClocks(Int32 nClocks);
@@ -221,6 +222,7 @@ private:
     Uint8  RamReadByte(Uint32 uAddr) const;
     void   RamWriteByte(Uint32 uAddr, Uint8 v);
     Uint32 RamLinear(Uint16 uAddr) const;     // RAMBR:addr -> offset linear
+    Uint16 RamReadWordReady(Uint16 uAddr);   // caller drained write buffer
     Uint16 RamReadWord(Uint16 uAddr);        // com swap em endereco impar; drena writes pendentes
     void   RamWriteWord(Uint16 uAddr, Uint16 v);
 
@@ -242,7 +244,7 @@ private:
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
     Int32  RunActiveCycles(Int32 remaining);
-    void   Step();           // executa uma instrucao
+    Bool   Step();           // executes one instruction; false only on STOP
 };
 
 #endif

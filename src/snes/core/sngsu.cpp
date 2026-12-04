@@ -297,13 +297,9 @@ inline Uint32 SNGSU::RamLinear(Uint16 uAddr) const
 
 // Leitura de word.  Em endereco impar o GSU acessa [addr AND NOT 1] com os
 // bytes LSB/MSB trocados (quirk documentado).
-Uint16 SNGSU::RamReadWord(Uint16 uAddr)
+inline Uint16 SNGSU::RamReadWordReady(Uint16 uAddr)
 {
-    Uint16 base = (Uint16)(uAddr & ~1);
-    // A GSU load must observe all earlier buffered stores, including a
-    // store to the same byte. The buffer delays writes, not read ordering.
-    SyncRamBuffer();
-    const Uint32 linear = RamLinear(base);
+    const Uint32 linear = RamLinear((Uint16)(uAddr & ~1));
     Uint8 b0, b1;
     // A single size/mirroring check for both bytes. Preserve the
     // size-one mirror and irregular homebrew RAM fallback.
@@ -319,6 +315,14 @@ Uint16 SNGSU::RamReadWord(Uint16 uAddr)
     }
     if (uAddr & 1) return (Uint16)((b0 << 8) | b1);   // swapped
     return (Uint16)(b0 | (b1 << 8));                  // normal (LE)
+}
+
+Uint16 SNGSU::RamReadWord(Uint16 uAddr)
+{
+    // A GSU load must observe all earlier buffered stores, including a
+    // store to the same byte. The buffer delays writes, not read ordering.
+    SyncRamBuffer();
+    return RamReadWordReady(uAddr);
 }
 
 void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
@@ -405,8 +409,41 @@ inline Uint8 SNGSU::Pipe()
     Uint8 b = m_Pipeline;
     m_R[15]++;
     m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
-    m_PCModified = FALSE;
     return b;
+}
+
+// Both operand fetches can share the aligned cache-line check. The
+// pipelined low byte is already latched; two subsequent cache reads
+// supply the high byte and the next opcode. Fall back at line edges.
+inline Uint16 SNGSU::PipeWord()
+{
+    const Uint16 pc = m_R[15];
+    const Uint16 offset = (Uint16)(pc + 1 - m_CBR);
+    if (offset < 511 && (offset & 15) != 15 &&
+        (m_CacheValid & ((Uint32)1 << (offset >> 4))))
+    {
+        const Uint8 lo = m_Pipeline;
+        const Int32 clocks = (m_CLSR & 1) ? 1 : 2;
+        const Int32 first = m_PipelineFetchClocks;
+        if (m_RomDelay > 0 || m_RamDelay > 0)
+        {
+            AdvanceClocks(first);
+            AdvanceClocks(clocks);
+        }
+        else
+            m_LastStepClocks += (first > 0 ? first : 0) + clocks;
+        const Uint8 hi = m_Cache[offset];
+        m_Pipeline = m_Cache[offset + 1];
+        m_PipelineFetchClocks = clocks;
+        m_R[15] = (Uint16)(pc + 2);
+#if SNDBG_DEEP
+        m_Diag.CacheHits += 2;
+#endif
+        return (Uint16)(lo | (hi << 8));
+    }
+    const Uint8 lo = Pipe();
+    const Uint8 hi = Pipe();
+    return (Uint16)(lo | (hi << 8));
 }
 
 //  Arbitragem ROM/RAM (SCMR)
@@ -425,6 +462,7 @@ void SNGSU::SyncSharedRam()
 Uint8 SNGSU::ReadReg(Uint16 uAddrLow)
 {
     Uint16 a = uAddrLow & 0xFFFF;
+    if (a == 0x3030) return SfrLow(); // hot S-CPU GO polling
 
     // A janela da CPU ($3100-$32FF) soma os nove bits baixos do CBR ao
     // indice fisico. Com CBR=$C3A0, por exemplo, o byte logico zero aparece
@@ -582,8 +620,9 @@ inline void SNGSU::WriteRegister(Uint8 n, Uint16 val)
     {
         // O byte seguinte ja esta no pipeline e sera executado no proximo
         // Step; somente o endereco da proxima prebusca muda agora.
-        m_R[15] = val;
-        m_PCModified = TRUE;
+        // All instructions retire with a single PC increment. Keep the
+        // delay-slot target unchanged by biasing only the internal PC.
+        m_R[15] = (Uint16)(val - 1);
         return;
     }
 
@@ -649,13 +688,32 @@ void SNGSU::PixFlush(Int32 nCache)
         // the last is synchronously drained by the next buffered write.
         // Keep ROM events and RAM commits in exactly the same order.
         SyncRamBuffer();
-        for (Int32 b = 0; b < bpp - 1; ++b)
+        // Common cartridge RAM case: no pending ROM event can observe
+        // an intermediate commit, so charge all drained planes at once.
+        // Mirroring still applies to every byte, including size-one RAM.
+        if (m_RomDelay <= 0 && m_pRam && m_uRamSize &&
+            !(m_uRamSize & m_uRamMask))
         {
-            AdvanceClocks(latency);
-            RamWriteByte(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1)),
-                         (Uint8)planes);
-            planes >>= 8;
+            m_LastStepClocks += latency * (bpp - 1);
+            Uint8 *ram = m_pRam;
+            const Uint32 mask = m_uRamMask;
+            for (Int32 b = 0; b < bpp - 1; ++b)
+            {
+                ram[(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1))) & mask] = (Uint8)planes;
+                planes >>= 8;
+            }
+#if SNDBG_DEEP
+            m_Diag.RamWrites += bpp - 1;
+#endif
         }
+        else
+            for (Int32 b = 0; b < bpp - 1; ++b)
+            {
+                AdvanceClocks(latency);
+                RamWriteByte(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1)),
+                             (Uint8)planes);
+                planes >>= 8;
+            }
         const Int32 last = bpp - 1;
         m_RamPendingAddr = rowAddr + (Uint32)((last >> 1) * 16 + (last & 1));
         m_RamPendingData = (Uint8)planes;
@@ -664,15 +722,28 @@ void SNGSU::PixFlush(Int32 nCache)
         m_PixFlags[nCache] = 0;
         return;
     }
-    Uint8 coverage = SNGSUPixelCoverage(flags);
-    for (Int32 b = 0; b < bpp; b++) {
-        Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
-        AdvanceClocks(latency); // read-modify-write da RAM
-        Uint8 byte = RamBufferRead(addr);
-        byte = (Uint8)((byte & ~coverage) | ((Uint8)planes & coverage));
-        RamBufferWrite(addr, byte);
+    const Uint8 coverage = SNGSUPixelCoverage(flags);
+    // First RMW may overlap a previous pending write. Each subsequent
+    // read waits exactly one bus latency, committing the prior plane
+    // before the read (important even for tiny mirrored RAM).
+    AdvanceClocks(latency);
+    SyncRamBuffer();
+    Uint32 addr = rowAddr;
+    Uint8 byte = (Uint8)((RamReadByte(addr) & ~coverage) |
+                         ((Uint8)planes & coverage));
+    for (Int32 b = 1; b < bpp; ++b)
+    {
+        AdvanceClocks(latency);
+        RamWriteByte(addr, byte);
+        addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
         planes >>= 8;
+        byte = (Uint8)((RamReadByte(addr) & ~coverage) |
+                        ((Uint8)planes & coverage));
     }
+    m_RamPendingAddr = addr;
+    m_RamPendingData = byte;
+    m_RamDelay = latency;
+    m_RamBufValid = TRUE;
     m_PixFlags[nCache] = 0;
 }
 
@@ -747,14 +818,27 @@ Uint16 SNGSU::Rpix()
     Int32 bpp = ScreenBpp();
     Uint32 rowAddr = PixelRowAddr(x, y, bpp);
     Uint16 color = 0;
-    for (Int32 b = 0; b < bpp; b++) {
-        Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
-        SyncRamBuffer();
-        AdvanceClocks((m_CLSR & 1) ? 5 : 6);
-        Uint8  byte = RamReadByte(addr);
-        Uint8  bit  = (Uint8)((byte >> (7 - (x & 7))) & 1);
-        color |= (Uint16)(bit << b);
+    SyncRamBuffer();
+    AdvanceClocks(bpp * ((m_CLSR & 1) ? 5 : 6));
+    const Uint32 shift = 7 - (x & 7);
+    if (m_pRam && m_uRamSize && !(m_uRamSize & m_uRamMask))
+    {
+        const Uint8 *ram = m_pRam;
+        const Uint32 mask = m_uRamMask;
+        for (Int32 b = 0; b < bpp; b += 2)
+        {
+            const Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16);
+            const Uint32 lo = (ram[addr & mask] >> shift) & 1;
+            const Uint32 hi = (ram[(addr + 1) & mask] >> shift) & 1;
+            color |= (Uint16)((lo | (hi << 1)) << b);
+        }
     }
+    else
+        for (Int32 b = 0; b < bpp; b++)
+        {
+            const Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
+            color |= (Uint16)(((RamReadByte(addr) >> shift) & 1) << b);
+        }
     return color;
 }
 
@@ -772,7 +856,7 @@ inline void SNGSU::ColorWrite(Uint8 src)
 #define SNGSU_ALWAYS_INLINE inline
 #endif
 
-SNGSU_ALWAYS_INLINE void SNGSU::Step()
+SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
 {
     const Int32 fetch = m_PipelineFetchClocks;
     m_LastStepClocks = fetch > 0 ? fetch : 0;
@@ -819,12 +903,10 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         AdvancePendingClocks(fetch);
     Uint8 op = m_Pipeline;
     m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
-    m_PCModified = FALSE;
-
-    Bool  bIsPrefix = FALSE;
 
     Uint8  n   = op & 0x0F;
     Uint16 sr  = m_R[m_Sreg];               // valor source
+    Bool take; // branch condition, assigned only by branch opcodes
 
     // Dense opcode dispatch avoids a long chain of range tests on the EE.
     switch (op)
@@ -832,7 +914,7 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
     case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: // TO Rn / MOVE
     {
-        if (!m_bB) { m_Dreg = n; bIsPrefix = TRUE; }
+        if (!m_bB) { m_Dreg = n; goto retire_pc; }
         else       { WriteRegister(n, m_R[m_Sreg]); } // MOVE (B): Rn = Rsreg
     }
         break;
@@ -840,13 +922,13 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: // WITH Rn (Sreg=Dreg=n, B=1)
     {
         m_Sreg = n; m_Dreg = n; m_bB = TRUE;
-        bIsPrefix = TRUE;
+        goto retire_pc;
     }
         break;
     case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
     case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD: case 0xBE: case 0xBF: // FROM Rn / MOVES
     {
-        if (!m_bB) { m_Sreg = n; bIsPrefix = TRUE; }
+        if (!m_bB) { m_Sreg = n; goto retire_pc; }
         else
         {
             Uint16 res = m_R[n];
@@ -857,13 +939,13 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     }
         break;
     case 0x3D:
-    { m_bB = FALSE; m_bAlt1 = TRUE; bIsPrefix = TRUE; }   // ALT1
+    { m_bB = FALSE; m_bAlt1 = TRUE; goto retire_pc; }   // ALT1
         break;
     case 0x3E:
-    { m_bB = FALSE; m_bAlt2 = TRUE; bIsPrefix = TRUE; }   // ALT2
+    { m_bB = FALSE; m_bAlt2 = TRUE; goto retire_pc; }   // ALT2
         break;
     case 0x3F:
-    { m_bB = FALSE; m_bAlt1 = TRUE; m_bAlt2 = TRUE; bIsPrefix = TRUE; } // ALT3
+    { m_bB = FALSE; m_bAlt1 = TRUE; m_bAlt2 = TRUE; goto retire_pc; } // ALT3
         break;
     case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
     case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F: // ADD / ADC / ADD#imm / ADC#imm
@@ -1052,7 +1134,7 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
             Uint16 addr = (Uint16)(Pipe() * 2);
             SyncRamBuffer();
             AdvanceClocks((m_CLSR & 1) ? 10 : 12);
-            Uint16 v = RamReadWord(addr); m_LastRamAddr = addr;
+            Uint16 v = RamReadWordReady(addr); m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SMS (yy),Rn: word[ramb:kk*2] = Rn
             Uint16 addr = (Uint16)(Pipe() * 2);
@@ -1067,53 +1149,50 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     case 0xF8: case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD: case 0xFE: case 0xFF: // IWT Rn,#imm16 / LM / SM
     {
         if (m_bAlt1) {                        // LM Rn,(hilo)
-            Uint8 lo = Pipe(), hi = Pipe();
-            Uint16 addr = (Uint16)((hi << 8) | lo);
+            Uint16 addr = PipeWord();
             SyncRamBuffer();
             AdvanceClocks((m_CLSR & 1) ? 10 : 12);
-            Uint16 v = RamReadWord(addr); m_LastRamAddr = addr;
+            Uint16 v = RamReadWordReady(addr); m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SM (hilo),Rn
-            Uint8 lo = Pipe(), hi = Pipe();
-            Uint16 addr = (Uint16)((hi << 8) | lo);
+            Uint16 addr = PipeWord();
             RamWriteWord(addr, m_R[n]); m_LastRamAddr = addr;
         } else {                              // IWT Rn,#imm16
-            Uint8 lo = Pipe(), hi = Pipe();
-            WriteRegister(n, (Uint16)(((Uint16)hi << 8) | lo));
+            Uint16 value = PipeWord();
+            WriteRegister(n, value);
         }
     }
         break;
-    case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C:
-    case 0x0D: case 0x0E: case 0x0F: // branches (delay slot)
+    // Dispatch each condition directly rather than using a second
+    // jump table after fetching the displacement. Pipe cannot change ALU
+    // flags, so evaluating the condition before the fetch is equivalent.
+    case 0x05: take = TRUE;               goto branch;
+    case 0x06: take = (m_bS == m_bOV);    goto branch;
+    case 0x07: take = (m_bS != m_bOV);    goto branch;
+    case 0x08: take = !m_bZ;              goto branch;
+    case 0x09: take =  m_bZ;              goto branch;
+    case 0x0A: take = !m_bS;              goto branch;
+    case 0x0B: take =  m_bS;              goto branch;
+    case 0x0C: take = !m_bCY;             goto branch;
+    case 0x0D: take =  m_bCY;             goto branch;
+    case 0x0E: take = !m_bOV;             goto branch;
+    case 0x0F: take =  m_bOV;
+    branch:
     {
-        Int8 disp = (Int8)Pipe();
-        Bool take = FALSE;
-        switch (op) {
-        case 0x05: take = TRUE;               break;   // BRA
-        case 0x06: take = (m_bS == m_bOV);    break;   // BGE  (S^V=0)
-        case 0x07: take = (m_bS != m_bOV);    break;   // BLT  (S^V=1)
-        case 0x08: take = !m_bZ;              break;   // BNE
-        case 0x09: take =  m_bZ;              break;   // BEQ
-        case 0x0A: take = !m_bS;              break;   // BPL
-        case 0x0B: take =  m_bS;              break;   // BMI
-        case 0x0C: take = !m_bCY;             break;   // BCC
-        case 0x0D: take =  m_bCY;             break;   // BCS
-        case 0x0E: take = !m_bOV;             break;   // BVC
-        case 0x0F: take =  m_bOV;             break;   // BVS
-        }
+        const Int8 disp = (Int8)Pipe();
 #if SNDBG_DEEP
         m_Diag.Branches++;
         if (take) m_Diag.BranchesTaken++;
 #endif
-        if (take) { m_R[15] = (Uint16)(m_R[15] + disp); m_PCModified = TRUE; }
-        bIsPrefix = TRUE;                    // Bxx nao limpa ALT/TO/FROM/WITH
+        if (take) m_R[15] = (Uint16)(m_R[15] + disp - 1);
+        goto retire_pc;                      // Bxx preserves ALT/TO/FROM/WITH
     }
         break;
     case 0x3C: // LOOP (delay slot)
     {
         m_R[12] = (Uint16)(m_R[12] - 1);
         SetZSfromWord(m_R[12]);
-        if (m_R[12] != 0) { m_R[15] = m_R[13]; m_PCModified = TRUE; }
+        if (m_R[12] != 0) m_R[15] = (Uint16)(m_R[13] - 1);
 #if SNDBG_DEEP
         m_Diag.Branches++;
         if (m_R[12] != 0) m_Diag.BranchesTaken++;
@@ -1134,9 +1213,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     {
         Uint16 addr = m_R[n];
         SyncRamBuffer();
-        AdvanceClocks((m_CLSR & 1) ? 5 : 6);
-        if (m_bAlt1) WriteRegister(m_Dreg, (Uint16)RamBufferRead(RamLinear(addr))); // LDB
-        else { AdvanceClocks((m_CLSR & 1) ? 5 : 6); WriteRegister(m_Dreg, RamReadWord(addr)); } // LDW
+        const Int32 latency = (m_CLSR & 1) ? 5 : 6;
+        if (m_bAlt1) { AdvanceClocks(latency); WriteRegister(m_Dreg, (Uint16)RamReadByte(RamLinear(addr))); } // LDB
+        else { AdvanceClocks(2 * latency); WriteRegister(m_Dreg, RamReadWordReady(addr)); } // LDW
         m_LastRamAddr = addr;
     }
         break;
@@ -1163,7 +1242,7 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         } else {                               // JMP: R15=Rn
             m_R[15] = m_R[n];
         }
-        m_PCModified = TRUE;
+        --m_R[15]; // bias for the single retirement increment
     }
         break;
     case 0xDF: // GETC / RAMB / ROMB
@@ -1205,9 +1284,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         m_POR = 0;
         m_Pipeline = 0x01;                    // proxima partida inicia por NOP
         ResetPrefix();
-        bIsPrefix = TRUE;
+        m_R[15]++;
+        return FALSE; // STOP is the only opcode that clears GO
     }
-        break;
     case 0x01: // NOP
     {
         /* nada */
@@ -1215,25 +1294,23 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         break;
     }
 
-    if (!bIsPrefix)
-        ResetPrefix();
+    ResetPrefix();
+retire_pc:
 
-    // R15 aponta para o byte que acabou de ser colocado no pipeline. Se a
-    // instrucao nao escreveu o PC, avanca para o proximo endereco. STOP usa
-    // esta mesma regra e por isso termina em $+2, como no silicio.
-    if (m_PCModified)
-        m_PCModified = FALSE;
-    else
-        m_R[15]++;
-
+    // Every instruction retires with one increment. Taken branches and
+    // explicit R15 writes bias their target by -1 above, preserving the
+    // prefetched delay slot and the exact externally visible PC.
+    m_R[15]++;
+    return TRUE;
 }
 
 void SNGSU::Run(Int32 nInstructions)
 {
     // API mantida para as bancadas host-side e chamadas legadas que pedem
     // quantidade de instrucoes, nao uma fatia temporal.
-    while (m_bGo && nInstructions-- > 0)
-        Step();
+    if (m_bGo)
+        while (nInstructions-- > 0)
+            if (!Step()) break;
     if (!m_bGo)
         SyncRamBuffer();
 }
@@ -1265,12 +1342,14 @@ void SNGSU::RunMasterCycles(Int32 nMasterClocks)
 // One interpreter loop, shared by normal slices and GO polling batches.
 Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
-    while (remaining > 0 && m_bGo)
-    {
-        Step();
-        if (m_LastStepClocks <= 0) break;
-        remaining -= m_LastStepClocks;
-    }
+    if (m_bGo)
+        while (remaining > 0)
+        {
+            const Bool running = Step();
+            if (m_LastStepClocks <= 0) break;
+            remaining -= m_LastStepClocks;
+            if (!running) break;
+        }
     return remaining;
 }
 

@@ -161,16 +161,74 @@ static void compareMemory()
            count, count * 3, (unsigned long long)hash);
 }
 
+static void compareOperandEdges()
+{
+    Uint8 rom[1024], ram[512];
+    unsigned cases = 0;
+    for (unsigned speed : {0u, 1u})
+    for (unsigned mode : {0u, 1u, 2u, 3u})
+    for (unsigned reg = 0; reg < 16; ++reg)
+    for (unsigned off : {0u, 13u, 14u, 15u, 16u, 30u, 31u, 510u, 511u, 512u, 65535u})
+    for (unsigned valid : {0u, 1u, 3u, 0x80000000u, 0xffffffffu})
+    for (unsigned bank : {0u, 0x70u})
+    {
+        for (auto &v : rom) v = (Uint8)next();
+        for (auto &v : ram) v = (Uint8)next();
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        g.SetMemory(rom, sizeof(rom), ram, sizeof(ram));
+        g.Reset();
+        g.m_CBR = 0xfff0;
+        g.m_R[15] = (Uint16)(g.m_CBR + off);
+        g.m_PBR = (Uint8)bank;
+        g.m_CacheValid = valid;
+        for (auto &v : g.m_Cache) v = (Uint8)next();
+        for (unsigned i = 0; i < 15; ++i) g.m_R[i] = (Uint16)next();
+        g.m_bGo = TRUE;
+        g.m_CLSR = speed;
+        g.m_bAlt1 = mode & 1; g.m_bAlt2 = mode >> 1;
+        g.m_Pipeline = (Uint8)(0xf0 | reg);
+        g.m_PipelineFetchClocks = 1 + next() % 96;
+        g.m_RomPendingBank = 0;
+        g.m_RomPendingAddr = (Uint16)next();
+        g.m_RomDelay = 1 + next() % 6;
+        g.m_bRomRead = TRUE;
+        g.m_RamDelay = 1 + next() % 6;
+        g.m_RamBufValid = TRUE;
+        g.m_RamPendingAddr = next() & 511;
+        g.m_RamPendingData = (Uint8)next();
+        g.RunCycles(1);
+        state(g, ram, sizeof(ram));
+        g.RunCycles(256);
+        state(g, ram, sizeof(ram));
+        ++cases;
+    }
+    printf("operand edges: %u cases, %u snapshots, %016llx\n", cases, cases*2,
+           (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
     // CACHE; a mixed loop of prefixes, ALU, writes, PLOT, a jump delay slot.
     // No writes to R15 except BRA, and no STOP in the loop.
-    const Uint8 program[] = {0x02, 0xb3, 0x14, 0x55, 0x24, 0xd4, 0xb4,
+    const Uint8 mixed[] = {0x02, 0xb3, 0x14, 0x55, 0x24, 0xd4, 0xb4,
         0x4e, 0x4c, 0xb4, 0x36, 0x46, 0x52, 0x86, 0x05, 0xf1, 0x01};
-    memcpy(rom, program, sizeof(program));
+    const Uint8 operands[] = {0x02, 0xf3, 0x34, 0x12, 0xf6, 0x78, 0x56,
+        0x3e, 0xf3, 0x00, 0x04, 0x3d, 0xf5, 0x00, 0x04,
+        0xb3, 0x14, 0x55, 0x05, 0xed, 0x01};
+    const Uint8 pixels[] = {0x02, 0xb3, 0x4e, 0x4c, 0x4c, 0x4c,
+        0x4c, 0x3d, 0x4c, 0x4c, 0x4c, 0x4c, 0x4c, 0xd2, 0x05, 0xf1, 0x01};
+    const Uint8 *programs[] = {mixed, operands, pixels};
+    const size_t sizes[] = {sizeof(mixed), sizeof(operands), sizeof(pixels)};
+    const char *names[] = {"mixed", "operands", "pixels"};
+    for (unsigned workload = 0; workload < 3; ++workload)
+    {
+    memset(rom, 0, sizeof(rom));
+    memcpy(rom, programs[workload], sizes[workload]);
     for (unsigned speed = 0; speed < 2; ++speed)
     {
+        memset(ram, 0, sizeof(ram));
         SNGSU g;
         g.SetMemory(rom, sizeof(rom), ram, sizeof(ram));
         g.Reset();
@@ -190,13 +248,14 @@ static void benchmark()
         // Public state avoids stack padding differences in benchmark mode.
         for (int i=0;i<16;++i) { const Uint16 v=g.GetReg(i); digest(&v,sizeof(v)); }
         digest(ram,sizeof(ram));
-        printf("benchmark CLSR=%u: %.4f s, GO=%u, digest=%016llx\n",
-               speed, elapsed, (unsigned)g.IsRunning(), (unsigned long long)hash);
+        printf("benchmark %s CLSR=%u: %.4f s, GO=%u, digest=%016llx\n",
+               names[workload], speed, elapsed, (unsigned)g.IsRunning(), (unsigned long long)hash);
         hash = saved;
+    }
     }
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); }
     benchmark();
 }
