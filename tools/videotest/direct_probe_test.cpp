@@ -109,6 +109,33 @@ int main()
         else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,0,0,0,0,false,false,intensity);
         for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
     }
+    // Persistent effect cache: repeated lines, same palette index after
+    // CGRAM changes, collisions, half flag, effect and format changes.
+    SnesPPUProbeFixedCache cache;
+    cache.Reset();
+    for(unsigned trial=0;trial<512;++trial) {
+        unsigned carrier=(trial/64)&1, subtract=(trial/32)&1;
+        unsigned intensity=(trial/8)&15;
+        Uint32 fixedColor=(trial/4)*0x010203u & 0xffffffu;
+        for(unsigned i=0;i<256;++i) {
+            index[i]=(Uint8)((i%8)*16 + (trial&7));
+            sub[i]=0;
+        }
+        // Modify source colors on each line without invalidating the cache.
+        palette[(trial&7)]=0x80000000u | ((trial*733u)&0xffffffu);
+        for(unsigned i=0;i<256;++i)
+            packed[i]=SnesPPUProbePack(SnesPPUProbePalette(palette,i));
+        SnesPPUProbeBuildLut(lut,palette,carrier!=0);
+        SnesPPUProbeCompose(reference,index,sub,palette,on,math,half,
+                            fixedColor,true,subtract,intensity,carrier);
+        for(unsigned repeat=0;repeat<2;++repeat) {
+            if(carrier) SnesPPUProbeComposeFast<true>(out+1,index,sub,lut,packed,on,math,half,fixedColor,true,subtract,intensity,&cache);
+            else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,on,math,half,fixedColor,true,subtract,intensity,&cache);
+            for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+            assert(out[0]==0x12345678 && out[257]==0x87654321);
+        }
+    }
+    std::puts("fixed color cache: 1024 lines, palette mutations and effect transitions PASS");
     std::puts("packed math: exhaustive channel pairs and 16384 mixed lines PASS");
     std::puts("full CPU raster probe: color math, brightness, masks, carriers PASS");
     std::puts("direct carrier probe: 65536 colors, 256 CLUT indices, bounds PASS");

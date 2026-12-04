@@ -134,3 +134,17 @@ rule outside the inner loop; brightness-only groups skip add/subtract.
 The host comparison now exercises these uniform groups explicitly,
 including both formats, all intensities, add/sub and fixed/subscreen.
 No change to HDMA timing or 480i; continue testing mode 2.
+
+## Fixed-color effect reuse (after 13ffd05)
+
+The latest mode 2 capture reduced the worst mixed-window copy mean from
+5951 to 4214 cycles, while direct-only median remained 2331. It reported
+87 slow frames in 8160 measured frames, vs 111 in 8040 in the previous
+run (not matched gameplay). The race-transition window at about 62s
+included 56 slow frames and 12544 fixed-sub rows out of 26880.
+Cache fixed-color results keyed by packed source RGB, half flag, fixed
+color, intensity, subtraction and carrier format. A CGRAM write changes
+the actual source key, so the cache cannot reuse a stale palette result.
+The cache is reset at frame begin and effect changes, and is used only
+by the diagnostic raw compositor. Compare again at race start and tunnels.
+Host tests cover 1024 repeated/mutated lines in addition to previous tests.

@@ -651,6 +651,7 @@ void SNPPUBlendGS::Begin(CRenderSurface *pTarget)
 {
 	FlushDirectLines();
     m_bProbeLutReady = FALSE;
+    m_ProbeFixedCache.Reset();
 	m_nBlackLines = 0;
 #if SNDBG_LOG
 	_SNPPUGSDiagEnsureSession();
@@ -1104,6 +1105,7 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uVramAddr, Uint32 uOutAddr)
 	m_nDirectLines = 0;
     m_nRawLines = 0;
     m_bProbeLutReady = FALSE;
+    m_ProbeFixedCache.Reset();
 	m_nBlackLines = 0;
 	m_iBlackFirstLine = 0;
 	m_pDirectExecList = NULL;
@@ -1195,7 +1197,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
                 pColorMask ? pColorMask[1].uMask8 : NULL,
                 pColorMask ? pColorMask[2].uMask8 : NULL,
                 SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
-                bAddSub, uIntensity);
+                bAddSub, uIntensity, &m_ProbeFixedCache);
 #if SNDBG_LOG
         _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
         if (bDirectMain) ++_SNPPUGSDiag.DirectMainLines;

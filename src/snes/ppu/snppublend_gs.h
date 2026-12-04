@@ -9,6 +9,7 @@
 
 #include "snppublend.h"
 #include "snppupalettedirty.h"
+#include "snppudirectprobe.h"
 
 struct SNPPUDmaListT
 {
@@ -72,6 +73,7 @@ class SNPPUBlendGS : public ISNPPUBlend
     Bool m_bProbeLutReady;
     Uint32 m_ProbeLut[256] _ALIGN(64);
     Uint32 m_ProbePacked[256] _ALIGN(64);
+    SnesPPUProbeFixedCache m_ProbeFixedCache;
     void FlushRawLines();
     Uint32 *BeginRawLine(Int32 iLine);
     void EndRawLine();
