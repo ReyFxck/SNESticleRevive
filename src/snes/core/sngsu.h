@@ -85,6 +85,9 @@ public:
     // Executa o GSU por quantidade de instrucoes (harness legado).
     void  Run(Int32 nInstructions);
     void  RunCycles(Int32 nClocks); // scheduler host-side em clocks GSU
+    // Advance complete GO poll loops, stopping at the first CPU opcode
+    // boundary that observes STOP. Returns retired CPU opcodes (1..3*loops).
+    Int32 RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch);
     void  RunMasterCycles(Int32 nMasterClocks); // converte clocks mestres SNES para clocks GSU
 
     Bool  IsRunning() const { return m_bGo; }
@@ -230,7 +233,7 @@ private:
     // graficos
     Int32  ScreenBpp() const;                 // 2, 4 ou 8 (de SCMR.MD)
     Uint32 PixelTileNo(Uint8 x, Uint8 y) const;
-    Uint32 PixelRowAddr(Uint8 x, Uint8 y) const;
+    Uint32 PixelRowAddr(Uint8 x, Uint8 y, Int32 bpp) const;
     void   PixFlush(Int32 nCache);            // descarrega um cache para a RAM
     void   PixFlushAll();                     // RPIX espera os dois caches
     void   PixMovePrimaryToSecondary();
@@ -238,6 +241,7 @@ private:
     Uint16 Rpix();                            // RPIX: flush + le pixel (R1,R2)
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
+    Int32  RunActiveCycles(Int32 remaining);
     void   Step();           // executa uma instrucao
 };
 

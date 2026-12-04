@@ -53,7 +53,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("before", type=Path)
     p.add_argument("after", type=Path)
+    p.add_argument("--require-batch", action="store_true", help="require nonzero batched opcode counters in diagnostic build")
     a = p.parse_args()
+    batch_total = 0
     total = 0
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -85,9 +87,15 @@ def main():
                                 import re
                                 counts = re.findall(r"native-wram-ops=(\d+)", proc.stdout+proc.stderr)
                                 assert any(int(c) > 100 for c in counts), counts
+                            if label == "after":
+                                import re
+                                batch_total += sum(map(int, re.findall(r"batched=(\d+)", proc.stdout+proc.stderr)))
                             traces.append(trace)
                         subprocess.run([str(a.after.resolve()), "diff", *map(str, traces)], check=True, stdout=subprocess.DEVNULL)
                         total += len(frames)
+        if a.require_batch:
+            assert batch_total > 100, batch_total
+            print(f"PASS: {batch_total} batched GO poll opcodes observed")
         print(f"PASS: {total} matching native GO polling frame checkpoints")
 if __name__ == "__main__":
     main()

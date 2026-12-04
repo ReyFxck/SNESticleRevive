@@ -112,6 +112,55 @@ static void compareFixture()
            cases, cases * 9, (unsigned long long)hash);
 }
 
+// Compare buffer writes and pixel caches across all coverage masks,
+// both clock selects, all SCMR modes, and null/tiny/irregular RAM.
+static void compareMemory()
+{
+    Uint8 rom[1024], ram[1024];
+    const Uint32 sizes[] = {0, 1, 2, 3, 509, 512, 1009, 1024};
+    unsigned count = 0;
+    for (unsigned mode = 0; mode < 4; ++mode)
+    for (unsigned speed = 0; speed < 2; ++speed)
+    for (Uint32 size : sizes)
+    for (unsigned flags = 0; flags < 256; ++flags)
+    {
+        for (auto &v : rom) v = (Uint8)next();
+        for (auto &v : ram) v = (Uint8)next();
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        g.SetMemory(rom, sizeof(rom), size ? ram : nullptr, size);
+        g.Reset();
+        g.m_CLSR = (Uint8)speed;
+        g.m_SCMR = (Uint8)((next() & ~3u) | mode);
+        g.m_POR = (Uint8)(next() & 31);
+        g.m_SCBR = (Uint8)next();
+        g.m_RAMBR = next() & 1;
+        g.m_RomPendingAddr = (Uint16)next();
+        g.m_RomDelay = next() % 7;
+        g.m_bRomRead = g.m_RomDelay != 0;
+        g.m_RamDelay = next() % 7;
+        g.m_RamBufValid = g.m_RamDelay != 0;
+        g.m_RamPendingAddr = next();
+        g.m_RamPendingData = (Uint8)next();
+        g.m_PixFlags[0] = flags;
+        g.m_PixFlags[1] = 255 - flags;
+        g.m_PixOffset[0] = next() & 8191;
+        g.m_PixOffset[1] = next() & 8191;
+        for (auto &row : g.m_PixColor) for (auto &v : row) v = (Uint8)next();
+        g.PixFlushAll();
+        state(g, ram, sizeof(ram));
+        Uint16 address = (Uint16)next();
+        g.RamWriteWord(address, (Uint16)next());
+        state(g, ram, sizeof(ram));
+        const Uint16 value = g.RamReadWord(address);
+        digest(&value, sizeof(value));
+        state(g, ram, sizeof(ram));
+        ++count;
+    }
+    printf("memory: %u pixel/word cases, %u state snapshots, %016llx\n",
+           count, count * 3, (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -148,6 +197,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) compareFixture();
+    if (argc == 1) { compareFixture(); compareMemory(); }
     benchmark();
 }

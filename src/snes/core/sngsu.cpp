@@ -197,49 +197,51 @@ void SNGSU::AdvancePendingClocks(Int32 nClocks)
 {
     if (m_RomDelay > 0)
     {
-        m_RomDelay -= nClocks;
-        if (m_RomDelay <= 0)
+        const Int32 remaining = m_RomDelay - nClocks;
+        if (remaining <= 0)
         {
             m_RomDelay = 0;
             m_RomBuffer = RomReadByte(m_RomPendingBank, m_RomPendingAddr);
             m_RomBufValid = TRUE;
             m_bRomRead = FALSE;
         }
+        else m_RomDelay = remaining;
     }
 
     // O write buffer continua ativo mesmo quando GO=0. Isso permite que a
     // ultima escrita de um job termine depois da instrucao STOP.
     if (m_RamDelay > 0)
     {
-        m_RamDelay -= nClocks;
-        if (m_RamDelay <= 0)
+        const Int32 remaining = m_RamDelay - nClocks;
+        if (remaining <= 0)
         {
             m_RamDelay = 0;
             if (m_RamBufValid)
                 RamWriteByte(m_RamPendingAddr, m_RamPendingData);
             m_RamBufValid = FALSE;
         }
+        else m_RamDelay = remaining;
     }
 }
 
-void SNGSU::SyncRomBuffer()
+inline void SNGSU::SyncRomBuffer()
 {
     if (m_RomDelay > 0) AdvanceClocks(m_RomDelay);
 }
 
-void SNGSU::SyncRamBuffer()
+inline void SNGSU::SyncRamBuffer()
 {
     if (m_RamDelay > 0) AdvanceClocks(m_RamDelay);
 }
 
-Uint8 SNGSU::RamBufferRead(Uint32 uAddr)
+inline Uint8 SNGSU::RamBufferRead(Uint32 uAddr)
 {
     // Leituras nao usam buffer, mas nao podem ultrapassar uma escrita anterior.
     SyncRamBuffer();
     return RamReadByte(uAddr);
 }
 
-void SNGSU::RamBufferWrite(Uint32 uAddr, Uint8 v)
+inline void SNGSU::RamBufferWrite(Uint32 uAddr, Uint8 v)
 {
     // Existe uma entrada de escrita. Uma nova escrita espera a anterior;
     // depois fica pendente por 5/6 clocks enquanto o core prossegue.
@@ -267,7 +269,7 @@ void SNGSU::ClearDiagWindow()
 }
 #endif
 
-Uint8 SNGSU::RamReadByte(Uint32 uAddr) const
+inline Uint8 SNGSU::RamReadByte(Uint32 uAddr) const
 {
     if (!m_pRam || !m_uRamSize) return 0xFF;
     if ((m_uRamSize & m_uRamMask) == 0)
@@ -275,7 +277,7 @@ Uint8 SNGSU::RamReadByte(Uint32 uAddr) const
     return m_pRam[uAddr % m_uRamSize];
 }
 
-void SNGSU::RamWriteByte(Uint32 uAddr, Uint8 v)
+inline void SNGSU::RamWriteByte(Uint32 uAddr, Uint8 v)
 {
     if (!m_pRam || !m_uRamSize) return;
 #if SNDBG_DEEP
@@ -288,7 +290,7 @@ void SNGSU::RamWriteByte(Uint32 uAddr, Uint8 v)
 }
 
 // RAMBR(0x70/0x71):addr -> offset linear na Game Pak RAM
-Uint32 SNGSU::RamLinear(Uint16 uAddr) const
+inline Uint32 SNGSU::RamLinear(Uint16 uAddr) const
 {
     return (((Uint32)(m_RAMBR & 1)) << 16) | uAddr;
 }
@@ -302,22 +304,39 @@ Uint16 SNGSU::RamReadWord(Uint16 uAddr)
     // store to the same byte. The buffer delays writes, not read ordering.
     SyncRamBuffer();
     const Uint32 linear = RamLinear(base);
-    Uint8 b0 = RamReadByte(linear);
-    Uint8 b1 = RamReadByte(linear + 1);
+    Uint8 b0, b1;
+    // A single size/mirroring check for both bytes. Preserve the
+    // size-one mirror and irregular homebrew RAM fallback.
+    if (m_pRam && m_uRamSize >= 2 && !(m_uRamSize & m_uRamMask))
+    {
+        const Uint8 *p = m_pRam + (linear & m_uRamMask);
+        b0 = p[0]; b1 = p[1]; // aligned guest address, never crosses mirror
+    }
+    else
+    {
+        b0 = RamReadByte(linear);
+        b1 = RamReadByte(linear + 1);
+    }
     if (uAddr & 1) return (Uint16)((b0 << 8) | b1);   // swapped
     return (Uint16)(b0 | (b1 << 8));                  // normal (LE)
 }
 
 void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
 {
-    Uint16 base = (Uint16)(uAddr & ~1);
-    if (uAddr & 1) {
-        RamBufferWrite(RamLinear(base),               (Uint8)(v >> 8));
-        RamBufferWrite(RamLinear((Uint16)(base + 1)), (Uint8)(v & 0xFF));
-    } else {
-        RamBufferWrite(RamLinear(base),               (Uint8)(v & 0xFF));
-        RamBufferWrite(RamLinear((Uint16)(base + 1)), (Uint8)(v >> 8));
-    }
+    const Uint32 addr = RamLinear((Uint16)(uAddr & ~1));
+    const Int32 latency = (m_CLSR & 1) ? 5 : 6;
+    if (uAddr & 1) v = (Uint16)((v >> 8) | (v << 8));
+    // A word store drains the previous pending byte, queues its first
+    // byte and immediately waits for it before queuing the second.
+    // The first byte need not be materialized as a temporary buffer:
+    // advance the exact latency (including ROM prefetch) then commit it.
+    SyncRamBuffer();
+    AdvanceClocks(latency);
+    RamWriteByte(addr, (Uint8)v);
+    m_RamPendingAddr = addr + 1;
+    m_RamPendingData = (Uint8)(v >> 8);
+    m_RamDelay = latency;
+    m_RamBufValid = TRUE;
 }
 
 inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
@@ -378,7 +397,7 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
 // Retorna o byte ja prebuscado e coloca no pipeline o byte seguinte. O
 // incremento feito aqui e' parte do mecanismo interno de prefetch, nao uma
 // escrita de R15 pela instrucao em execucao.
-Uint8 SNGSU::Pipe()
+inline Uint8 SNGSU::Pipe()
 {
     // O byte de operando ja estava prebuscado. Cobra seu fetch agora e agenda
     // o custo do proximo byte para quando ele for consumido.
@@ -544,19 +563,19 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
 }
 
 //  Execucao
-void SNGSU::ResetPrefix()
+inline void SNGSU::ResetPrefix()
 {
     m_Sreg = 0; m_Dreg = 0;
     m_bAlt1 = FALSE; m_bAlt2 = FALSE; m_bB = FALSE;
 }
 
-void SNGSU::SetZSfromWord(Uint16 v)
+inline void SNGSU::SetZSfromWord(Uint16 v)
 {
     m_bZ = (v == 0);
     m_bS = (v & 0x8000) != 0;
 }
 
-void SNGSU::WriteRegister(Uint8 n, Uint16 val)
+inline void SNGSU::WriteRegister(Uint8 n, Uint16 val)
 {
     n &= 15;
     if (n == 15)
@@ -573,7 +592,7 @@ void SNGSU::WriteRegister(Uint8 n, Uint16 val)
 }
 
 //  Graficos (PLOT / pixel cache)
-Int32 SNGSU::ScreenBpp() const
+inline Int32 SNGSU::ScreenBpp() const
 {
     switch (m_SCMR & 0x03) {         // MD0-1
     case 0:  return 2;               // 4 cores
@@ -601,10 +620,10 @@ Uint32 SNGSU::PixelTileNo(Uint8 x, Uint8 y) const
 }
 
 // Endereco (offset linear na Game Pak RAM) da linha de bitplanes do tile.
-Uint32 SNGSU::PixelRowAddr(Uint8 x, Uint8 y) const
+Uint32 SNGSU::PixelRowAddr(Uint8 x, Uint8 y, Int32 bpp) const
 {
     Uint32 tile = PixelTileNo(x, y);
-    Uint32 tileSize = (Uint32)(8 * ScreenBpp());          // 16/32/64
+    Uint32 tileSize = (Uint32)(8 * bpp);          // 16/32/64
     return tile * tileSize + ((Uint32)m_SCBR << 10) + (Uint32)(y & 7) * 2;
 }
 
@@ -619,19 +638,37 @@ void SNGSU::PixFlush(Int32 nCache)
     Uint8 xbase = (Uint8)(offset << 3);
     Uint8 y = (Uint8)(offset >> 5);
     Int32  bpp = ScreenBpp();
-    Uint32 rowAddr = PixelRowAddr(xbase, y);
+    Uint32 rowAddr = PixelRowAddr(xbase, y, bpp);
     /* Transpose the eight cached colors once. The old loop retested the
        same coverage and color bits for every bitplane (up to 64 pixels). */
     Uint64 planes = SNGSUPackPixelPlanes(m_PixColor[nCache]);
+    const Int32 latency = (m_CLSR & 1) ? 5 : 6;
+    if (flags == 0xFF)
+    {
+        // Full rows require no RAM read-modify-write. Every plane but
+        // the last is synchronously drained by the next buffered write.
+        // Keep ROM events and RAM commits in exactly the same order.
+        SyncRamBuffer();
+        for (Int32 b = 0; b < bpp - 1; ++b)
+        {
+            AdvanceClocks(latency);
+            RamWriteByte(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1)),
+                         (Uint8)planes);
+            planes >>= 8;
+        }
+        const Int32 last = bpp - 1;
+        m_RamPendingAddr = rowAddr + (Uint32)((last >> 1) * 16 + (last & 1));
+        m_RamPendingData = (Uint8)planes;
+        m_RamDelay = latency;
+        m_RamBufValid = TRUE;
+        m_PixFlags[nCache] = 0;
+        return;
+    }
     Uint8 coverage = SNGSUPixelCoverage(flags);
     for (Int32 b = 0; b < bpp; b++) {
         Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
-        Uint8 byte = 0;
-        if (flags != 0xFF)
-        {
-            AdvanceClocks((m_CLSR & 1) ? 5 : 6); // read-modify-write da RAM
-            byte = RamBufferRead(addr);
-        }
+        AdvanceClocks(latency); // read-modify-write da RAM
+        Uint8 byte = RamBufferRead(addr);
         byte = (Uint8)((byte & ~coverage) | ((Uint8)planes & coverage));
         RamBufferWrite(addr, byte);
         planes >>= 8;
@@ -708,7 +745,7 @@ Uint16 SNGSU::Rpix()
     Uint8 x = (Uint8)(m_R[1] & 0xFF);
     Uint8 y = (Uint8)(m_R[2] & 0xFF);
     Int32 bpp = ScreenBpp();
-    Uint32 rowAddr = PixelRowAddr(x, y);
+    Uint32 rowAddr = PixelRowAddr(x, y, bpp);
     Uint16 color = 0;
     for (Int32 b = 0; b < bpp; b++) {
         Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
@@ -722,7 +759,7 @@ Uint16 SNGSU::Rpix()
 }
 
 // Pipeline de escrita de COLOR (usado por COLOR e GETC), com POR.2/POR.3.
-void SNGSU::ColorWrite(Uint8 src)
+inline void SNGSU::ColorWrite(Uint8 src)
 {
     if (m_POR & 0x04)       m_Color = (Uint8)((m_Color & 0xF0) | (src >> 4));   // high-nibble
     else if (m_POR & 0x08)  m_Color = (Uint8)((m_Color & 0xF0) | (src & 0x0F)); // freeze-high
@@ -737,7 +774,8 @@ void SNGSU::ColorWrite(Uint8 src)
 
 SNGSU_ALWAYS_INLINE void SNGSU::Step()
 {
-    m_LastStepClocks = 0;
+    const Int32 fetch = m_PipelineFetchClocks;
+    m_LastStepClocks = fetch > 0 ? fetch : 0;
 #if SNDBG_DEEP
     m_Diag.Instructions++;
     m_Diag.CurrentJobInstructions++;
@@ -777,7 +815,8 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     // Pipeline de um byte do GSU: executa o byte que ja estava prebuscado e
     // busca o byte apontado por R15. Uma escrita posterior em R15 conserva
     // esse byte como delay slot e muda somente a proxima origem de fetch.
-    AdvanceClocks(m_PipelineFetchClocks); // custo do opcode que sera executado
+    if (fetch > 0 && (m_RomDelay > 0 || m_RamDelay > 0))
+        AdvancePendingClocks(fetch);
     Uint8 op = m_Pipeline;
     m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
     m_PCModified = FALSE;
@@ -1223,32 +1262,72 @@ void SNGSU::RunMasterCycles(Int32 nMasterClocks)
     }
 }
 
-void SNGSU::RunCycles(Int32 nClocks)
+// One interpreter loop, shared by normal slices and GO polling batches.
+Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
-    // Mantem um relogio continuo entre chamadas. A versao anterior descartava
-    // o overshoot da ultima instrucao de cada fatia; isso acumulava deriva e
-    // fazia o GSU avancar alem do tempo entregue pelo S-CPU.
-    if (nClocks <= 0) return;
-    // Step and its memory helpers cannot observe the slice budget. Keep it
-    // local to the interpreter loop so slow-path calls need not spill it
-    // into the GSU object on every guest instruction.
-    Int32 remaining = m_nCycleBudget + nClocks;
     while (remaining > 0 && m_bGo)
     {
         Step();
-        if (m_LastStepClocks <= 0)
-        {
-            m_nCycleBudget = remaining;
-            return;
-        }
+        if (m_LastStepClocks <= 0) break;
         remaining -= m_LastStepClocks;
     }
+    return remaining;
+}
+
+void SNGSU::RunCycles(Int32 nClocks)
+{
+    if (nClocks <= 0) return;
+    Int32 remaining = RunActiveCycles(m_nCycleBudget + nClocks);
     if (remaining > 0 && !m_bGo)
     {
         AdvanceClocks(remaining);
         remaining = 0;
     }
     m_nCycleBudget = remaining;
+}
+
+Int32 SNGSU::RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch)
+{
+    // Caller guarantees no CPU-side event within these complete native
+    // WRAM polling iterations except GSU STOP. No MMIO writes are possible.
+    const Int32 period = load + alu + branch;
+    const Int32 maxMaster = period * loops;
+    const Uint8 speed = m_CLSR & 1;
+    if (speed != m_LastClockSelect)
+    {
+        m_MasterClockRemainder = 0;
+        m_LastClockSelect = speed;
+    }
+    const Int32 fraction = m_MasterClockRemainder;
+    const Int32 maxClocks = speed ? maxMaster : ((maxMaster + fraction) >> 1);
+    Int32 remaining = RunActiveCycles(m_nCycleBudget + maxClocks);
+    Int32 master = maxMaster;
+    Int32 ops = loops * 3;
+    if (!m_bGo)
+    {
+        // Step executes when there is at least one available GSU clock,
+        // even when its total cost exceeds the budget. Invert that exact
+        // rule to find which of the original LDA/AND/BNE boundaries ran
+        // STOP, rather than rounding its completion time.
+        const Int32 required = maxClocks - remaining - m_LastStepClocks + 1;
+        const Int32 need = speed ? required : 2 * required - fraction;
+        const Int32 before = (need - 1) / period;
+        const Int32 within = need - before * period;
+        const Int32 phase = within <= load ? 1 : within <= load + alu ? 2 : 3;
+        ops = before * 3 + phase;
+        master = before * period + (phase == 1 ? load :
+                                   phase == 2 ? load + alu : period);
+        const Int32 actualClocks = speed ? master : ((master + fraction) >> 1);
+        remaining -= maxClocks - actualClocks;
+        if (remaining > 0)
+        {
+            AdvanceClocks(remaining);
+            remaining = 0;
+        }
+    }
+    if (!speed) m_MasterClockRemainder = (Uint8)((master + fraction) & 1);
+    m_nCycleBudget = remaining;
+    return ops;
 }
 
 #undef SNGSU_ALWAYS_INLINE
