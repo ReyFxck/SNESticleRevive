@@ -163,9 +163,11 @@ static void testCacheRefill()
             rom[i] = uint8_t(i ^ (i>>8) ^ (i>>16));
             ram[i] = uint8_t(~rom[i]);
         }
+        for (unsigned version : {1u, 4u})
         for (unsigned bank=0; bank<128; ++bank) {
             for (unsigned base=0; base<512; base+=16) {
                 SNGSU g;
+                g.SetVersion(uint8_t(version));
                 g.SetMemory(size ? rom.data() : NULL,size,size ? ram.data() : NULL,size);
                 g.Reset();
                 g.WriteReg(0x3034,uint8_t(bank));
@@ -175,10 +177,10 @@ static void testCacheRefill()
                 ++lines;
                 for (unsigned i=0; i<16; ++i) {
                     unsigned a=base+i;
-                    bool isRam=bank>=0x60;
+                    bool isRam=version==1 ? bank>=0x60 && bank<=0x7d : bank==0x70 || bank==0x71;
                     unsigned off=isRam ? ((bank&1)<<16)|a :
                         bank<0x40 ? (bank<<15)|(a&0x7fff) : ((bank&0x3f)<<16)|a;
-                    uint8_t expected=size ? (isRam ? ram[off%size] : rom[off%size]) : 0xff;
+                    uint8_t expected=size && (bank<0x60 || isRam) ? (isRam ? ram[off%size] : rom[off%size]) : 0xff;
                     ++bytes;
                     if (g.ReadReg(uint16_t(0x3100+a)) != expected) ++fails;
                 }
@@ -203,6 +205,17 @@ int main()
 {
     testCacheRefill();
     memset(g_ram, 0, sizeof(g_ram));
+
+    // CACHE at the same CBR must leave CPU-uploaded cache lines intact.
+    {
+        memset(g_rom, 0x00, sizeof(g_rom));
+        SNGSU g; g.SetMemory(g_rom,sizeof(g_rom),g_ram,sizeof(g_ram)); g.Reset();
+        const uint8_t code[16] = {0x02, 0xf3, 0x34, 0x12, 0x00};
+        for (unsigned i=0; i<16; ++i) g.WriteReg(0x3100+i,code[i]);
+        g.WriteReg(0x301e,0); g.WriteReg(0x301f,0);
+        g.Run(16);
+        CHECK("CACHE same CBR retains valid line", g.GetReg(3), 0x1234);
+    }
 
     // ===== Parte A: unidade =====
     {
@@ -249,6 +262,67 @@ int main()
     }
 
     // ===== Parte C: controle de fluxo + memoria =====
+    printf("\n--- ROM buffer e clocks GSU ---\n");
+    {
+        memset(g_rom, 0x01, sizeof(g_rom));
+        g_rom[0x1000] = 0x5A; // banco 0:$9000
+        SNGSU g; g.SetMemory(g_rom, sizeof(g_rom), g_ram, sizeof(g_ram)); g.Reset();
+        g.WriteReg(0x3039, 1);       // fast clock: prefetch de 5 clocks
+        g.WriteReg(0x301C, 0x00);    // R14 low
+        g.WriteReg(0x301D, 0x90);    // R14 high -> dispara ROM read
+        CHECK("R14 arma SFR.R", g.ReadReg(0x3030) & 0x40, 0x40);
+        g.RunCycles(4);             // o chip parado tambem avanca o evento
+        CHECK("ROM buffer pendente em 4c", g.ReadReg(0x3030) & 0x40, 0x40);
+        g.RunCycles(1);             // completa os 5 clocks em CLSR fast
+        CHECK("ROM buffer conclui em 5c", g.ReadReg(0x3030) & 0x40, 0x00);
+        g.WriteReg(0x3039, 0);       // slow clock: 6 clocks
+        g.WriteReg(0x301C, 0x00); g.WriteReg(0x301D, 0x90);
+        g.RunCycles(5);
+        CHECK("ROM buffer slow pendente", g.ReadReg(0x3030) & 0x40, 0x40);
+        g.RunCycles(1);
+        CHECK("ROM buffer slow conclui", g.ReadReg(0x3030) & 0x40, 0x00);
+
+        // RunMasterCycles recebe o dominio do S-CPU: em CLSR lento, dois
+        // master clocks equivalem a um clock GSU. O prefetch de 6 clocks
+        // deve continuar pendente apos 10 master clocks e concluir em 12.
+        g.WriteReg(0x301C, 0x00); g.WriteReg(0x301D, 0x90);
+        g.RunMasterCycles(10);
+        CHECK("master->GSU slow 10 clocks pendente", g.ReadReg(0x3030) & 0x40, 0x40);
+        g.RunMasterCycles(2);
+        CHECK("master->GSU slow 12 clocks conclui", g.ReadReg(0x3030) & 0x40, 0x00);
+    }
+
+    printf("\n--- RAM write buffer ---\n");
+    {
+        // O programa ativa CACHE e executa STB a partir de cache RAM.
+        // Depois de STOP, o write buffer ainda precisa de 4 clocks restantes
+        // (latencia total de 5 clocks; STOP/fetch consumiu 1 clock).
+        static const uint8_t pbuf[] = {
+            0x02,                         // CACHE
+            0xF1,0x00,0x01,              // IWT R1,#$0100
+            0xF5,0xAA,0x00,              // IWT R5,#$00AA
+            0xB5,                         // FROM R5
+            0x3D,0x31,                    // ALT1; STB (R1)
+            0x00                          // STOP
+        };
+        memset(g_rom, 0x01, sizeof(g_rom));
+        memset(g_ram, 0x00, sizeof(g_ram));
+        memcpy(g_rom, pbuf, sizeof(pbuf));
+        SNGSU g; g.SetMemory(g_rom, sizeof(g_rom), g_ram, sizeof(g_ram)); g.Reset();
+        g.WriteReg(0x3039, 1);            // fast GSU clock: 5 clocks per RAM write
+        g.WriteReg(0x3034, 0x00);
+        g.WriteReg(0x301E, 0x00);
+        g.WriteReg(0x301F, 0x80);
+        int clocks = 0;
+        while (g.IsRunning() && clocks < 2000) { g.RunCycles(1); clocks++; }
+        CHECK("STB programa alcanca STOP", g.IsRunning() ? 1 : 0, 0);
+        CHECK("STB ainda pendente apos STOP", g_ram[0x100], 0x00);
+        g.RunCycles(3);
+        CHECK("STB pendente apos +3 clocks", g_ram[0x100], 0x00);
+        g.RunCycles(1);
+        CHECK("STB conclui apos +4 clocks", g_ram[0x100], 0xAA);
+    }
+
     printf("\n--- controle de fluxo + memoria ---\n");
     {
         // round-trip STW/LDW: [0x100]=0xBEEF via R5, le de volta em R6
@@ -519,18 +593,57 @@ int main()
         CHECK("transicao GO limpa CBR high", g.ReadReg(0x303F), 0x00);
     }
     {
-        // PBR $60-$7F executa da Game Pak RAM. No Mario Chip 1 esta janela
-        // e' usada diretamente; limitar o core a $70/$71 deixa Star Fox sem
-        // executar os blocos enviados pelo 65816.
+        // Mario Chip 1 (VCR=01) decodifica Game Pak RAM em $60-$7D.
+        // Esse mapa nao deve ser aplicado indiscriminadamente a GSU-1/GSU-2.
         memset(g_rom, 0x01, sizeof(g_rom));
         memset(g_ram, 0x01, sizeof(g_ram));
         static const uint8_t ramProgram[] = { 0xF3,0x34,0x12,0x00 };
         memcpy(g_ram, ramProgram, sizeof(ramProgram));
-        SNGSU g; g.SetMemory(g_rom,sizeof(g_rom),g_ram,sizeof(g_ram)); g.Reset();
+        SNGSU g; g.SetVersion(0x01);
+        g.SetMemory(g_rom,sizeof(g_rom),g_ram,sizeof(g_ram)); g.Reset();
         g.WriteReg(0x3034,0x60);
         g.WriteReg(0x301E,0x00); g.WriteReg(0x301F,0x80);
         g.Run(1000);
-        CHECK("PBR $60 executa Game Pak RAM", g.GetReg(3), 0x1234);
+        CHECK("MC1 PBR $60 executa Game Pak RAM", g.GetReg(3), 0x1234);
+    }
+    {
+        // GSU-2 usa $70-$71 para Game Pak RAM; $60-$6F nao sao aliases RAM.
+        memset(g_rom, 0x01, sizeof(g_rom));
+        memset(g_ram, 0x01, sizeof(g_ram));
+        static const uint8_t ramProgram[] = { 0xF3,0x34,0x12,0x00 };
+        memcpy(g_ram, ramProgram, sizeof(ramProgram));
+        SNGSU g; g.SetVersion(0x04);
+        g.SetMemory(g_rom,sizeof(g_rom),g_ram,sizeof(g_ram)); g.Reset();
+        g.WriteReg(0x3034,0x60);
+        g.WriteReg(0x301E,0x00); g.WriteReg(0x301F,0x80);
+        g.Run(32);
+        CHECK("GSU2 PBR $60 nao aliasa RAM", g.GetReg(3), 0x0000);
+    }
+    {
+        // GSU-2 continua podendo executar diretamente da RAM em $70/$71.
+        memset(g_rom, 0x01, sizeof(g_rom));
+        memset(g_ram, 0x01, sizeof(g_ram));
+        static const uint8_t ramProgram[] = { 0xF3,0x34,0x12,0x00 };
+        memcpy(g_ram, ramProgram, sizeof(ramProgram));
+        SNGSU g; g.SetVersion(0x04);
+        g.SetMemory(g_rom,sizeof(g_rom),g_ram,sizeof(g_ram)); g.Reset();
+        g.WriteReg(0x3034,0x70);
+        g.WriteReg(0x301E,0x00); g.WriteReg(0x301F,0x80);
+        g.Run(1000);
+        CHECK("GSU2 PBR $70 executa Game Pak RAM", g.GetReg(3), 0x1234);
+    }
+    {
+        // O mapa MC1 termina em $7D; $7E/$7F nao devem virar aliases RAM.
+        memset(g_rom, 0x01, sizeof(g_rom));
+        memset(g_ram, 0x01, sizeof(g_ram));
+        static const uint8_t ramProgram[] = { 0xF3,0x34,0x12,0x00 };
+        memcpy(g_ram, ramProgram, sizeof(ramProgram));
+        SNGSU g; g.SetVersion(0x01);
+        g.SetMemory(g_rom,sizeof(g_rom),g_ram,sizeof(g_ram)); g.Reset();
+        g.WriteReg(0x3034,0x7E);
+        g.WriteReg(0x301E,0x00); g.WriteReg(0x301F,0x80);
+        g.Run(32);
+        CHECK("MC1 PBR $7E nao aliasa RAM", g.GetReg(3), 0x0000);
     }
 
     // ===== Parte D: graficos (PLOT / pixel cache / RPIX) =====

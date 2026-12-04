@@ -310,21 +310,21 @@ static void _MapExHiRom(SNCpuT *pCpu, Uint8 *pRom, Uint32 uRomBytes)
 /* Sobrepoe o mapa generico LoROM com as duas visoes do Program ROM usadas
    pelo GSU: 32 KiB/banco em $00-$3F e 64 KiB/banco em $40-$5F. Os espelhos
    altos sao mantidos porque os jogos comerciais tambem os enxergam. */
-static void _MapSuperFXRom(SNCpuT *pCpu, Uint8 *pRom, Uint32 uRomBytes)
+void SnesSystem::_MapSuperFXRom(SNCpuT *pCpu, Uint8 *pRom, Uint32 uRomBytes)
 {
 	Uint32 uBank, uPage;
 	if (!pRom || !uRomBytes) return;
 
 	for (uBank = 0; uBank <= 0x3F; uBank++)
 	{
-		Uint32 uOffset = _SnesMirrorRomOffset(uRomBytes, uBank * 0x8000);
 		Uint32 uAddr = uBank << 16;
 		SNCPUSetMemSpeed(pCpu, uAddr | 0x8000, 0x8000, SNCPU_CYCLE_SLOW);
-		SNCPUSetBank(pCpu, uAddr | 0x8000, 0x8000, pRom + uOffset, FALSE);
+		SNCPUSetTrap(pCpu, uAddr | 0x8000, 0x8000,
+		             SnesSystem::ReadSuperFXROM, SnesSystem::WriteSuperFXROM);
 		SNCPUSetMemSpeed(pCpu, (uAddr | 0x800000) | 0x8000,
 		                  0x8000, SNCPU_CYCLE_SLOW);
-		SNCPUSetBank(pCpu, (uAddr | 0x800000) | 0x8000,
-		             0x8000, pRom + uOffset, FALSE);
+		SNCPUSetTrap(pCpu, (uAddr | 0x800000) | 0x8000, 0x8000,
+		             SnesSystem::ReadSuperFXROM, SnesSystem::WriteSuperFXROM);
 	}
 
 	for (uBank = 0; uBank <= 0x1F; uBank++)
@@ -333,16 +333,14 @@ static void _MapSuperFXRom(SNCpuT *pCpu, Uint8 *pRom, Uint32 uRomBytes)
 		Uint32 uMirrorAddr = (0xC0 + uBank) << 16;
 		for (uPage = 0; uPage < 0x10000; uPage += SNCPU_BANK_SIZE)
 		{
-			Uint32 uOffset = _SnesMirrorRomOffset(
-				uRomBytes, uBank * 0x10000 + uPage);
 			SNCPUSetMemSpeed(pCpu, uAddr + uPage,
 			                  SNCPU_BANK_SIZE, SNCPU_CYCLE_SLOW);
-			SNCPUSetBank(pCpu, uAddr + uPage,
-			             SNCPU_BANK_SIZE, pRom + uOffset, FALSE);
+			SNCPUSetTrap(pCpu, uAddr + uPage, SNCPU_BANK_SIZE,
+			             SnesSystem::ReadSuperFXROM, SnesSystem::WriteSuperFXROM);
 			SNCPUSetMemSpeed(pCpu, uMirrorAddr + uPage,
 			                  SNCPU_BANK_SIZE, SNCPU_CYCLE_SLOW);
-			SNCPUSetBank(pCpu, uMirrorAddr + uPage,
-			             SNCPU_BANK_SIZE, pRom + uOffset, FALSE);
+			SNCPUSetTrap(pCpu, uMirrorAddr + uPage, SNCPU_BANK_SIZE,
+			             SnesSystem::ReadSuperFXROM, SnesSystem::WriteSuperFXROM);
 		}
 	}
 }
@@ -428,7 +426,9 @@ void SnesSystem::MapMem(SnesMemMapT *pMemMap)
 						}
 						break;
 				case SNESMEM_TYPE_SRAM:
-					if (nBytes & (SNCPU_BANK_SIZE - 1))
+                    if (m_bSuperFX)
+                        SNCPUSetTrap(pCpu, uStartAddr, uAlignedBytes, ReadSRAM, WriteSRAM);
+                    else if (nBytes & (SNCPU_BANK_SIZE - 1))
 					{
 						// size of sram wont map evenly to our bank size, so we must use a traphandler for reads/writes
 						SNCPUSetTrap(pCpu, uStartAddr, uAlignedBytes, ReadSRAM, WriteSRAM);
@@ -815,10 +815,10 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 					{
 						Uint32 uAddr = (uBank << 16) | 0x6000;
 						SNCPUSetMemSpeed(&m_Cpu, uAddr, 0x2000, SNCPU_CYCLE_SLOW);
-						SNCPUSetBank(&m_Cpu, uAddr, 0x2000, m_SRam, TRUE);
+						SNCPUSetTrap(&m_Cpu, uAddr, 0x2000, ReadSRAM, WriteSRAM);
 						uAddr |= 0x800000;
 						SNCPUSetMemSpeed(&m_Cpu, uAddr, 0x2000, SNCPU_CYCLE_SLOW);
-						SNCPUSetBank(&m_Cpu, uAddr, 0x2000, m_SRam, TRUE);
+						SNCPUSetTrap(&m_Cpu, uAddr, 0x2000, ReadSRAM, WriteSRAM);
 					}
 				}
 

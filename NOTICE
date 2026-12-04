@@ -12,6 +12,13 @@ The current source tree does not include the former ZSNES-derived DSP-4 HLE.
 DSP-4 is intentionally left behind a project-owned placeholder until a new
 GPLv3-compatible NEC DSP implementation is integrated.
 
+Super FX contribution
+---------------------
+
+Thanks to @yan00png for the contributed Super FX source reference and timing,
+shared-bus and buffered-transfer changes selectively adapted into Revive.
+The original notices and project GPLv3-or-later terms remain in place.
+
 Original SNESticle notice
 -------------------------
 

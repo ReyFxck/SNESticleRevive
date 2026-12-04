@@ -10,6 +10,34 @@
 #include <stdarg.h>
 #include "types.h"
 #include "snes.h"
+
+/* Match the SNES cartridge address-line mirroring for non-power-of-two ROMs. */
+static Uint32 SnesSuperFXMirrorRomOffset(Uint32 uSize, Uint32 uPos)
+{
+	Uint32 uMask;
+	if (uSize && !(uSize & (uSize - 1))) return uPos & (uSize - 1);
+	if (uSize == 0 || uPos < uSize)
+		return (uSize == 0) ? 0 : uPos;
+	uMask = 0x80000000u;
+	while (!(uPos & uMask)) uMask >>= 1;
+	if (uSize <= (uPos & uMask))
+		return SnesSuperFXMirrorRomOffset(uSize, uPos - uMask);
+	return uMask + SnesSuperFXMirrorRomOffset(uSize - uMask, uPos - uMask);
+}
+
+static Uint8 SnesSuperFXSnoozeVector(Uint32 uAddr)
+{
+	switch (uAddr & 0x0F)
+	{
+	case 0x0: case 0x2: case 0x6: case 0x8: case 0xC: return 0x00;
+	case 0x4: return 0x04;
+	case 0xA: return 0x08;
+	case 0xE: return 0x0C;
+	default:  return 0x01;
+	}
+}
+
+
 #include "rendersurface.h"
 #include "mixbuffer.h"
 #include "console.h"
@@ -573,6 +601,30 @@ inline void SnesSystem::SyncSA1()
 	SyncSA1To(nClock);
 }
 
+void SnesSystem::SyncGSUTo(Int32 nClock)
+{
+    if (!m_bSuperFX)
+        return;
+    if (nClock < 0) nClock = 0;
+    if (nClock > m_nGSULineLimit) nClock = m_nGSULineLimit;
+    if (nClock <= m_nGSULineClock)
+        return;
+#if SNDBG_LOG
+    Uint32 uStart = ProfCtrGetCycle();
+#endif
+    m_GSU.RunMasterCycles(nClock - m_nGSULineClock);
+#if SNDBG_LOG
+    g_TmgCycGSU += ProfCtrGetCycle() - uStart;
+#endif
+    m_nGSULineClock = nClock;
+    if (m_GSU.IrqPending()) RefreshSCPUIRQ();
+}
+
+void SnesSystem::SyncGSU()
+{
+    SyncGSUTo(SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE));
+}
+
 void SnesSystem::RefreshSCPUIRQ()
 {
 	Bool bPending = (m_IO.m_Regs.timeup & 0x80) ? TRUE : FALSE;
@@ -735,13 +787,13 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 	// SuperFX/GSU: registradores em $3000-34FF.  Roteados aqui (dentro do
 	// handler do PPU0) porque a granularidade de trap e' 8KB e a pagina
 	// $2000-3FFF e' compartilhada com o PPU -- um trap proprio em $3000
-	// atropelaria o PPU. O GSU avanca em fatias por scanline, em paralelo
-	// aproximado com a CPU principal.
+	// atropelaria o PPU. Sincroniza o GSU antes de observar seus registradores.
 	if (pSnes->m_bSuperFX && uAddr >= 0x3000 && uAddr <= 0x34FF)
 	{
 		#if SNDBG_LOG
 		g_DbgChipReads[SNDBG_CHIP_GSU]++;
 		#endif
+		pSnes->SyncGSU();
 		Uint8 v = pSnes->m_GSU.ReadReg((Uint16)uAddr);
 		// Recompute the shared S-CPU IRQ line instead of clearing another
 		// coprocessor's pending source by accident.
@@ -875,14 +927,17 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	}
 
 	// SuperFX/GSU: registradores em $3000-34FF (ver Read2000). Escrever
-	// R15.MSB ($301F) liga GO; a execucao acontece em fatias no fim de cada
-	// scanline, evitando bloquear a EE por uma rotina inteira do coprocessador.
+	// R15.MSB ($301F) liga GO; sincroniza antes de mudar o estado.
 	if (pSnes->m_bSuperFX && uAddr >= 0x3000 && uAddr <= 0x34FF)
 	{
 		#if SNDBG_LOG
 		g_DbgChipWrites[SNDBG_CHIP_GSU]++;
 		#endif
+		pSnes->SyncGSU();
+		Bool wasRunning = pSnes->m_GSU.IsRunning();
 		pSnes->m_GSU.WriteReg((Uint16)uAddr, uData);
+		if (!wasRunning && pSnes->m_GSU.IsRunning()) SNCPUAbort(pCpu);
+		pSnes->RefreshSCPUIRQ();
 		return;
 	}
 
@@ -1294,16 +1349,122 @@ void SNCPU_TRAPFUNC SnesSystem::WriteMem(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSRAM(SNCpuT *pCpu, Uint32 uAddr)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
-	Uint8 *pSRAM =  pSnes->GetSRAM();
-	return pSRAM[uAddr & (pSnes->m_uSramSize-1)];
+	if (!pSnes->m_bSuperFX)
+        return pSnes->GetSRAM()[uAddr & (pSnes->m_uSramSize-1)];
+    {
+        pSnes->SyncGSU();
+        if (pSnes->m_GSU.IsRunning() && !pSnes->m_GSU.SnesCanAccessRam())
+        {
+            return pCpu->uOpenBus;
+        }
+        // Drain the GSU's timed write buffer before exposing shared RAM.
+        pSnes->m_GSU.SyncSharedRam();
+    }
+	Uint8 *pSRAM = pSnes->GetSRAM();
+	if (!pSRAM || !pSnes->m_uSramSize) return pCpu->uOpenBus;
+	Uint32 uBank = (uAddr >> 16) & 0xFF;
+	Uint32 uLow = uAddr & 0xFFFF;
+	Uint32 uOffset;
+	if ((uBank <= 0x3F || (uBank >= 0x80 && uBank <= 0xBF)) &&
+	    uLow >= 0x6000 && uLow <= 0x7FFF)
+		uOffset = uLow & 0x1FFF; // 8 KiB low-window mirror of Game Pak RAM
+	else
+		uOffset = uAddr & (pSnes->m_uSramSize - 1);
+	return pSRAM[uOffset & (pSnes->m_uSramSize - 1)];
+}
+
+/*
+ * CPU-side SuperFX ROM bus access. While SCMR.RON is set, the GSU owns the
+ * Game Pak ROM bus and the 65816 observes the address-dependent snooze byte
+ * rather than the underlying ROM. Keep this callback limited to the ROM
+ * windows installed by _MapSuperFXRom; WRAM, vectors and other system space
+ * remain on their normal maps.
+ */
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSuperFXROM(SNCpuT *pCpu, Uint32 uAddr)
+{
+	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
+	Uint32 uBank = (uAddr >> 16) & 0xFF;
+	Uint32 uLow = uAddr & 0xFFFF;
+	Uint32 uOffset;
+	Uint8 *pData;
+	Uint32 uBytes;
+
+	if (!pSnes || !pSnes->m_pRom)
+		return pCpu->uOpenBus;
+
+	/* Only an active GSU can block CPU ROM access. MMIO and RAM traps
+	   still advance pending transfers while GO is clear. */
+	if (pSnes->m_GSU.IsRunning()) pSnes->SyncGSU();
+	/* RON selects the owner only while the GSU is actually running.  A
+	   completed/STOPped GSU no longer blocks the 65816, even if software
+	   leaves SCMR.RON set until the next job. */
+	if (pSnes->m_GSU.IsRunning() && !pSnes->m_GSU.SnesCanAccessRom())
+	{
+		return SnesSuperFXSnoozeVector(uAddr);
+	}
+
+	pData = pSnes->m_pRom->GetData();
+	uBytes = pSnes->m_pRom->GetBytes();
+	if (!pData || !uBytes)
+		return pCpu->uOpenBus;
+
+	if (uBank <= 0x3F || (uBank >= 0x80 && uBank <= 0xBF))
+	{
+		/* LoROM upper half: 32 KiB from each logical bank. */
+		uOffset = ((uBank & 0x3F) << 15) | (uLow & 0x7FFF);
+	}
+	else if ((uBank >= 0x40 && uBank <= 0x5F) ||
+	         (uBank >= 0xC0 && uBank <= 0xDF))
+	{
+		/* SuperFX linear 64 KiB windows and their high-bank mirrors. */
+		uOffset = ((uBank & 0x1F) << 16) | uLow;
+	}
+	else
+	{
+		return pCpu->uOpenBus;
+	}
+
+	uOffset = SnesSuperFXMirrorRomOffset(uBytes, uOffset);
+	if (uOffset >= uBytes)
+		return pCpu->uOpenBus;
+	return pData[uOffset];
+}
+
+void SNCPU_TRAPFUNC SnesSystem::WriteSuperFXROM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
+{
+	(void)pCpu;
+	(void)uAddr;
+	(void)uData;
 }
 
 void SNCPU_TRAPFUNC SnesSystem::WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
-	Uint8 *pSRAM =  pSnes->GetSRAM();
-
-	pSRAM[uAddr & (pSnes->m_uSramSize-1)] = uData;
+	if (!pSnes->m_bSuperFX)
+    {
+        pSnes->GetSRAM()[uAddr & (pSnes->m_uSramSize-1)] = uData;
+        return;
+    }
+    {
+        pSnes->SyncGSU();
+        if (pSnes->m_GSU.IsRunning() && !pSnes->m_GSU.SnesCanAccessRam())
+        {
+            return;
+        }
+        // Preserve ordering against a GSU write still in its latency buffer.
+        pSnes->m_GSU.SyncSharedRam();
+    }
+	Uint8 *pSRAM = pSnes->GetSRAM();
+	if (!pSRAM || !pSnes->m_uSramSize) return;
+	Uint32 uBank = (uAddr >> 16) & 0xFF;
+	Uint32 uLow = uAddr & 0xFFFF;
+	Uint32 uOffset;
+	if ((uBank <= 0x3F || (uBank >= 0x80 && uBank <= 0xBF)) &&
+	    uLow >= 0x6000 && uLow <= 0x7FFF)
+		uOffset = uLow & 0x1FFF; // 8 KiB low-window mirror of Game Pak RAM
+	else
+		uOffset = uAddr & (pSnes->m_uSramSize - 1);
+	pSRAM[uOffset & (pSnes->m_uSramSize - 1)] = uData;
 }
 
 #ifdef SNES_DSP1
@@ -1385,7 +1546,10 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadGSU(SNCpuT *pCpu, Uint32 uAddr)
 	#if SNDBG_LOG
 	g_DbgChipReads[SNDBG_CHIP_GSU]++;
 	#endif
-	return pSnes->m_GSU.ReadReg((Uint16)(uAddr & 0xFFFF));
+	pSnes->SyncGSU();
+	Uint8 value = pSnes->m_GSU.ReadReg((Uint16)(uAddr & 0xFFFF));
+	pSnes->RefreshSCPUIRQ();
+	return value;
 }
 
 void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
@@ -1394,7 +1558,11 @@ void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	#if SNDBG_LOG
 	g_DbgChipWrites[SNDBG_CHIP_GSU]++;
 	#endif
+	pSnes->SyncGSU();
+	Bool wasRunning = pSnes->m_GSU.IsRunning();
 	pSnes->m_GSU.WriteReg((Uint16)(uAddr & 0xFFFF), uData);
+	if (!wasRunning && pSnes->m_GSU.IsRunning()) SNCPUAbort(pCpu);
+	pSnes->RefreshSCPUIRQ();
 }
 
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadOBC1(SNCpuT *pCpu, Uint32 uAddr)
@@ -1483,6 +1651,8 @@ SnesSystem::SnesSystem()
 	m_bLineIRQInstant = FALSE;
 	m_nLineIRQCycle = -1;
 	m_nLineIRQClock = 0;
+	m_nGSULineClock = 0;
+	m_nGSULineLimit = SNES_CYCLESPERLINE;
 	m_uNmiFlagSetClock = 0;
 	m_uIrqFlagSetClock = 0;
 	m_nSA1LineClock = 0;
@@ -1595,6 +1765,8 @@ void SnesSystem::Reset()
 	m_bLineIRQInstant = FALSE;
 	m_nLineIRQCycle = -1;
 	m_nLineIRQClock = 0;
+	m_nGSULineClock = 0;
+	m_nGSULineLimit = SNES_CYCLESPERLINE;
 	m_uNmiFlagSetClock = 0;
 	m_uIrqFlagSetClock = 0;
 	m_nSA1LineClock = 0;
@@ -1935,7 +2107,7 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
         /* Ordinary cartridges spend most raster slices with no pending
            signal. Keep the same execution budget and abort/reschedule check,
            but bypass the interrupt/DMA/SA-1 dispatch for that common case. */
-        if (m_Cpu.uSignal == 0 && !m_bSA1)
+        if (m_Cpu.uSignal == 0 && !m_bSA1 && (!m_bSuperFX || !m_GSU.IsRunning()))
         {
             assert(m_DMAC.GetMDMAEnable() == 0);
             SNCPUExecute(&m_Cpu);
@@ -1978,6 +2150,7 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
                 PROF_ENTER("ProcessMDMA");
 #if SNDBG_LOG
 				Uint32 _tMDMA = ProfCtrGetCycle();
+				Uint32 _gsuBeforeMDMA = g_TmgCycGSU;
 #endif
                 // so, execute DMA for remainder of CPU time
                 // this function automatically subtracts from the CPU cycle count as it transfers each byte
@@ -1994,7 +2167,7 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
                 }
 #endif
 #if SNDBG_LOG
-				g_TmgCycMDMA += ProfCtrGetCycle() - _tMDMA;
+				g_TmgCycMDMA += ProfCtrGetCycle() - _tMDMA - (g_TmgCycGSU - _gsuBeforeMDMA);
 #endif
                 PROF_LEAVE("ProcessMDMA");
 
@@ -2039,6 +2212,7 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
 							!(m_Cpu.uSignal & SNCPU_SIGNAL_DMA))
 						{
 							SNCPUExecuteOne(&m_Cpu);
+							if (m_bSuperFX) SyncGSU();
 						}
 					}
 
@@ -2059,6 +2233,7 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
 					if (!(m_Cpu.uSignal & SNCPU_SIGNAL_WAI))
 					{
 						SNCPUExecuteOne(&m_Cpu);
+                            if (m_bSuperFX) SyncGSU();
 						if (m_Cpu.uSignal & SNCPU_SIGNAL_DMA)
 						{
 							m_Cpu.uNmiDmaDelay = 24;
@@ -2105,7 +2280,11 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
             if (m_bLineIRQActive && m_bLineIRQReschedule) break;
             continue;
         }
-        SNCPUExecute(&m_Cpu);
+        if (m_bSuperFX && m_GSU.IsRunning()) {
+            SNCPUExecuteOne(&m_Cpu);
+            SyncGSU();
+        } else
+            SNCPUExecute(&m_Cpu);
 		if (m_bLineIRQActive && m_bLineIRQReschedule)
 			break;
     }
@@ -2261,6 +2440,8 @@ void SnesSystem::ExecuteLine()
 	SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
 	m_DMAC.SetVideoLine(m_uLine);
 	m_nSA1LineClock = 0;
+	m_nGSULineClock = 0;
+	m_nGSULineLimit = nLineCycles;
 	if (m_bSA1) {
 		SNCPUSA1BusBeginLine();
 		SNCPUResetCounter(m_SA1.GetCpu(), SNCPU_COUNTER_LINE);
@@ -2321,6 +2502,7 @@ void SnesSystem::ExecuteLine()
 #if SNDBG_LOG
 	Uint32 _tCPU = ProfCtrGetCycle();
 	Uint32 _syncBeforeCPU = g_TmgCycPPUSync;
+	Uint32 _gsuBeforeCPU = g_TmgCycGSU;
 #endif
     /* The software pixel width (1024 clocks) is not a CPU-visible event.
        For plain carts without dynamic IRQ rescheduling, execute the continuous
@@ -2335,7 +2517,7 @@ void SnesSystem::ExecuteLine()
         ExecuteTimedSlice(nToHBlank, nHIRQCycles, nLineClock);
     }
 #if SNDBG_LOG
-	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
+	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU - (g_TmgCycGSU - _gsuBeforeCPU);
 	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
 #endif
 
@@ -2344,20 +2526,25 @@ void SnesSystem::ExecuteLine()
 	if (m_bSA1)
 		SyncSA1();
 
+	if (m_bSuperFX) SyncGSUTo(nLineClock);
+
 	// HBlank begins at H=274.
 	m_IO.m_Regs.hvbjoy |= 0x40;
 
 #if SNDBG_LOG
 	_tCPU = ProfCtrGetCycle();
 	_syncBeforeCPU = g_TmgCycPPUSync;
+	_gsuBeforeCPU = g_TmgCycGSU;
 #endif
 	/* Mesen2 schedules HDMA at H=276 (1104 master clocks), eight clocks
 	   after HBlank begins. This matters for timed PPU/CGRAM/OAM ports. */
 	ExecuteTimedSlice(nToHDMA, nHIRQCycles, nLineClock);
 #if SNDBG_LOG
-	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
+	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU - (g_TmgCycGSU - _gsuBeforeCPU);
 	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
 #endif
+
+    if (m_bSuperFX) SyncGSUTo(nLineClock);
 
     // are we not in vblank?
     if ( !(m_IO.m_Regs.hvbjoy & 0x80) )
@@ -2366,12 +2553,13 @@ void SnesSystem::ExecuteLine()
 #if SNDBG_LOG
 		Uint32 _tHDMA = ProfCtrGetCycle();
 		Uint32 _syncBeforeHDMA = g_TmgCycPPUSync;
+		Uint32 _gsuBeforeHDMA = g_TmgCycGSU;
 #endif
         SNTARGET_BEGIN(_targetHDMA);
         m_DMAC.ProcessHDMA(m_uLine);
         SNTARGET_END(HDMA, _targetHDMA);
 #if SNDBG_LOG
-		g_TmgCycHDMA += ProfCtrGetCycle() - _tHDMA;
+		g_TmgCycHDMA += ProfCtrGetCycle() - _tHDMA - (g_TmgCycGSU - _gsuBeforeHDMA);
 		g_TmgCycHDMASync += g_TmgCycPPUSync - _syncBeforeHDMA;
 #endif
     }
@@ -2380,10 +2568,11 @@ void SnesSystem::ExecuteLine()
 #if SNDBG_LOG
 	_tCPU = ProfCtrGetCycle();
 	_syncBeforeCPU = g_TmgCycPPUSync;
+	_gsuBeforeCPU = g_TmgCycGSU;
 #endif
     ExecuteTimedSlice(nAfterHDMA, nHIRQCycles, nLineClock);
 #if SNDBG_LOG
-	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU;
+	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU - (g_TmgCycGSU - _gsuBeforeCPU);
 	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
 #endif
 
@@ -2392,21 +2581,8 @@ void SnesSystem::ExecuteLine()
 	if (m_bSA1)
 		SyncSA1To(nLineCycles);
 
-	// O hardware GSU roda em paralelo com o 65816. Este emulador sincroniza
-	// os dois uma vez por scanline, como uma aproximacao de baixo custo para
-	// o PS2: ~370 instrucoes em 10,7 MHz e ~925 em 21,4 MHz.
-	if (m_bSuperFX && m_GSU.IsRunning())
-	{
-#if SNDBG_LOG
-		Uint32 _tGSU = ProfCtrGetCycle();
-#endif
-		m_GSU.Run(m_GSU.GetLineInstructionBudget());
-#if SNDBG_LOG
-		g_TmgCycGSU += ProfCtrGetCycle() - _tGSU;
-#endif
-	}
-	if (m_bSuperFX)
-		RefreshSCPUIRQ();
+	// SuperFX advances in master clocks, including pending writes after STOP.
+	if (m_bSuperFX) SyncGSUTo(nLineCycles);
 
 	// clear h-blank enable flag
 	m_IO.m_Regs.hvbjoy&= ~0x40;

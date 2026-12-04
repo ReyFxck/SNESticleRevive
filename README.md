@@ -1023,6 +1023,7 @@ traces, see [`tools/romlab`](tools/romlab/README.md).
 - **[1247847495/SNESticleRevive](https://github.com/1247847495/SNESticleRevive)** — Chinese localization work credited there to **anyi**; reference for the UTF-8/CJK HZK16 rendering path adapted by Revive's runtime language system.
 - **Open‑PS2‑Loader**, **picodrive‑PS2** and **uLaunchELF** — references for correct PS2 boot, IOP and video behavior.
 - **ReyFxck** — this revival/fork and ongoing development.
+- **[@yan00png](https://github.com/yan00png)** — contributed the working Super FX reference used to restore GSU clock scheduling, ROM/RAM bus synchronization and buffered transfers.
 - **Adriano Oliveira** — real‑hardware testing.
 - **Control‑prompt icons** (`docs/controls/*.svg`) — original SVGs drawn for this repo; reuse freely.
 

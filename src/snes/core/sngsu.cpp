@@ -1,7 +1,10 @@
 /*
  * Copyright (c) 1997-2004-2022 Icer Addis
  * Re-Worked By ReyFxck, Claude Aí, ChatGPT
- * Implements sngsu behavior for the SNES emulation core.
+ * GSU timing and bus reference contributed by @yan00png.
+ *
+ * Description:
+ *   Implements sngsu behavior for the SNES emulation core.
  */
 
 /*
@@ -11,8 +14,9 @@
  * Nenhum codigo de emulador foi copiado. GPLv3-or-later (veja LICENSE).
  *
  * Implementacao funcional do conjunto de opcodes, MMIO, code-cache,
- * prefetch de ROM e PLOT/RPIX. A temporizacao e' aproximada pelo scheduler
- * por scanline; detalhes de wait-state continuam isolados para evolucao.
+ * prefetch de ROM, write buffer de RAM e PLOT/RPIX. O scheduler usa clocks
+ * GSU em lotes por scanline; a sincronizacao fina com o S-CPU e a arbitragem
+ * completa de barramento continuam como etapas posteriores.
  */
 
 #include "types.h"
@@ -60,12 +64,20 @@ void SNGSU::Reset()
     m_VCR = m_ConfigVCR;
     m_CBR = 0;
     m_RomBuffer = 0; m_RomBufValid = FALSE;
+    m_RomPendingBank = 0; m_RomPendingAddr = 0; m_RomDelay = 0;
+    m_RamBufValid = FALSE; m_RamPendingAddr = 0;
+    m_RamPendingData = 0; m_RamDelay = 0;
+    m_LastStepClocks = 0;
+    m_nCycleBudget = 0;
+    m_LastClockSelect = m_CLSR & 1;
+    m_MasterClockRemainder = 0;
     m_Runaway = 0;
     m_WatchdogReported = FALSE;
 #if SNDBG_LOG
     memset(&m_Diag, 0, sizeof(m_Diag));
 #endif
     m_Pipeline = 0x01;                 // o primeiro byte executado e' um NOP
+    m_PipelineFetchClocks = (m_CLSR & 1) ? 1 : 2;
     m_PCModified = FALSE;
     m_LastRamAddr = 0;
     m_Color = 0; m_POR = 0;
@@ -122,13 +134,13 @@ Uint32 SNGSU::RomOffset(Uint8 uBank, Uint16 uAddr) const
 
 Uint8 SNGSU::RomReadByte(Uint8 uBank, Uint16 uAddr) const
 {
-    // Na visao do GSU, $60-$7F seleciona a Game Pak RAM inclusive para
-    // opcodes (PBR) e para o prefetch de dados (ROMBR). O tamanho fisico da
-    // RAM faz esses bancos espelharem naturalmente em RamReadByte().
-    if (uBank >= 0x60 && uBank <= 0x7F)
-        return RamReadByte(((Uint32)(uBank & 1) << 16) | uAddr);
-
-    if (!m_pRom || !m_uRomSize) return 0xFF;
+    // ROMBR e' ligado ao barramento de Game Pak ROM: bancos validos $00-$5F.
+    // Nao reutilizar aqui a decodificacao de RAM do PBR; ROMB fora desse
+    // intervalo nao transforma um banco RAM em ROM de dados.
+    if (uBank > 0x5F || !m_pRom || !m_uRomSize) return 0xFF;
+    // Nos bancos $00-$3F a metade inferior ($0000-$7FFF) espelha a superior
+    // ($8000-$FFFF) na visao do GSU (ver RomOffset). Star Fox depende disso: a
+    // tabela de saltos em $8000 e' acessada com R15=$0004 etc.
     Uint32 off = RomOffset(uBank, uAddr);
     // Todos os cartuchos SuperFX comerciais tem ROM com tamanho potencia de
     // dois. Evitar a divisao de 32 bits aqui reduz bastante o custo na EE do
@@ -138,17 +150,98 @@ Uint8 SNGSU::RomReadByte(Uint8 uBank, Uint16 uAddr) const
     return m_pRom[off % m_uRomSize];
 }
 
+Uint8 SNGSU::ProgramReadByte(Uint16 uAddr) const
+{
+    // O PBR possui decodificacao de RAM diferente conforme a revisao:
+    // Mario Chip 1 (VCR=01) usa $60-$7D; GSU-1/GSU-2 usam $70-$71.
+    // Os demais bancos $60-$7F nao sao aliases universais de Game Pak RAM.
+    if (m_PBR >= 0x60)
+    {
+        if (IsProgramRamBank())
+            return RamReadByte(((Uint32)(m_PBR & 1) << 16) | uAddr);
+        return 0xFF;
+    }
+    return RomReadByte(m_PBR, uAddr);
+}
+
 Uint8 SNGSU::RawCodeRead(Uint16 uAddr) const
 {
-    return RomReadByte(m_PBR, uAddr);
+    return ProgramReadByte(uAddr);
 }
 
 void SNGSU::UpdateRomBuffer()
 {
-    if (!m_pRom || !m_uRomSize) { m_RomBuffer = 0xFF; m_RomBufValid = FALSE; return; }
-    m_RomBuffer = RomReadByte(m_ROMBR, m_R[14]);
-    m_RomBufValid = TRUE;
-    m_bRomRead = FALSE; // o modelo funcional completa o prefetch imediatamente
+    if (!m_pRom || !m_uRomSize)
+    {
+        m_RomBuffer = 0xFF; m_RomBufValid = FALSE;
+        m_RomDelay = 0; m_bRomRead = FALSE;
+        return;
+    }
+    // Escrever R14 inicia uma leitura assíncrona. O byte anterior permanece
+    // no latch ate a latencia terminar; SFR.R fica ativo durante esse periodo.
+    m_RomPendingBank = m_ROMBR;
+    m_RomPendingAddr = m_R[14];
+    m_RomDelay = (m_CLSR & 1) ? 5 : 6;
+    m_bRomRead = TRUE;
+}
+
+void SNGSU::AdvanceClocks(Int32 nClocks)
+{
+    if (nClocks <= 0) return;
+    m_LastStepClocks += nClocks;
+    if (m_RomDelay > 0)
+    {
+        m_RomDelay -= nClocks;
+        if (m_RomDelay <= 0)
+        {
+            m_RomDelay = 0;
+            m_RomBuffer = RomReadByte(m_RomPendingBank, m_RomPendingAddr);
+            m_RomBufValid = TRUE;
+            m_bRomRead = FALSE;
+        }
+    }
+
+    // O write buffer continua ativo mesmo quando GO=0. Isso permite que a
+    // ultima escrita de um job termine depois da instrucao STOP.
+    if (m_RamDelay > 0)
+    {
+        m_RamDelay -= nClocks;
+        if (m_RamDelay <= 0)
+        {
+            m_RamDelay = 0;
+            if (m_RamBufValid)
+                RamWriteByte(m_RamPendingAddr, m_RamPendingData);
+            m_RamBufValid = FALSE;
+        }
+    }
+}
+
+void SNGSU::SyncRomBuffer()
+{
+    if (m_RomDelay > 0) AdvanceClocks(m_RomDelay);
+}
+
+void SNGSU::SyncRamBuffer()
+{
+    if (m_RamDelay > 0) AdvanceClocks(m_RamDelay);
+}
+
+Uint8 SNGSU::RamBufferRead(Uint32 uAddr)
+{
+    // Leituras nao usam buffer, mas nao podem ultrapassar uma escrita anterior.
+    SyncRamBuffer();
+    return RamReadByte(uAddr);
+}
+
+void SNGSU::RamBufferWrite(Uint32 uAddr, Uint8 v)
+{
+    // Existe uma entrada de escrita. Uma nova escrita espera a anterior;
+    // depois fica pendente por 5/6 clocks enquanto o core prossegue.
+    SyncRamBuffer();
+    m_RamPendingAddr = uAddr;
+    m_RamPendingData = v;
+    m_RamDelay = (m_CLSR & 1) ? 5 : 6;
+    m_RamBufValid = TRUE;
 }
 
 void SNGSU::FlushCodeCache()
@@ -196,11 +289,13 @@ Uint32 SNGSU::RamLinear(Uint16 uAddr) const
 
 // Leitura de word.  Em endereco impar o GSU acessa [addr AND NOT 1] com os
 // bytes LSB/MSB trocados (quirk documentado).
-Uint16 SNGSU::RamReadWord(Uint16 uAddr) const
+Uint16 SNGSU::RamReadWord(Uint16 uAddr)
 {
     Uint16 base = (Uint16)(uAddr & ~1);
-    Uint8 b0 = RamReadByte(RamLinear(base));
-    Uint8 b1 = RamReadByte(RamLinear((Uint16)(base + 1)));
+    // A GSU load must observe all earlier buffered stores, including a
+    // store to the same byte. The buffer delays writes, not read ordering.
+    Uint8 b0 = RamBufferRead(RamLinear(base));
+    Uint8 b1 = RamBufferRead(RamLinear((Uint16)(base + 1)));
     if (uAddr & 1) return (Uint16)((b0 << 8) | b1);   // swapped
     return (Uint16)(b0 | (b1 << 8));                  // normal (LE)
 }
@@ -209,18 +304,20 @@ void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
 {
     Uint16 base = (Uint16)(uAddr & ~1);
     if (uAddr & 1) {
-        RamWriteByte(RamLinear(base),               (Uint8)(v >> 8));
-        RamWriteByte(RamLinear((Uint16)(base + 1)), (Uint8)(v & 0xFF));
+        RamBufferWrite(RamLinear(base),               (Uint8)(v >> 8));
+        RamBufferWrite(RamLinear((Uint16)(base + 1)), (Uint8)(v & 0xFF));
     } else {
-        RamWriteByte(RamLinear(base),               (Uint8)(v & 0xFF));
-        RamWriteByte(RamLinear((Uint16)(base + 1)), (Uint8)(v >> 8));
+        RamBufferWrite(RamLinear(base),               (Uint8)(v & 0xFF));
+        RamBufferWrite(RamLinear((Uint16)(base + 1)), (Uint8)(v >> 8));
     }
 }
 
-Uint8 SNGSU::CodeRead(Uint16 pc)
+Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
 {
     Uint16 cacheOffset = (Uint16)(pc - m_CBR);
     Uint8 b;
+    nFetchClocks = 0;
+    Int32 nMemClocks = (m_CLSR & 1) ? 5 : 6;
 
     if (cacheOffset < 512)
     {
@@ -235,14 +332,14 @@ Uint8 SNGSU::CodeRead(Uint16 pc)
             // range cannot cross the 16-bit PC or LoROM half-bank boundary.
             // Resolve the physical mirror once; retain byte reads if an
             // irregular image wraps inside this cache line.
-            const Bool ram = m_PBR >= 0x60 && m_PBR <= 0x7F;
+            const Bool ram = IsProgramRamBank();
             const Uint8 *src = ram ? m_pRam : m_pRom;
             const Uint32 size = ram ? m_uRamSize : m_uRomSize;
             const Uint32 mask = size - 1;
             Uint32 off = ram ? (((Uint32)(m_PBR & 1) << 16) | base)
                              : RomOffset(m_PBR, base);
             Uint8 *dst = m_Cache + (line << 4);
-            if (src && size >= 16)
+            if ((ram || m_PBR < 0x60) && src && size >= 16)
             {
                 off = (size & mask) ? off % size : off & mask;
                 if (off <= size - 16)
@@ -255,6 +352,7 @@ Uint8 SNGSU::CodeRead(Uint16 pc)
                 for (Uint32 i = 0; i < 16; i++)
                     dst[i] = RawCodeRead((Uint16)(base + i));
             m_CacheValid |= (Uint32)1 << line;
+            nFetchClocks = 16 * nMemClocks; // preenchimento de uma linha inteira
         }
 #if SNDBG_DEEP
         else
@@ -262,11 +360,18 @@ Uint8 SNGSU::CodeRead(Uint16 pc)
             m_Diag.CacheHits++;
         }
 #endif
+        if (m_CacheValid & ((Uint32)1 << line))
+        {
+            // Se a linha ja estava valida, somente o fetch rapido e cobrado.
+            // Em miss, nFetchClocks foi definido pelo preenchimento acima.
+            if (nFetchClocks == 0) nFetchClocks = (m_CLSR & 1) ? 1 : 2;
+        }
         b = m_Cache[cacheOffset];
     }
     else
     {
         b = RawCodeRead(pc);
+        nFetchClocks = nMemClocks;
     }
     return b;
 }
@@ -276,9 +381,12 @@ Uint8 SNGSU::CodeRead(Uint16 pc)
 // escrita de R15 pela instrucao em execucao.
 Uint8 SNGSU::Pipe()
 {
+    // O byte de operando ja estava prebuscado. Cobra seu fetch agora e agenda
+    // o custo do proximo byte para quando ele for consumido.
+    AdvanceClocks(m_PipelineFetchClocks);
     Uint8 b = m_Pipeline;
     m_R[15]++;
-    m_Pipeline = CodeRead(m_R[15]);
+    m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
     m_PCModified = FALSE;
     return b;
 }
@@ -286,6 +394,14 @@ Uint8 SNGSU::Pipe()
 //  Arbitragem ROM/RAM (SCMR)
 Bool SNGSU::SnesCanAccessRom() const { return (m_SCMR & 0x10) == 0; }  // RON
 Bool SNGSU::SnesCanAccessRam() const { return (m_SCMR & 0x08) == 0; }  // RAN
+
+void SNGSU::SyncSharedRam()
+{
+    // The S-CPU may observe cartridge RAM only after the GSU's buffered
+    // write has reached the shared memory. Do not flush pixel caches here:
+    // those are still private GSU state until the GSU releases RAN.
+    SyncRamBuffer();
+}
 
 //  MMIO do lado SNES ($3000-$34FF)
 Uint8 SNGSU::ReadReg(Uint16 uAddrLow)
@@ -399,12 +515,32 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
         m_bB    = (uData & 0x10) != 0;
         m_bIrq  = (uData & 0x80) != 0;
         break;
-    case 0x3033: /* BRAMR (backup ram enable) - ignorado por enquanto */ break;
+    case 0x3033:
+        // BRAMR controla apenas um chip de Backup RAM separado em $78-$79.
+        // As placas comerciais SuperFX suportadas por este core nao possuem
+        // esse chip adicional; a Game Pak RAM/bateria em $70-$71 nao e
+        // protegida por BRAMR. Portanto, nao alterar m_pRam nem RAN aqui.
+        break;
     case 0x3034: m_PBR  = uData & 0x7F; FlushCodeCache(); break;
     case 0x3037: m_CFGR = uData; break;
     case 0x3038: m_SCBR = uData; break;
     case 0x3039: m_CLSR = uData & 1; break;
-    case 0x303A: m_SCMR = uData; break;
+    case 0x303A:
+        {
+            // RAN=1 means the GSU owns Game Pak RAM. Before handing the bus
+            // back to the S-CPU (RAN 1 -> 0), commit pixel-cache writebacks
+            // and the final buffered byte. Otherwise the CPU can read stale
+            // bitplanes immediately after ownership changes.
+            Bool wasRamOwner = (m_SCMR & 0x08) != 0;
+            Bool willReleaseRam = (uData & 0x08) == 0;
+            if (wasRamOwner && willReleaseRam)
+            {
+                PixFlushAll();
+                SyncRamBuffer();
+            }
+            m_SCMR = uData;
+        }
+        break;
     default: break;
     }
 }
@@ -492,9 +628,14 @@ void SNGSU::PixFlush(Int32 nCache)
     Uint8 coverage = SNGSUPixelCoverage(flags);
     for (Int32 b = 0; b < bpp; b++) {
         Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
-        Uint8 byte = (flags == 0xFF) ? 0 : RamReadByte(addr);
+        Uint8 byte = 0;
+        if (flags != 0xFF)
+        {
+            AdvanceClocks((m_CLSR & 1) ? 5 : 6); // read-modify-write da RAM
+            byte = RamBufferRead(addr);
+        }
         byte = (Uint8)((byte & ~coverage) | ((Uint8)planes & coverage));
-        RamWriteByte(addr, byte);
+        RamBufferWrite(addr, byte);
         planes >>= 8;
     }
     m_PixFlags[nCache] = 0;
@@ -573,6 +714,8 @@ Uint16 SNGSU::Rpix()
     Uint16 color = 0;
     for (Int32 b = 0; b < bpp; b++) {
         Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
+        SyncRamBuffer();
+        AdvanceClocks((m_CLSR & 1) ? 5 : 6);
         Uint8  byte = RamReadByte(addr);
         Uint8  bit  = (Uint8)((byte >> (7 - (x & 7))) & 1);
         color |= (Uint16)(bit << b);
@@ -596,6 +739,7 @@ void SNGSU::ColorWrite(Uint8 src)
 
 SNGSU_ALWAYS_INLINE void SNGSU::Step()
 {
+    m_LastStepClocks = 0;
 #if SNDBG_DEEP
     m_Diag.Instructions++;
     m_Diag.CurrentJobInstructions++;
@@ -603,7 +747,7 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
 #endif
 #if SNDBG_LOG
-    // Run() already bounds each slice. A long-running guest program must
+    // RunCycles() already bounds each slice. A long-running guest program must
     // remain running: an instruction quota is not a hardware STOP or IRQ.
     // Keep the one-shot diagnostic without changing architectural state.
     if (++m_Runaway == 2000001)
@@ -635,8 +779,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     // Pipeline de um byte do GSU: executa o byte que ja estava prebuscado e
     // busca o byte apontado por R15. Uma escrita posterior em R15 conserva
     // esse byte como delay slot e muda somente a proxima origem de fetch.
+    AdvanceClocks(m_PipelineFetchClocks); // custo do opcode que sera executado
     Uint8 op = m_Pipeline;
-    m_Pipeline = CodeRead(m_R[15]);
+    m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
     m_PCModified = FALSE;
 
     Bool  bIsPrefix = FALSE;
@@ -735,7 +880,8 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     else if (op == 0xEF)                      // GETB / GETBH / GETBL / GETBS
     {
         Uint8 byte;
-        if (!m_RomBufValid) UpdateRomBuffer();
+        if (!m_bRomRead && !m_RomBufValid) UpdateRomBuffer();
+        SyncRomBuffer();
         byte = m_RomBuffer;
         if (m_bAlt1 && m_bAlt2)               // GETBS (3F): sign-expand
             WriteRegister(m_Dreg, (Uint16)(Int16)(Int8)byte);
@@ -789,6 +935,7 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         // Produto com sinal de Sreg x R6 (32 bits).  FMULT: 16 bits altos ->
         // destino, CY = bit15 do produto.  LMULT (ALT1): alem disso, 16 bits
         // baixos -> R4 antes de escrever o destino (inclusive se Dreg=R4).
+        AdvanceClocks(((m_CFGR & 0x20) ? 3 : 7) * ((m_CLSR & 1) ? 1 : 2));
         Int32  p  = (Int32)(Int16)sr * (Int32)(Int16)m_R[6];
         Uint32 up = (Uint32)p;
         Uint16 hi = (Uint16)(up >> 16);
@@ -799,6 +946,7 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     }
     else if (op >= 0x80 && op <= 0x8F)       // MULT / UMULT / +#imm (low 16)
     {
+        if (!(m_CFGR & 0x20)) AdvanceClocks((m_CLSR & 1) ? 1 : 2);
         Int32 r;
         if (m_bAlt1) {                        // UMULT (sem sinal)
             Uint32 b = m_bAlt2 ? (Uint32)n : (Uint32)(Uint8)m_R[n];
@@ -821,6 +969,8 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     {
         if (m_bAlt1) {                        // LMS Rn,(yy): Rn = word[ramb:kk*2]
             Uint16 addr = (Uint16)(Pipe() * 2);
+            SyncRamBuffer();
+            AdvanceClocks((m_CLSR & 1) ? 10 : 12);
             Uint16 v = RamReadWord(addr); m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SMS (yy),Rn: word[ramb:kk*2] = Rn
@@ -836,6 +986,8 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         if (m_bAlt1) {                        // LM Rn,(hilo)
             Uint8 lo = Pipe(), hi = Pipe();
             Uint16 addr = (Uint16)((hi << 8) | lo);
+            SyncRamBuffer();
+            AdvanceClocks((m_CLSR & 1) ? 10 : 12);
             Uint16 v = RamReadWord(addr); m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SM (hilo),Rn
@@ -884,15 +1036,17 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     else if (op >= 0x30 && op <= 0x3B)        // STW (Rn) / STB (Rn) [ALT1]
     {
         Uint16 addr = m_R[n];
-        if (m_bAlt1) RamWriteByte(RamLinear(addr), (Uint8)(m_R[m_Sreg] & 0xFF)); // STB
-        else         RamWriteWord(addr, m_R[m_Sreg]);                           // STW
+        if (m_bAlt1) RamBufferWrite(RamLinear(addr), (Uint8)(m_R[m_Sreg] & 0xFF)); // STB
+        else RamWriteWord(addr, m_R[m_Sreg]); // STW
         m_LastRamAddr = addr;
     }
     else if (op >= 0x40 && op <= 0x4B)        // LDW (Rn) / LDB (Rn) [ALT1]
     {
         Uint16 addr = m_R[n];
-        if (m_bAlt1) WriteRegister(m_Dreg, (Uint16)RamReadByte(RamLinear(addr))); // LDB
-        else         WriteRegister(m_Dreg, RamReadWord(addr));                    // LDW
+        SyncRamBuffer();
+        AdvanceClocks((m_CLSR & 1) ? 5 : 6);
+        if (m_bAlt1) WriteRegister(m_Dreg, (Uint16)RamBufferRead(RamLinear(addr))); // LDB
+        else { AdvanceClocks((m_CLSR & 1) ? 5 : 6); WriteRegister(m_Dreg, RamReadWord(addr)); } // LDW
         m_LastRamAddr = addr;
     }
     else if (op == 0x90)                      // SBK (escreve no ultimo end. RAM)
@@ -920,17 +1074,26 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     }
     else if (op == 0xDF)                       // GETC / RAMB / ROMB
     {
-        if (m_bAlt1 && m_bAlt2)  m_ROMBR = (Uint8)(m_R[m_Sreg] & 0x7F);  // ROMB (3F DF)
-        else if (m_bAlt2)        m_RAMBR = (Uint8)(m_R[m_Sreg] & 0x01);  // RAMB (3E DF)
+        if (m_bAlt1 && m_bAlt2)
+        {
+            SyncRomBuffer();
+            m_ROMBR = (Uint8)(m_R[m_Sreg] & 0x7F);  // ROMB
+        }
+        else if (m_bAlt2) {     // RAMB: espera a escrita antes de trocar de banco
+            SyncRamBuffer();
+            m_RAMBR = (Uint8)(m_R[m_Sreg] & 0x01);
+        }
         else
         {
-            if (!m_RomBufValid) UpdateRomBuffer();
+            if (!m_bRomRead && !m_RomBufValid) UpdateRomBuffer();
+            SyncRomBuffer();
             ColorWrite(m_RomBuffer);                                    // GETC
         }
     }
     else if (op == 0x02)                     // CACHE
     {
         Uint16 next = (Uint16)(m_R[15] & 0xFFF0);
+        // Keep existing cache lines when the aligned base has not changed.
         if (next != m_CBR) { m_CBR = next; FlushCodeCache(); }
     }
     else if (op == 0x00)                     // STOP
@@ -971,13 +1134,62 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
 
 }
 
-void SNGSU::Run(Int32 nClocks)
+void SNGSU::Run(Int32 nInstructions)
 {
-    // Step e' o caminho mais quente dos jogos SuperFX (milhoes de chamadas
-    // por minuto). Mantê-lo visivel acima permite ao GCC incorporar o loop,
-    // removendo uma chamada C++ por instrucao emulada no EE do PS2.
-    while (m_bGo && nClocks-- > 0)
+    // API mantida para as bancadas host-side e chamadas legadas que pedem
+    // quantidade de instrucoes, nao uma fatia temporal.
+    while (m_bGo && nInstructions-- > 0)
         Step();
+    if (!m_bGo)
+        SyncRamBuffer();
+}
+
+void SNGSU::RunMasterCycles(Int32 nMasterClocks)
+{
+    if (nMasterClocks <= 0) return;
+    Uint8 clockSelect = m_CLSR & 1;
+    if (clockSelect != m_LastClockSelect)
+    {
+        // A speed switch changes the clock domain. Discard only the
+        // fractional half-cycle from the previous domain.
+        m_MasterClockRemainder = 0;
+        m_LastClockSelect = clockSelect;
+    }
+    if (clockSelect)
+    {
+        RunCycles(nMasterClocks);
+    }
+    else
+    {
+        Uint32 total = (Uint32)m_MasterClockRemainder + (Uint32)nMasterClocks;
+        Int32 gsuClocks = (Int32)(total >> 1);
+        m_MasterClockRemainder = (Uint8)(total & 1);
+        if (gsuClocks > 0) RunCycles(gsuClocks);
+    }
+}
+
+void SNGSU::RunCycles(Int32 nClocks)
+{
+    // Mantem um relogio continuo entre chamadas. A versao anterior descartava
+    // o overshoot da ultima instrucao de cada fatia; isso acumulava deriva e
+    // fazia o GSU avancar alem do tempo entregue pelo S-CPU.
+    if (nClocks <= 0) return;
+    m_nCycleBudget += nClocks;
+
+    while (m_nCycleBudget > 0)
+    {
+        if (m_bGo)
+        {
+            Step();
+            if (m_LastStepClocks <= 0) break;
+            m_nCycleBudget -= m_LastStepClocks;
+        }
+        else
+        {
+            AdvanceClocks(m_nCycleBudget);
+            m_nCycleBudget = 0;
+        }
+    }
 }
 
 #undef SNGSU_ALWAYS_INLINE

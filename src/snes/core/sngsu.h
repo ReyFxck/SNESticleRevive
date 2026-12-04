@@ -1,7 +1,9 @@
 /*
  * Copyright (c) 1997-2004-2022 Icer Addis
  * Re-Worked By ReyFxck, Claude Aí, ChatGPT
- * Declares the sngsu interface for the SNES emulation core.
+ *
+ * Description:
+ *   Declares the sngsu interface for the SNES emulation core.
  */
 
 /*
@@ -77,13 +79,13 @@ public:
     // execucao do GSU esses acessos devolvem open-bus aproximado.
     Bool  SnesCanAccessRom() const;           // RON bit do SCMR
     Bool  SnesCanAccessRam() const;           // RAN bit do SCMR
+    // Drena escritas GSU pendentes antes de o S-CPU observar a Game Pak RAM.
+    void  SyncSharedRam();
 
-    // Executa o GSU por ~nClocks ciclos enquanto GO=1.
-    void  Run(Int32 nClocks);
-
-    // Orcamento aproximado por scanline usado pelo scheduler do SNES.
-    // O core ainda conta instrucoes (nao clocks individuais).
-    Int32 GetLineInstructionBudget() const { return (m_CLSR & 1) ? 960 : 384; }
+    // Executa o GSU por quantidade de instrucoes (harness legado).
+    void  Run(Int32 nInstructions);
+    void  RunCycles(Int32 nClocks); // scheduler host-side em clocks GSU
+    void  RunMasterCycles(Int32 nMasterClocks); // converte clocks mestres SNES para clocks GSU
 
     Bool  IsRunning() const { return m_bGo; }
     // IRQ pendente para o SNES (set on STOP, a menos que mascarado em CFGR).
@@ -129,6 +131,20 @@ private:
     // buffers de prefetch/IO
     Uint8  m_RomBuffer;      // byte pre-lido de ROM[ROMBR:R14]
     Bool   m_RomBufValid;
+    Uint8  m_RomPendingBank;
+    Uint16 m_RomPendingAddr;
+    Int32  m_RomDelay;       // clocks restantes no prefetch disparado por R14
+    // Buffer de escrita de Game Pak RAM: uma escrita pendente pode concluir
+    // enquanto o GSU executa instrucoes seguintes, inclusive apos STOP.
+    Bool   m_RamBufValid;
+    Uint32 m_RamPendingAddr;
+    Uint8  m_RamPendingData;
+    Int32  m_RamDelay;
+    Int32  m_PipelineFetchClocks; // custo do byte atualmente no pipeline
+    Int32  m_LastStepClocks; // clocks consumidos pela instrucao atual
+    Int32  m_nCycleBudget;   // saldo temporal; negativo preserva overshoot entre sincronizacoes
+    Uint8  m_LastClockSelect; // CLSR usado na ultima conversao de clocks mestres
+    Uint8  m_MasterClockRemainder; // meio ciclo pendente no modo GSU lento
 
     // One-shot long-job diagnostic. Execution is bounded by Run's slice,
     // so this counter never forces STOP or an emulated interrupt.
@@ -176,13 +192,20 @@ private:
 
     Uint32 RomOffset(Uint8 uBank, Uint16 uAddr) const;  // GSU addr -> offset linear
     Uint8  RawCodeRead(Uint16 uAddr) const;             // sem passar pelo code-cache
-    Uint8  CodeRead(Uint16 uAddr);                       // le opcode/cache sem mover R15
+    Uint8  CodeRead(Uint16 uAddr, Int32 &nFetchClocks);  // le opcode/cache e informa custo
     Uint8  Pipe();                                       // consome byte do pipeline
-    Uint8  RomReadByte(Uint8 uBank, Uint16 uAddr) const; // barramento PBR/ROMBR
+    void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
+    void   SyncRomBuffer();                             // espera o prefetch pendente
+    void   SyncRamBuffer();                             // espera a escrita pendente
+    Uint8  RamBufferRead(Uint32 uAddr);                 // leitura apos drenar escrita
+    void   RamBufferWrite(Uint32 uAddr, Uint8 v);       // enfileira uma escrita
+    Uint8  RomReadByte(Uint8 uBank, Uint16 uAddr) const; // ROMBR: somente bancos Game Pak ROM
+    Bool IsProgramRamBank() const { return m_VCR == 0x01 ? (m_PBR >= 0x60 && m_PBR <= 0x7D) : (m_PBR == 0x70 || m_PBR == 0x71); }
+    Uint8  ProgramReadByte(Uint16 uAddr) const;          // PBR: ROM ou RAM conforme revisao do chip
     Uint8  RamReadByte(Uint32 uAddr) const;
     void   RamWriteByte(Uint32 uAddr, Uint8 v);
     Uint32 RamLinear(Uint16 uAddr) const;     // RAMBR:addr -> offset linear
-    Uint16 RamReadWord(Uint16 uAddr) const;   // com swap em endereco impar
+    Uint16 RamReadWord(Uint16 uAddr);        // com swap em endereco impar; drena writes pendentes
     void   RamWriteWord(Uint16 uAddr, Uint16 v);
 
     void   ResetPrefix();    // Sreg=Dreg=0, alt1=alt2=b=0 (apos op normal)
