@@ -176,6 +176,7 @@ Uint32 g_DbgHDMACGRAMBytes = 0;
 Uint32 g_DbgHDMACGRAMFastBytes = 0;
 Uint32 g_DbgHDMACGADDFastBytes = 0;
 Uint32 g_DbgHDMAGroupBytes = 0;
+Uint32 g_DbgHDMAScrollDirectBytes = 0;
 static Uint32 g_DbgPPUQueueOnlySyncs = 0;
 static Uint64 g_DbgPPUQueueOnlyTicks = 0;
 Uint32 g_DbgHDMAPairedWrites = 0;
@@ -371,6 +372,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgHDMACGRAMFastBytes = 0;
     g_DbgHDMACGADDFastBytes = 0;
     g_DbgHDMAGroupBytes = 0;
+    g_DbgHDMAScrollDirectBytes = 0;
     g_DbgPPUQueueOnlySyncs = 0;
     g_DbgPPUQueueOnlyTicks = 0;
 	g_DbgHDMAPairedWrites = 0;
@@ -2938,7 +2940,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 g_TmgWinSumCPU - g_TmgWinSumCPUSync : 0;
             const Uint64 hdmaNoSync = g_TmgWinSumHDMA >= g_TmgWinSumHDMASync ?
                 g_TmgWinSumHDMA - g_TmgWinSumHDMASync : 0;
-            DLog("[snes-perf-split] f=%u avg-cpu/sync/no-sync=%u/%u/%u avg-hdma/sync/no-sync=%u/%u/%u cgram-fast/total=%u/%u paired-bytes=%u cgadd-fast=%u group-bytes=%u queue-only-syncs=%u queue-only-avg=%u",
+            DLog("[snes-perf-split] f=%u avg-cpu/sync/no-sync=%u/%u/%u avg-hdma/sync/no-sync=%u/%u/%u cgram-fast/total=%u/%u paired-bytes=%u cgadd-fast=%u group-bytes=%u queue-only-syncs=%u queue-only-avg=%u scroll-direct=%u",
                 (unsigned)g_TmgFrameNo,
                 (unsigned)(g_TmgWinSumCPU / g_TmgWinFrames),
                 (unsigned)(g_TmgWinSumCPUSync / g_TmgWinFrames),
@@ -2949,7 +2951,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_DbgHDMACGRAMFastBytes, (unsigned)g_DbgHDMACGRAMBytes,
                 (unsigned)g_DbgHDMAPairedWrites, (unsigned)g_DbgHDMACGADDFastBytes, (unsigned)g_DbgHDMAGroupBytes,
                 (unsigned)g_DbgPPUQueueOnlySyncs,
-                (unsigned)(g_DbgPPUQueueOnlyTicks / g_TmgWinFrames));
+                (unsigned)(g_DbgPPUQueueOnlyTicks / g_TmgWinFrames),
+                (unsigned)g_DbgHDMAScrollDirectBytes);
             DLog("[snes-perf-exclusive] cpu-no-ppu=%u%% hdma-no-ppu=%u%% cpu-ppu-sync=%u%% hdma-ppu-sync=%u%%",
                 (unsigned)(cpuNoSync * 100u / sum),
                 (unsigned)(hdmaNoSync * 100u / sum),

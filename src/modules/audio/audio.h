@@ -38,6 +38,7 @@ void Aud_ServicePending(void);
 
 typedef struct AudOutputStatsT {
     unsigned int queued_ee_frames, queued_iop_frames;
+    unsigned int iop_capacity_frames, iop_min_frames, iop_max_frames;
     unsigned int underruns, silent_frames, backpressure_waits;
     unsigned int missed_refills;
     unsigned int submitted_frames, accepted_frames, zero_accepts, partial_accepts;

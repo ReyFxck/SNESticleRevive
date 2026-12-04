@@ -901,6 +901,55 @@ static void CheckHDMACGADD()
     std::printf("HDMA multi-palette CGADD: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
 }
 
+static void CheckHDMAScrollDirect()
+{
+    static Uint8 mem[65536];
+    const Uint8 offsets[8][4] = {
+        {0,0,0,0},{0,1,0,1},{0,0,0,0},{0,0,1,1},
+        {0,1,2,3},{0,1,0,1},{0,0,0,0},{0,0,1,1}};
+    unsigned cases=0;
+    for(unsigned mode=1;mode<8;++mode)
+    for(unsigned port : {0x0du,0x0fu,0x11u})
+    for(bool canonical : {false,true})
+    for(bool presync : {false,true})
+    for(bool pending : {false,true})
+    for(unsigned clock : {1092u,1096u,1336u,1360u})
+    {
+        SnesPPU ppu,ref; TestRender r,rr;
+        ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+        ref.SetPPURender(&rr); rr.SetPPU(&ref); ref.Reset();
+        if (presync) ppu.Sync(1);
+        if (pending) {
+            ppu.EnqueueWrite(1,0x210d,0x77);
+            ref.Write8(0x210d,0x77);
+        }
+        SNCpuT cpu={}; cpu.Cycles=10000;
+        cpu.Counter[SNCPU_COUNTER_LINE]=10000+clock;
+        cpu.Bank[0x8000>>SNCPU_BANK_SHIFT].pMem=mem;
+        cpu.Bank[0x2100>>SNCPU_BANK_SHIFT].pWriteTrapFunc=SNCPUWrite8;
+        SnesDMAC dma; dma.SetCPU(&cpu); dma.SetPPU(&ppu);
+        if(canonical) dma.SetCanonicalPPUWrite(SNCPUWrite8);
+        SnesDMAChT &ch=dma.m_Channels[0];
+        ch.dmapx=mode; ch.bbadx=port; ch.a2ax=0x8000;
+        unsigned n=(mode==1||mode==2||mode==6)?2:4;
+        for(unsigned i=0;i<n;++i) {
+            mem[0x8000+i]=(Uint8)(0x19+i*71);
+            ref.Write8(0x2100|(port+offsets[mode][i]),mem[0x8000+i]);
+        }
+        dma.ProcessHDMACh(0,1);
+        const bool fast=canonical && presync && !pending &&
+            clock>=1096 && clock<=1360-(n-1)*8;
+        Check("scroll direct guard",ppu.NeedsSync(1),!fast);
+        ppu.Sync(1);
+        Check("scroll direct regs/latches",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
+        Check("scroll direct bus",cpu.uOpenBus,mem[0x8000+n-1]);
+        Check("scroll direct pointer",ch.a2ax,0x8000+n);
+        Check("scroll direct clocks",cpu.Cycles,10000-n*8);
+        ++cases;
+    }
+    std::printf("HDMA direct scroll guards/latches: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
 static void CheckHDMAMappedGroup()
 {
     static Uint8 mem[65536];
@@ -1133,6 +1182,7 @@ int main(int argc, char **argv)
     CheckCGADDImmediateGuard();
     CheckHDMACGADD();
     CheckHDMAMappedGroup();
+    CheckHDMAScrollDirect();
     CheckHDMAArbitration();
     CheckDMASyncAlignment();
     CheckHDMATableCounters();

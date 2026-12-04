@@ -1942,6 +1942,37 @@ static void _RenderBGData_O(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint3
 
 #endif
 
+/* Fully opaque BG rows with fine scroll need neither mask lookup nor
+   16 independent unaligned memcpy operations. Carry the previous input
+   qword through the loop, reading the 17th qword only from the existing
+   padded 264-pixel BG carrier. */
+static inline void _CopyOpaqueBGRow(Uint8 *dst, const Uint8 *src, unsigned fine)
+{
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    if (fine && !(((uintptr_t)dst | (uintptr_t)src) & 15u))
+    {
+        const Uint8 *end = src + 256;
+        __asm__ __volatile__(
+            ".set push\n\t"
+            ".set noreorder\n\t"
+            "mtsab %3,0\n\t"
+            "lq $8,0(%1)\n\t"
+            "1: lq $9,16(%1)\n\t"
+            "qfsrv $10,$9,$8\n\t"
+            "sq $10,0(%0)\n\t"
+            "addiu %1,%1,16\n\t"
+            "addiu %0,%0,16\n\t"
+            "bne %1,%2,1b\n\t"
+            "por $8,$9,$0\n\t"
+            ".set pop"
+            : "+&r"(dst), "+&r"(src) : "r"(end), "r"(fine)
+            : "$8","$9","$10","memory");
+        return;
+    }
+#endif
+    memcpy(dst,src+fine,256);
+}
+
 static void _RenderBG8(Uint8 *pLine8, SNMaskT *pLine, SNMaskT *pBGPlane, SNMaskT *pWindow, Uint32 uBitDepth, SNMaskT *pAddSubMask, Uint8 bAddSubMask, SNMaskT *pBGPri, SNMaskT *pExtraMask, Uint32 uPriority, Bool &bRendered, Uint32 uScrollX, Uint8 uMaskClass)
 {
 	if (uBitDepth!=0)
@@ -2106,7 +2137,7 @@ static void _RenderBG8(Uint8 *pLine8, SNMaskT *pLine, SNMaskT *pBGPlane, SNMaskT
 		if (BGMask.uMask64[0] == ~0ull && BGMask.uMask64[1] == ~0ull &&
 		    BGMask.uMask64[2] == ~0ull && BGMask.uMask64[3] == ~0ull)
 		{
-			memcpy(pLine8, (const Uint8 *)pBGPlane + (uScrollX & 7), 256);
+			_CopyOpaqueBGRow(pLine8, (const Uint8 *)pBGPlane, uScrollX & 7);
 			bRendered = TRUE;
 			return;
 		}

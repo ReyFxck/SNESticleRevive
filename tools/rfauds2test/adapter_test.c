@@ -246,6 +246,8 @@ int main(void)
     assert(Aud_GetOutputStats(&stats) && stats.accepted_frames == 798 &&
         stats.submitted_frames == 798 && stats.queued_ee_frames == 0 &&
         stats.pending_services == 1 && !stats.rpc_pending);
+    Aud_BufferedAsyncStart();
+    assert(async_queries == queries && !pending);
     WaitSema(1); Aud_ServicePending(); SignalSema(1);
     assert(async_queries == queries);
     Aud_Clearbuff(); reset_oracle();
@@ -297,6 +299,9 @@ int main(void)
     assert(queued == 798 && !running);
     enqueue(3200, 0);
     for (i = 0; i < 12; ++i) { advance(); Aud_Service(); }
+    assert(queued == 3998 && !running);
+    enqueue(98, 0);
+    for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }
     assert(running);
     drain();
     /* Main producer and I/O helper race at the public boundary. All mock

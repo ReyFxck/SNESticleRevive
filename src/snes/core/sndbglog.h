@@ -227,6 +227,7 @@ extern Uint32 g_DbgHDMACGRAMBytes;
 extern Uint32 g_DbgHDMACGRAMFastBytes;
 extern Uint32 g_DbgHDMACGADDFastBytes;
 extern Uint32 g_DbgHDMAGroupBytes;
+extern Uint32 g_DbgHDMAScrollDirectBytes;
 extern Uint32 g_DbgHDMAPairedWrites;
 extern Uint32 g_DbgHDMAWindowColorBytes;
 extern Uint32 g_DbgHDMAOtherBytes;

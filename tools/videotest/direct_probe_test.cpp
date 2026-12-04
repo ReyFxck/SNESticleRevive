@@ -135,6 +135,31 @@ int main()
             assert(out[0]==0x12345678 && out[257]==0x87654321);
         }
     }
+    // Direct dim cache remains correct with changing brightness, CGRAM,
+    // carrier and mixed masks, without a fixed-color Prepare call.
+    for(unsigned trial=0;trial<1024;++trial) {
+        const unsigned carrier=(trial/19)&1, intensity=trial%15;
+        seed=seed*1664525u+1013904223u;
+        const unsigned idx=trial&255;
+        palette[(idx&~0x18u)|((idx&0x10u)>>1)|((idx&8u)<<1)]=seed&0xffffffu;
+        for(unsigned j=0;j<256;++j) {
+            packed[j]=SnesPPUProbePack(SnesPPUProbePalette(palette,j));
+            index[j]=(Uint8)(j+trial);
+        }
+        SnesPPUProbeBuildLut(lut,palette,carrier!=0);
+        for(unsigned j=0;j<32;++j) {
+            on[j]=j%3==0?255u:(j%3==1?0u:0xa5u);
+            math[j]=half[j]=0;
+        }
+        SnesPPUProbeCompose(reference,index,sub,palette,on,math,half,0,false,false,intensity,carrier);
+        for(unsigned repeat=0;repeat<2;++repeat) {
+            if(carrier) SnesPPUProbeComposeFast<true>(out+1,index,sub,lut,packed,on,math,half,0,false,false,intensity,&cache);
+            else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,on,math,half,0,false,false,intensity,&cache);
+            for(unsigned j=0;j<256;++j) assert(out[j+1]==reference[j]);
+            assert(out[0]==0x12345678 && out[257]==0x87654321);
+        }
+    }
+    std::puts("dim cache: 2048 lines with CGRAM/brightness/carrier changes PASS");
     std::puts("fixed color cache: 1024 lines, palette mutations and effect transitions PASS");
     std::puts("packed math: exhaustive channel pairs and 16384 mixed lines PASS");
     std::puts("full CPU raster probe: color math, brightness, masks, carriers PASS");

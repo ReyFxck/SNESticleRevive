@@ -1096,7 +1096,7 @@ inline void SnesDMAC::WriteHDMACGRAMByte(Uint32 uLine, Uint8 data)
         !m_pPPU->NeedsSync(uLine))
     {
         m_pCPU->uOpenBus = data;
-        m_pPPU->WriteCGDATA(data);
+        m_pPPU->WriteCGDATAAlreadySynced(data);
 #if SNDBG_LOG
         ++g_DbgHDMACGRAMFastBytes;
 #endif
@@ -1104,6 +1104,37 @@ inline void SnesDMAC::WriteHDMACGRAMByte(Uint32 uLine, Uint8 data)
     }
 #endif
     SnesHDMAWriteB8(m_pCPU, 0x22, data);
+}
+
+/* A synchronized HBlank scroll write cannot affect a row already drawn.
+   Preserve the shared H/V/Mode7 latches by calling the real PPU port
+   implementation for every byte, in exact bus order. */
+inline Bool SnesDMAC::TryHDMAScrollGroup(Uint32 line, Uint8 port,
+    const Uint8 *offsets, const Uint8 *data, Uint32 count)
+{
+#if SNPPU_WRITEQUEUE
+    if (port < 0x0d || port > 0x14 || !m_pCanonicalPPUWrite || !m_pPPU)
+        return FALSE;
+    const SNCpuBankT &b = m_pCPU->Bank[0x2100u >> SNCPU_BANK_SHIFT];
+    const Int32 clock = SNCPUGetCounter(m_pCPU,SNCPU_COUNTER_LINE);
+    if (b.bRAM || b.pWriteTrapFunc != m_pCanonicalPPUWrite ||
+        clock < 1096 || clock > 1360 - (Int32)((count-1)*SNCPU_CYCLE_SLOW) ||
+        m_pPPU->NeedsSync(line))
+        return FALSE;
+    for (Uint32 i=0;i<count;++i)
+        if (port+offsets[i] > 0x14) return FALSE;
+    for (Uint32 i=0;i<count;++i)
+        m_pPPU->Write8(0x2100u | (port+offsets[i]),data[i]);
+    m_pCPU->uOpenBus = data[count-1];
+#if SNDBG_LOG
+    g_DbgHDMAScrollBytes += count;
+    g_DbgHDMAScrollDirectBytes += count;
+#endif
+    return TRUE;
+#else
+    (void)line; (void)port; (void)offsets; (void)data; (void)count;
+    return FALSE;
+#endif
 }
 
 void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
@@ -1153,7 +1184,7 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
                         const Uint8 data = mem[addr+i];
                         m_pCPU->uOpenBus = data;
                         if (cgGroup && i<2) m_pPPU->WriteCGADDAlreadySynced(data);
-                        else m_pPPU->WriteCGDATA(data);
+                        else m_pPPU->WriteCGDATAAlreadySynced(data);
                         ++*off;
                         ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
                     }
@@ -1241,6 +1272,12 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
             if (mem)
             {
                 const Uint8 low = mem[addr], high = mem[addr + 1];
+                if (TryHDMAScrollGroup(uLine,pChan->bbadx,pTransfer,mem+addr,2))
+                {
+                    *offset += 2;
+                    ConsumeMasterClocks(2*SNCPU_CYCLE_SLOW);
+                    return;
+                }
                 if (m_pPPU->EnqueueWritePair(uLine, port, low, high))
                 {
                     m_pCPU->uOpenBus = high;
@@ -1310,6 +1347,12 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
             Bool allowed = mem != NULL;
             for (Uint32 i = 0; allowed && i < nBytes; ++i)
                 allowed = !IsABusForbidden(addr + i);
+            if (allowed && TryHDMAScrollGroup(uLine,pChan->bbadx,pTransfer,mem+addr,nBytes))
+            {
+                *offset += nBytes;
+                ConsumeMasterClocks(nBytes*SNCPU_CYCLE_SLOW);
+                return;
+            }
             if (allowed && m_pPPU->EnqueueHDMAGroup(uLine,
                     0x2100u | pChan->bbadx, pTransfer, mem + addr, nBytes))
             {

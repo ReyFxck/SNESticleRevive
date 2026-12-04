@@ -118,10 +118,10 @@ static inline Uint32 SnesPPUProbeCarrier(Uint32 rgba, bool carrier16)
 static inline Uint32 SnesPPUProbeScale(Uint32 rgba, unsigned brightness)
 {
     if (brightness == 128) return rgba;
-    return 0x80000000u |
-        (((rgba & 255u) * brightness >> 7)) |
-        (((((rgba >> 8) & 255u) * brightness) >> 7) << 8) |
-        (((((rgba >> 16) & 255u) * brightness) >> 7) << 16);
+    // R and B are separated by 16 bits; each product needs only 15.
+    const Uint32 rb = ((rgba & 0x00ff00ffu) * brightness >> 7) & 0x00ff00ffu;
+    const Uint32 g = ((rgba & 0x0000ff00u) * brightness >> 7) & 0x0000ff00u;
+    return 0x80000000u | rb | g;
 }
 template<bool Subtract>
 static inline Uint32 SnesPPUProbePackedMath(Uint32 a, Uint32 b, bool half)
@@ -150,7 +150,11 @@ struct SnesPPUProbeFixedCache
     Uint32 effect;
     Uint32 key[512];
     Uint32 pixel[512];
-    void Reset() { effect = 0xffffffffu; }
+    Uint32 dimKey[256], dimPixel[256];
+    void Reset() {
+        effect = 0xffffffffu;
+        for (unsigned i=0;i<256;++i) dimKey[i]=0xffffffffu;
+    }
     void Prepare(Uint32 fixedColor, unsigned intensity, bool subtract, bool carrier16)
     {
         Uint32 e = (fixedColor & 0xffffffu) | (intensity << 24) |
@@ -176,6 +180,42 @@ static inline Uint32 SnesPPUProbeFixedPixel(SnesPPUProbeFixedCache *cache,
     return result;
 }
 
+/* Direct brightness is independent of the fixed-color effect. Key by
+   actual RGB, brightness and carrier (one carrier per renderer instance).
+   CGRAM updates affect only the changed source indices. */
+template<bool Carrier16>
+static inline Uint32 SnesPPUProbeDimPixel(SnesPPUProbeFixedCache *cache,
+    unsigned index, Uint32 source, unsigned brightness)
+{
+    const Uint32 rgba = SnesPPUProbeUnpack(source);
+    const Uint32 key = (rgba & 0xffffffu) | (brightness << 24);
+    // Dim paths never use brightness 128, leaving bit 31 for the carrier.
+    const Uint32 tag = key | (Carrier16 ? 0x80000000u : 0u);
+    if (cache && cache->dimKey[index] == tag) return cache->dimPixel[index];
+    const Uint32 pixel = SnesPPUProbeCarrier(SnesPPUProbeScale(rgba,brightness),Carrier16);
+    if (cache) { cache->dimKey[index]=tag; cache->dimPixel[index]=pixel; }
+    return pixel;
+}
+
+static inline void SnesPPUProbeFill8(Uint32 *out, Uint32 color)
+{
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    if (!((unsigned long)out & 15u))
+    {
+        // Broadcast one word into a native EE qword, then store eight pixels.
+        // Fixed MMI registers avoid GCC's split TI-mode store issue.
+        __asm__ __volatile__(
+            "pextlw $8,%1,%1\n\t"
+            "pcpyld $8,$8,$8\n\t"
+            "sq $8,0(%0)\n\t"
+            "sq $8,16(%0)"
+            : : "r"(out), "r"(color) : "$8","memory");
+        return;
+    }
+#endif
+    for (unsigned j=0;j<8;++j) out[j]=color;
+}
+
 /* Process eight pixels per mask byte. Unaffected groups use the native
    palette directly, and full-intensity math avoids all multiplication.
    Fixed-sub is specialized so no subscreen read is performed. */
@@ -195,7 +235,7 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
         const Uint32 alpha = Carrier16 ? 0x80008000u : 0x80000000u;
         if (!(m | b))
         {
-            for (unsigned j=0;j<8;++j) out[x+j] = alpha;
+            SnesPPUProbeFill8(out+x, alpha);
             continue;
         }
         if (m == 255 && b == 0 && h == 0)
@@ -204,9 +244,8 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                 for (unsigned j=0;j<8;++j) out[x+j] = lut[main[x+j]] | alpha;
             else
                 for (unsigned j=0;j<8;++j)
-                    out[x+j] = SnesPPUProbeCarrier(
-                        SnesPPUProbeScale(SnesPPUProbeUnpack(packed[main[x+j]]),
-                                          brightness), Carrier16);
+                    out[x+j] = SnesPPUProbeDimPixel<Carrier16>(
+                        cache,main[x+j],packed[main[x+j]],brightness);
             continue;
         }
         /* Fixed-color effects with a uniform mask need no per-pixel
@@ -248,9 +287,12 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
         for (unsigned j = 0; j < 8; ++j, ++x)
         {
             unsigned bit = 1u << j;
-            if (FullIntensity && !(b & bit) && !(h & bit))
+            if (!(b & bit) && !(h & bit))
             {
-                out[x] = (m & bit) ? (lut[main[x]] | alpha) : alpha;
+                if (!(m & bit)) out[x] = alpha;
+                else if (FullIntensity) out[x] = lut[main[x]] | alpha;
+                else out[x] = SnesPPUProbeDimPixel<Carrier16>(
+                    cache,main[x],packed[main[x]],brightness);
                 continue;
             }
             if (FixedSub && (m & bit) && (b & bit))

@@ -204,7 +204,13 @@ Bool MainLoopProcess()
     Emu::System *fpsSystem = _pSystem;
     Uint32 fpsFrameBefore = (MainLoopFPSIsEnabled() && fpsSystem) ? fpsSystem->GetFrame() : 0;
     Uint32 fpsDrawnFrames = 0;
-    Aud_Service();
+    /* Gameplay submits PCM during the frame, so poll existing requests
+       instead of starting an idle STATS RPC immediately before mixing.
+       Menus still require active occupancy queries for the BGM producer. */
+    if (!_bMenu && _pSystem && !_MainLoop_BlackScreen)
+        Aud_ServicePending();
+    else
+        Aud_Service();
     NetPlayRPCInputT NetInput;
 
     PROF_ENTER("Frame");
@@ -656,6 +662,8 @@ Bool MainLoopProcess()
                     (unsigned)window.uSession, audio.queued_ee_frames,
                     audio.queued_iop_frames, audio.underruns, audio.silent_frames,
                     audio.backpressure_waits, audio.missed_refills);
+                DLog("[ps2-audio-queue] capacity/min/max=%u/%u/%u",
+                    audio.iop_capacity_frames, audio.iop_min_frames, audio.iop_max_frames);
                 DLog("[ps2-audio-rpc] session=%u submitted/accepted=%u/%u zero/partial=%u/%u stats/service=%u/%u flight/pending=%u/%u",
                     (unsigned)window.uSession, audio.submitted_frames, audio.accepted_frames,
                     audio.zero_accepts, audio.partial_accepts, audio.stats_launches,

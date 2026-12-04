@@ -264,6 +264,25 @@ public:
 	void                    Sync(Uint32 uLine);
 
 	void                    WriteCGDATA(Uint8 uData);
+    // The HDMA caller has already established canonical HBlank access and
+    // an empty/synchronized raster queue. Low bytes only latch; skip the
+    // timed-port call/address decode until the high byte actually commits.
+    _INLINE void WriteCGDATAAlreadySynced(Uint8 data)
+    {
+        if (m_Regs.cgadd.w & 1u) {
+            WriteCGDATA(data);
+            return;
+        }
+#if SNDBG_LOG
+        ++g_DbgCGRAMWrites;
+#endif
+#if SNDBG_DEEP
+        ++g_DbgPPURegWrites[0x22];
+#endif
+        m_CGRAMLatch = data;
+        ++m_Regs.cgadd.w;
+    }
+
 	void                    WriteOAMDATA(Uint8 uData);
 	void                    WriteOAMBlock(const Uint8 *pData, Int32 nBytes);
 	void                    WriteVMDATAL(Uint8 uData);
