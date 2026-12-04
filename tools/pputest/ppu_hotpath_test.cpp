@@ -41,8 +41,16 @@ static void TestOptDependencies()
         SnesRenderTileT tiles[33]={};
         for(auto &tile:tiles) tile.uTile=Next()&1023;
         SnesPPUOptLineEntry e={};
-        e.key=SnesPPUOptMakeKey(bg,opt); e.epoch=stamps.uEpoch;
-        e.SetDependencies(bg,opt,tiles);
+        const Bool active = (pass & 1) != 0;
+        e.key=SnesPPUOptMakeKey(bg,opt,active); e.epoch=stamps.uEpoch;
+        e.SetDependencies(bg,opt,tiles,active);
+        Check(!e.SameKey(SnesPPUOptMakeKey(bg,opt,!active)), "Mode 2 OPT transition");
+        SnesBGInfoT changedOpt=opt; changedOpt.uScrollX^=1;
+        if(!active) {
+            SnesBGInfoT shifted=bg; shifted.uScrollY+=13;
+            Check(e.SameKey(SnesPPUOptMakeKey(shifted,opt,FALSE,499)),"Mode 2 world row reuse/wrap");
+        }
+        Check(bool(e.SameKey(SnesPPUOptMakeKey(bg,changedOpt,active)))==!active,"Mode 2 irrelevant offset scroll");
         unsigned word=Next()&32767, n=1+Next()%64;
         if(pass%3==0) word=(bg.uChrAddr+16u*tiles[pass%33].uTile)&32767;
         if(pass%3==1) word=(opt.uScrAddr+(Next()&1023))&32767;
@@ -55,21 +63,47 @@ static void TestOptDependencies()
                     if((w>>10)==(((v.uScrAddr>>10)+k)&31)) return true;
                 return false;
             };
-            dirty|=mapContains(bg)||mapContains(opt);
+            dirty|=mapContains(bg)||(active&&mapContains(opt));
             for(auto &tile:tiles)
-                dirty|=(w>>5)==(((bg.uChrAddr+16u*tile.uTile)>>5)&1023);
+                dirty|=(w>>4)==(((bg.uChrAddr+16u*tile.uTile)>>4)&2047);
         }
         stamps.Invalidate(word,n);
-        Check(bool(e.Matches(e.key,stamps))==!dirty,"OPT dependency validity");
+        SnesPPUOptPageMemo memo={};
+        Uint32 mask=0;
+        Check(!memo.TryGet(stamps,e.epoch,mask),"page memo cold");
+        Check(memo.TryGet(stamps,e.epoch,mask),"page memo warm");
+        for(unsigned i=0;i<32;++i)
+            Check(((mask>>i)&1)==(stamps.uPages[i]>e.epoch),"page memo exact mask");
+        Check(bool(e.Matches(e.key,stamps,&memo))==!dirty,"OPT dependency validity");
+        stamps.Invalidate(Next()&32767,1);
+        Check(!memo.TryGet(stamps,1,mask),"page memo epoch transition");
         auto changed=e.key; changed.scroll^=1;
         Check(!e.Matches(changed,stamps),"OPT exact scroll key");
     }
+    // A write to the adjacent 4bpp character must not evict a stable line.
+    SnesPPUOptLineEntry adjacent={};
+    SnesBGInfoT bg={}, opt={};
+    bg.uScrAddr=0x4000; opt.uScrAddr=0x6000;
+    SnesRenderTileT tiles[33]={};
+    SnesPPUVramStampT stamps;
+    adjacent.key=SnesPPUOptMakeKey(bg,opt,FALSE);
+    adjacent.SetDependencies(bg,opt,tiles,FALSE);
+    adjacent.epoch=stamps.uEpoch;
+    stamps.Invalidate(16,16);
+    Check(adjacent.Matches(adjacent.key,stamps),"adjacent CHR tile remains reusable");
+    stamps.Invalidate(15,1);
+    Check(!adjacent.Matches(adjacent.key,stamps),"actual CHR tile invalidated");
     SnesPPUOptLineEntry e={};
     SnesPPUOptLineKey key={};
     Check(!e.ShouldStore(key),"OPT first observation");
     Check(e.ShouldStore(key)&&e.ShouldStore(key)&&!e.ShouldStore(key),"OPT backoff begins");
     for(unsigned i=0;i<3;++i) Check(!e.ShouldStore(key),"OPT backoff duration");
     Check(e.ShouldStore(key),"OPT backoff recovery");
+    Check(e.ShouldStore(key)&&!e.ShouldStore(key),"OPT second backoff begins");
+    for(unsigned i=0;i<7;++i) Check(!e.ShouldStore(key),"OPT extended backoff duration");
+    Check(e.ShouldStore(key)&&e.ShouldStore(key)&&!e.ShouldStore(key),"OPT third backoff begins");
+    for(unsigned i=0;i<15;++i) Check(!e.ShouldStore(key),"OPT capped backoff duration");
+    Check(e.ShouldStore(key),"OPT capped backoff recovers");
     puts("OPT dependency and backoff: 8192 exact randomized cases PASS");
 }
 static void TestOffset8()

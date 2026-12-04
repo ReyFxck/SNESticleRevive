@@ -729,16 +729,44 @@ void SNGSU::PixFlush(Int32 nCache)
     AdvanceClocks(latency);
     SyncRamBuffer();
     Uint32 addr = rowAddr;
-    Uint8 byte = (Uint8)((RamReadByte(addr) & ~coverage) |
-                         ((Uint8)(planes >> 56) & coverage));
-    for (Int32 b = 1; b < bpp; ++b)
+    Uint8 byte;
+    if (m_RomDelay <= 0 && m_pRam && m_uRamSize &&
+        !(m_uRamSize & m_uRamMask))
     {
-        AdvanceClocks(latency);
-        RamWriteByte(addr, byte);
-        addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
-        planes <<= 8;
+        // With the earlier RAM write drained and no ROM event pending,
+        // the partial-row RMW has no observer until the final buffered
+        // byte. Retain read-after-write ordering even for mirrored RAM.
+        m_LastStepClocks += latency * (bpp - 1);
+        Uint8 *ram = m_pRam;
+        const Uint32 mask = m_uRamMask;
+        const Uint8 keep = (Uint8)~coverage;
+        for (Int32 b = 0; b < bpp - 1; ++b)
+        {
+            const Uint32 index = addr & mask;
+            ram[index] = (Uint8)((ram[index] & keep) |
+                         ((Uint8)(planes >> 56) & coverage));
+            addr += 1 + (b & 1) * 14;
+            planes <<= 8;
+        }
+        byte = (Uint8)((ram[addr & mask] & keep) |
+                       ((Uint8)(planes >> 56) & coverage));
+#if SNDBG_DEEP
+        m_Diag.RamWrites += bpp - 1;
+#endif
+    }
+    else
+    {
         byte = (Uint8)((RamReadByte(addr) & ~coverage) |
-                        ((Uint8)(planes >> 56) & coverage));
+                      ((Uint8)(planes >> 56) & coverage));
+        for (Int32 b = 1; b < bpp; ++b)
+        {
+            AdvanceClocks(latency);
+            RamWriteByte(addr, byte);
+            addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
+            planes <<= 8;
+            byte = (Uint8)((RamReadByte(addr) & ~coverage) |
+                           ((Uint8)(planes >> 56) & coverage));
+        }
     }
     m_RamPendingAddr = addr;
     m_RamPendingData = byte;

@@ -32,6 +32,16 @@
 #ifndef SNPPU_BG_CHR_CACHE
 #define SNPPU_BG_CHR_CACHE 1
 #endif
+#ifndef SNPPU_BG_CACHE_OPT
+#define SNPPU_BG_CACHE_OPT 1
+#endif
+#ifndef SNPPU_BG_CACHE_MODE2_NORMAL
+#if SNDBG_LOG || (defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB)
+#define SNPPU_BG_CACHE_MODE2_NORMAL 1
+#else
+#define SNPPU_BG_CACHE_MODE2_NORMAL 0
+#endif
+#endif
 #ifndef SNPPU_BG_CACHE_MODE1
 #define SNPPU_BG_CACHE_MODE1 1
 #endif
@@ -248,6 +258,7 @@ extern Uint32 g_DbgBGChrCacheMisses;
 extern Uint32 g_DbgBGChrCacheBypasses;
 extern Uint32 g_DbgBGChrCacheInvalidations;
 extern Uint32 g_DbgBGLineCacheHits;
+extern Uint32 g_DbgMode2Cache[2][4]; // normal/OPT: hit, store, adaptive skip, unsupported
 extern Uint32 g_DbgBGLineCacheMisses;
 extern Uint32 g_DbgBGLineCacheScrolls;
 extern Uint32 g_DbgBGLineCacheBypasses;

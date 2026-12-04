@@ -28,6 +28,7 @@ extern "C" {
 #include "snspc_c.h"
 }
 #include "snppucolor.h"
+#include "sndbglog.h"
 #include "snppurender.h"
 #include "snstate.h"
 
@@ -54,7 +55,7 @@ extern Uint64 g_RomLabSCPUPollSkipped;
 extern Uint64 g_RomLabSCPUPollExecuted;
 
 extern Bool g_RomLabOptCache;
-extern Uint32 g_RomLabOptHits, g_RomLabOptStores;
+extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits;
 
 namespace {
 
@@ -1299,7 +1300,7 @@ static bool CheckOptLineRendering()
 {
     size_t checked = 0;
     uint64_t times[2]={};
-    g_RomLabOptHits = g_RomLabOptStores = 0;
+    g_RomLabOptHits = g_RomLabOptStores = g_RomLabNormalMode2Hits = 0;
     for (unsigned maps : {0u, 3u})
     {
         std::vector<uint8_t> expected;
@@ -1323,7 +1324,7 @@ static bool CheckOptLineRendering()
             r->bg2sc=0xd0|maps; r->bg3sc=0xe0|maps;
             r->bg12nba=0x40; r->tm=r->ts=3; r->cgwsel=2; r->cgadsub=0x63;
             CRenderSurface surface;
-            surface.Alloc(256,32,PixelFormatGetByEnum(PIXELFORMAT_RGBA8));
+            surface.Alloc(256,224,PixelFormatGetByEnum(PIXELFORMAT_RGBA8));
             size_t pos=0;
             g_RomLabOptCache = cold != 2;
             const auto begin=std::chrono::steady_clock::now();
@@ -1331,11 +1332,30 @@ static bool CheckOptLineRendering()
             {
                 r->bg1hofs.w=(Uint16)((f/8)*5);
                 r->bg2hofs.w=(Uint16)(1023-(f/8)*11);
-                r->bg1vofs.w=7; r->bg2vofs.w=31;
+                r->bg1vofs.w=(Uint16)(7+f/4); r->bg2vofs.w=(Uint16)(511-f/4);
                 r->bg3hofs.w=(Uint16)((f/16)*8);
                 r->bg3vofs.w=(Uint16)((f/24)*8);
                 r->bgmode=(f%24==16)?0x42:2; // offset source tile size
+                if(f%24==18) r->bgmode=0x12; // 16x16 target: fallback
+                if(f%24==19) r->bgmode=0x22;
+                r->tm = (f%12==9)?1:3;
+                r->ts = (f%12==10)?2:3;
+                r->cgwsel = (f%12==11)?0x12:2;
+                if(f%8==3) { ppu.GetCGData()[f&255] ^= 0x7fff; render.UpdateCGRAM(f&255,ppu.GetCGData()[f&255]); }
+                r->setini = (f%24==20)?SNESPPU_SETINI_INTERLACE:0;
                 r->mosaic=(f%24==17)?0x31:0;
+                if (!(f % 16))
+                {
+                    // Alternate which BG is offset-enabled, including neither
+                    // and both. Cover the full wrapped BG3 map.
+                    const unsigned enable = ((f/16)%4)*0x2000;
+                    for (unsigned i=0;i<(maps?4096u:1024u);++i)
+                    {
+                        auto *word=ppu.GetVramPtr(0x6000+i);
+                        *word=(*word&~0x6000u)|enable;
+                    }
+                    render.UpdateVRAMRange(0x6000,maps?4096u:1024u);
+                }
                 if(f%8==2 || f%8==4 || f%8==6)
                 {
                     unsigned base=f%8==2?0x7000:f%8==4?0x6000:0;
@@ -1344,7 +1364,7 @@ static bool CheckOptLineRendering()
                     render.UpdateVRAM(address);
                 }
                 render.BeginRender(&surface);
-                for(unsigned line=1;line<=32;++line)
+                for(unsigned line=1;line<=224;++line)
                 {
                     if(cold == 1) render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
                     render.RenderLine(line);
@@ -1368,7 +1388,11 @@ static bool CheckOptLineRendering()
     g_RomLabOptCache = TRUE;
     printf("Mode 2 OPT cache: PASS (%zu warm/cold/disabled raster lines; host %.3f/%.3f ms enabled/disabled)\n",
         checked, times[0]/1e6, times[1]/1e6);
-    printf("OPT cache host probes: %u hits, %u stores\n",g_RomLabOptHits,g_RomLabOptStores);
+    printf("Mode 2 cache host probes: %u OPT hits, %u normal hits, %u stores\n",g_RomLabOptHits-g_RomLabNormalMode2Hits,g_RomLabNormalMode2Hits,g_RomLabOptStores);
+#if SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT
+    if (g_RomLabNormalMode2Hits == g_RomLabOptHits) return false;
+    if (SNPPU_BG_CACHE_MODE2_NORMAL && !g_RomLabNormalMode2Hits) return false;
+#endif
     return true;
 }
 

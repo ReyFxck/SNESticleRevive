@@ -5,7 +5,7 @@
 /* Mode 2, 8x8 4bpp, no mosaic. Keys contain all source coordinates and
    tilemap layouts, not an approximate hash. Page stamps are conservative:
    a write to any relevant 1K-word page invalidates the decoded line.
-   CHR writes within a relevant page fall back to exact chunk stamps.
+   CHR writes within a relevant page fall back to exact 16-word tile stamps.
    Writes to unrelated VRAM pages do not invalidate the entry. */
 struct SnesPPUOptLineKey
 {
@@ -13,14 +13,19 @@ struct SnesPPUOptLineKey
 };
 
 static inline SnesPPUOptLineKey SnesPPUOptMakeKey(
-    const SnesBGInfoT &bg, const SnesBGInfoT &offset)
+    const SnesBGInfoT &bg, const SnesBGInfoT &offset, Bool offsetActive = TRUE, Uint32 line = 0)
 {
     SnesPPUOptLineKey key;
-    key.scroll = bg.uScrollX | (bg.uScrollY << 10);
-    key.offsetScroll = offset.uScrollX | (offset.uScrollY << 10);
+    // Without OPT, the tile fetch sees only the wrapped world coordinates.
+    // A vertical scroll can reuse an unchanged world row on another scanline.
+    key.scroll = offsetActive ? (bg.uScrollX | (bg.uScrollY << 10)) :
+        ((bg.uScrollX & 511u) | (((bg.uScrollY + line) & 511u) << 10));
+    key.offsetScroll = offsetActive ? (offset.uScrollX | (offset.uScrollY << 10)) : 0;
     key.layout = ((bg.uScrAddr >> 10) & 31u) | (bg.uScrSize << 5) |
-        (((offset.uScrAddr >> 10) & 31u) << 7) | (offset.uScrSize << 12) |
-        (offset.uChrSize << 14) | ((bg.uChrAddr >> 12) << 15);
+        ((bg.uChrAddr >> 12) << 15);
+    if (offsetActive)
+        key.layout |= (1u << 18) | (((offset.uScrAddr >> 10) & 31u) << 7) |
+            (offset.uScrSize << 12) | (offset.uChrSize << 14);
     return key;
 }
 
@@ -47,12 +52,42 @@ static inline Bool SnesPPUOptPagesUnchanged(const SnesPPUVramStampT &vram,
     return TRUE;
 }
 
+/* Scanline cache entries often come from the same prior frame and share
+   the same current VRAM epoch. Memoize their changed-page mask only after
+   a repeated epoch pair: streaming per-line writes keep the short walk. */
+struct SnesPPUOptPageMemo
+{
+    struct Slot { Uint32 now, since, bits, ready; } slots[4];
+
+    Bool TryGet(const SnesPPUVramStampT &vram, Uint32 since, Uint32 &bits)
+    {
+        Slot &slot = slots[(since ^ (since >> 2)) & 3u];
+        if (slot.now != vram.uEpoch || slot.since != since)
+        {
+            slot.now = vram.uEpoch;
+            slot.since = since;
+            slot.ready = 0;
+            return FALSE;
+        }
+        if (!slot.ready)
+        {
+            Uint32 dirty = 0;
+            for (Uint32 i = 0; i < 32; ++i)
+                if (vram.uPages[i] > since) dirty |= 1u << i;
+            slot.bits = dirty;
+            slot.ready = 1;
+        }
+        bits = slot.bits;
+        return TRUE;
+    }
+};
+
 struct SnesPPUOptLineEntry
 {
     SnesPPUOptLineKey key;
     Uint32 epoch, mapPages, chrPages;
-    Uint16 chunks[33];
-    Uint8 count, misses, cooldown, observed;
+    Uint16 blocks[33];
+    Uint8 count, misses, cooldown, observed, maskClass, backoff;
     Uint8 pixels[264] _ALIGN(16);
     SNMaskT opaque, priority;
 
@@ -62,42 +97,47 @@ struct SnesPPUOptLineEntry
                key.layout == k.layout;
     }
 
-    Bool Matches(const SnesPPUOptLineKey &k, const SnesPPUVramStampT &vram)
+    Bool Matches(const SnesPPUOptLineKey &k, const SnesPPUVramStampT &vram, SnesPPUOptPageMemo *memo = NULL)
     {
         if (!epoch || !SameKey(k)) return FALSE;
         if (epoch != vram.uEpoch)
         {
-            if (!SnesPPUOptPagesUnchanged(vram, mapPages, epoch)) return FALSE;
-            // If a CHR page was written, check the actual 32-word chunks
+            Uint32 dirtyPages = 0;
+            const Bool known = memo && memo->TryGet(vram, epoch, dirtyPages);
+            if (known ? (dirtyPages & mapPages) != 0 :
+                !SnesPPUOptPagesUnchanged(vram, mapPages, epoch)) return FALSE;
+            // If a CHR page was written, check the actual 16-word 4bpp tiles
             // before throwing the entry away. Other tiles in that page
             // may have changed while all fetched characters remain intact.
-            if (!SnesPPUOptPagesUnchanged(vram, chrPages, epoch))
+            if (known ? (dirtyPages & chrPages) != 0 :
+                !SnesPPUOptPagesUnchanged(vram, chrPages, epoch))
                 for (Uint32 i = 0; i < count; ++i)
-                    if (vram.uChunks32[chunks[i]] > epoch) return FALSE;
+                    if (vram.uBlocks[blocks[i]] > epoch) return FALSE;
         }
         epoch = vram.uEpoch;
-        misses = cooldown = 0;
+        misses = cooldown = backoff = 0;
         return TRUE;
     }
 
     Bool ShouldStore(const SnesPPUOptLineKey &k)
     {
         // A changing key or repeatedly rewritten tile set can make cache
-        // validation/store pure overhead. After two misses back off for
-        // three probes, then sample again. Invalidate even on bypass.
+        // validation/store pure overhead. Back off progressively on sustained
+        // writes (3, 7, 15 probes), then sample again. A hit resets backoff.
         epoch = 0;
         if (!observed || !SameKey(k))
         {
             observed = 1;
             key = k;
-            misses = cooldown = 0;
+            misses = cooldown = backoff = 0;
             return FALSE;
         }
         if (cooldown) { --cooldown; return FALSE; }
         if (++misses >= 3)
         {
             misses = 0;
-            cooldown = 3;
+            cooldown = (Uint8)((1u << (backoff + 2)) - 1u);
+            if (backoff < 2) ++backoff;
             key = k;
             return FALSE;
         }
@@ -106,21 +146,22 @@ struct SnesPPUOptLineEntry
     }
 
     void SetDependencies(const SnesBGInfoT &bg, const SnesBGInfoT &offset,
-                         const SnesRenderTileT *tiles)
+                         const SnesRenderTileT *tiles, Bool offsetActive = TRUE)
     {
-        mapPages = SnesPPUOptMapPages(bg) | SnesPPUOptMapPages(offset);
+        mapPages = SnesPPUOptMapPages(bg);
+        if (offsetActive) mapPages |= SnesPPUOptMapPages(offset);
         chrPages = 0;
         count = 0;
         Uint32 previous = 0xffffffffu;
         for (Uint32 i = 0; i < 33; ++i)
         {
-            // One 4bpp tile is 16 aligned words: both plane pairs always
-            // belong to the same aligned 32-word chunk.
-            const Uint32 chunk = ((bg.uChrAddr + (Uint32)tiles[i].uTile * 16u) >> 5) & 1023u;
-            if (chunk == previous) continue;
-            chunks[count++] = (Uint16)chunk;
-            chrPages |= 1u << (chunk >> 5);
-            previous = chunk;
+            // One 4bpp tile is exactly one aligned 16-word stamp.
+            // Changes to its neighboring tile cannot invalidate this entry.
+            const Uint32 block = ((bg.uChrAddr >> 4) + (Uint32)tiles[i].uTile) & 2047u;
+            if (block == previous) continue;
+            blocks[count++] = (Uint16)block;
+            chrPages |= 1u << (block >> 6);
+            previous = block;
         }
     }
 };

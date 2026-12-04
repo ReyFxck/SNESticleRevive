@@ -229,6 +229,7 @@ Uint32 g_DbgBGChrCacheMisses = 0;
 Uint32 g_DbgBGChrCacheBypasses = 0;
 Uint32 g_DbgBGChrCacheInvalidations = 0;
 Uint32 g_DbgBGLineCacheHits = 0;
+Uint32 g_DbgMode2Cache[2][4] = {};
 Uint32 g_DbgBGLineCacheMisses = 0;
 Uint32 g_DbgBGLineCacheScrolls = 0;
 Uint32 g_DbgBGLineCacheBypasses = 0;
@@ -426,6 +427,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgBGChrCacheBypasses = 0;
 	g_DbgBGChrCacheInvalidations = 0;
 	g_DbgBGLineCacheHits = 0;
+	memset(g_DbgMode2Cache, 0, sizeof(g_DbgMode2Cache));
 	g_DbgBGLineCacheMisses = 0;
 	g_DbgBGLineCacheScrolls = 0;
 	g_DbgBGLineCacheBypasses = 0;
@@ -3537,6 +3539,13 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgBGLineCacheMisses,
 				(unsigned)g_DbgBGLineCacheBypasses,
 				(unsigned)g_DbgBGLineCacheScrolls);
+			DLog("[snes-mode2-cache] enabled=%u normal-enabled=%u hit/store/skip/unsupported=%u/%u/%u/%u OPT=%u/%u/%u/%u",
+                (unsigned)(SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT),
+                (unsigned)(SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT && SNPPU_BG_CACHE_MODE2_NORMAL),
+                (unsigned)g_DbgMode2Cache[0][0], (unsigned)g_DbgMode2Cache[0][1],
+                (unsigned)g_DbgMode2Cache[0][2], (unsigned)g_DbgMode2Cache[0][3],
+                (unsigned)g_DbgMode2Cache[1][0], (unsigned)g_DbgMode2Cache[1][1],
+                (unsigned)g_DbgMode2Cache[1][2], (unsigned)g_DbgMode2Cache[1][3]);
 			DLog("[snes-bg-line-maskfast] enabled=%u blank/pri0/prisame/mixed=%u/%u/%u/%u",
 				(unsigned)SNPPU_BG_CACHE_MASKCLASS,
 				(unsigned)g_DbgBGLineMaskFastBlank,
