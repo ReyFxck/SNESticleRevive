@@ -241,14 +241,46 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             SnesPPUProbeFill8(out+x, alpha);
             continue;
         }
-        if (m == 255 && b == 0 && h == 0)
+        if (b == 0 && h == 0)
         {
-            if (FullIntensity)
-                for (unsigned j=0;j<8;++j) out[x+j] = lut[main[x+j]] | alpha;
+            if (m == 255)
+            {
+                if (FullIntensity)
+                    for (unsigned j=0;j<8;++j) out[x+j] = lut[main[x+j]] | alpha;
+                else
+                    for (unsigned j=0;j<8;++j)
+                        out[x+j] = SnesPPUProbeDimPixel<Carrier16>(
+                            cache,main[x+j],packed[main[x+j]],brightness);
+            }
             else
+            {
+                // Window edges with no color math need only a visibility
+                // test, not the generic two-operand mask/math path.
                 for (unsigned j=0;j<8;++j)
-                    out[x+j] = SnesPPUProbeDimPixel<Carrier16>(
+                {
+                    if (!(m & (1u << j))) out[x+j] = alpha;
+                    else if (FullIntensity) out[x+j] = lut[main[x+j]] | alpha;
+                    else out[x+j] = SnesPPUProbeDimPixel<Carrier16>(
                         cache,main[x+j],packed[main[x+j]],brightness);
+                }
+            }
+            continue;
+        }
+        if (Subtract && m == 0)
+        {
+            // Saturating subtraction from a clipped black main is black
+            // for every operand, even with independent half/brightness.
+            SnesPPUProbeFill8(out+x, alpha);
+            continue;
+        }
+        if (!Subtract && FixedSub && m == 0 && b == 255 &&
+            (h == 0 || h == 255))
+        {
+            // Entire group selects only fixed color. Compute once.
+            Uint32 rgba = SnesPPUProbeUnpack(
+                SnesPPUProbePackedMath<false>(0, fixedColor, h != 0));
+            if (!FullIntensity) rgba = SnesPPUProbeScale(rgba, brightness);
+            SnesPPUProbeFill8(out+x, SnesPPUProbeCarrier(rgba, Carrier16));
             continue;
         }
         /* Fixed-color effects with a uniform mask need no per-pixel

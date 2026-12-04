@@ -53,6 +53,9 @@ extern Bool g_RomLabSCPUPollFastPath;
 extern Uint64 g_RomLabSCPUPollSkipped;
 extern Uint64 g_RomLabSCPUPollExecuted;
 
+extern Bool g_RomLabOptCache;
+extern Uint32 g_RomLabOptHits, g_RomLabOptStores;
+
 namespace {
 
 static const char *kVersion = "1";
@@ -1290,6 +1293,85 @@ static bool CheckBGScrollRendering()
     return true;
 }
 
+/* Exercise actual Mode 2 decoding on repeated screen lines, with OPT
+   register transitions and mutations in BG3, tilemap and character RAM. */
+static bool CheckOptLineRendering()
+{
+    size_t checked = 0;
+    uint64_t times[2]={};
+    g_RomLabOptHits = g_RomLabOptStores = 0;
+    for (unsigned maps : {0u, 3u})
+    {
+        std::vector<uint8_t> expected;
+        for (unsigned cold=0; cold<3; ++cold)
+        {
+            SnesPPU ppu;
+            SnesPPURender render{};
+            render.SetPPU(&ppu);
+            ppu.SetPPURender(&render);
+            ppu.Reset();
+            uint32_t seed=0x829c16a5u;
+            for(unsigned i=0;i<SNESPPU_VRAM_NUMWORDS;++i)
+            {
+                seed=seed*1664525u+1013904223u;
+                *ppu.GetVramPtr(i)=(Uint16)(seed>>16);
+            }
+            for(unsigned i=0;i<256;++i) ppu.GetCGData()[i]=(Uint16)(i*127u & 0x7fffu);
+            render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
+            auto *r=const_cast<SnesPPURegsT *>(ppu.GetRegs());
+            r->inidisp=15; r->bgmode=2; r->bg1sc=0xc0|maps;
+            r->bg2sc=0xd0|maps; r->bg3sc=0xe0|maps;
+            r->bg12nba=0x40; r->tm=r->ts=3; r->cgwsel=2; r->cgadsub=0x63;
+            CRenderSurface surface;
+            surface.Alloc(256,32,PixelFormatGetByEnum(PIXELFORMAT_RGBA8));
+            size_t pos=0;
+            g_RomLabOptCache = cold != 2;
+            const auto begin=std::chrono::steady_clock::now();
+            for(unsigned f=0;f<96;++f)
+            {
+                r->bg1hofs.w=(Uint16)((f/8)*5);
+                r->bg2hofs.w=(Uint16)(1023-(f/8)*11);
+                r->bg1vofs.w=7; r->bg2vofs.w=31;
+                r->bg3hofs.w=(Uint16)((f/16)*8);
+                r->bg3vofs.w=(Uint16)((f/24)*8);
+                r->bgmode=(f%24==16)?0x42:2; // offset source tile size
+                r->mosaic=(f%24==17)?0x31:0;
+                if(f%8==2 || f%8==4 || f%8==6)
+                {
+                    unsigned base=f%8==2?0x7000:f%8==4?0x6000:0;
+                    unsigned address=(base+((f*17)&1023))&0x7fff;
+                    *ppu.GetVramPtr(address)^=0xffff;
+                    render.UpdateVRAM(address);
+                }
+                render.BeginRender(&surface);
+                for(unsigned line=1;line<=32;++line)
+                {
+                    if(cold == 1) render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
+                    render.RenderLine(line);
+                    const uint8_t *pixels=surface.GetLinePtr(line-1);
+                    if(!cold) expected.insert(expected.end(),pixels,pixels+1024);
+                    else if(memcmp(expected.data()+pos,pixels,1024))
+                    {
+                        fprintf(stderr,"OPT cache mismatch map=%u frame=%u line=%u\n",maps,f,line);
+                        render.EndRender(); return false;
+                    }
+                    pos+=1024;
+                }
+                render.EndRender();
+            }
+            if(cold) checked+=pos/1024;
+            if(cold != 1)
+                times[cold==2] += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-begin).count();
+        }
+    }
+    g_RomLabOptCache = TRUE;
+    printf("Mode 2 OPT cache: PASS (%zu warm/cold/disabled raster lines; host %.3f/%.3f ms enabled/disabled)\n",
+        checked, times[0]/1e6, times[1]/1e6);
+    printf("OPT cache host probes: %u hits, %u stores\n",g_RomLabOptHits,g_RomLabOptStores);
+    return true;
+}
+
 /* Sources selected by CGADSUB can be entirely absent after composition.
    Compare their output with math disabled across clipping/brightness/hires.
    BG2 remains enabled on TS, making a dropped visible hires screen detectable. */
@@ -1465,6 +1547,7 @@ static int SelfTestCommand()
     if (!CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
+    if (!CheckOptLineRendering()) return 1;
     if (!CheckBGScrollRendering())
         return 1;
     if (!CheckSDD1MapAndSpeed())

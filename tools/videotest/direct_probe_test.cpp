@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include <cassert>
 #include <cstdio>
 #include "snppudirectprobe.h"
@@ -159,6 +160,33 @@ int main()
             assert(out[0]==0x12345678 && out[257]==0x87654321);
         }
     }
+    // Exhaust all 256 main-window edge masks and the uniform fixed-only,
+    // subtract-from-black shortcuts with independent half and brightness.
+    for(unsigned carrier=0;carrier<2;++carrier)
+    for(unsigned subMode=0;subMode<2;++subMode)
+    for(unsigned subtract=0;subtract<2;++subtract)
+    for(unsigned brightness: {0u,7u,15u})
+    for(unsigned variant=0;variant<4;++variant)
+    for(unsigned mask=0;mask<256;++mask)
+    {
+        for(unsigned x=0;x<256;++x) {
+            index[x]=(Uint8)(x+mask);
+            sub[x]=(Uint8)(x*3u);
+        }
+        for(unsigned j=0;j<32;++j) {
+            on[j]=variant==0?mask:0;
+            math[j]=variant==0?0:255;
+            half[j]=variant==2?255:variant==3?mask:0;
+        }
+        const Uint32 fixed=0xfedcabu;
+        for(unsigned j=0;j<256;++j) packed[j]=SnesPPUProbePack(SnesPPUProbePalette(palette,j));
+        SnesPPUProbeBuildLut(lut,palette,carrier!=0);
+        SnesPPUProbeCompose(reference,index,sub,palette,on,math,half,fixed,subMode,subtract,brightness,carrier);
+        if(carrier) SnesPPUProbeComposeFast<true>(out+1,index,sub,lut,packed,on,math,half,fixed,subMode,subtract,brightness,&cache);
+        else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,on,math,half,fixed,subMode,subtract,brightness,&cache);
+        for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+    }
+    std::puts("window special cases: 24576 exact lines PASS");
     std::puts("dim cache: 2048 lines with CGRAM/brightness/carrier changes PASS");
     std::puts("fixed color cache: 1024 lines, palette mutations and effect transitions PASS");
     std::puts("packed math: exhaustive channel pairs and 16384 mixed lines PASS");

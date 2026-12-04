@@ -26,6 +26,52 @@ static void InitLookup()
         _SnesPPU_HFlipLookup[1][v]=flip;
     }
 }
+static void TestOptDependencies()
+{
+    for (unsigned pass=0;pass<8192;++pass)
+    {
+        SnesPPUVramStampT stamps;
+        SnesBGInfoT bg={}, opt={};
+        bg.uScrAddr=(Next()&31)*1024u; opt.uScrAddr=(Next()&31)*1024u;
+        bg.uScrSize=Next()&3; opt.uScrSize=Next()&3;
+        bg.uChrAddr=(Next()&7)*4096u;
+        bg.uScrollX=Next()&1023; bg.uScrollY=Next()&1023;
+        opt.uScrollX=Next()&1023; opt.uScrollY=Next()&1023;
+        opt.uChrSize=Next()&1;
+        SnesRenderTileT tiles[33]={};
+        for(auto &tile:tiles) tile.uTile=Next()&1023;
+        SnesPPUOptLineEntry e={};
+        e.key=SnesPPUOptMakeKey(bg,opt); e.epoch=stamps.uEpoch;
+        e.SetDependencies(bg,opt,tiles);
+        unsigned word=Next()&32767, n=1+Next()%64;
+        if(pass%3==0) word=(bg.uChrAddr+16u*tiles[pass%33].uTile)&32767;
+        if(pass%3==1) word=(opt.uScrAddr+(Next()&1023))&32767;
+        bool dirty=false;
+        for(unsigned j=0;j<n;++j) {
+            unsigned w=(word+j)&32767;
+            auto mapContains=[&](const SnesBGInfoT &v) {
+                unsigned count=v.uScrSize==3?4:v.uScrSize?2:1;
+                for(unsigned k=0;k<count;++k)
+                    if((w>>10)==(((v.uScrAddr>>10)+k)&31)) return true;
+                return false;
+            };
+            dirty|=mapContains(bg)||mapContains(opt);
+            for(auto &tile:tiles)
+                dirty|=(w>>5)==(((bg.uChrAddr+16u*tile.uTile)>>5)&1023);
+        }
+        stamps.Invalidate(word,n);
+        Check(bool(e.Matches(e.key,stamps))==!dirty,"OPT dependency validity");
+        auto changed=e.key; changed.scroll^=1;
+        Check(!e.Matches(changed,stamps),"OPT exact scroll key");
+    }
+    SnesPPUOptLineEntry e={};
+    SnesPPUOptLineKey key={};
+    Check(!e.ShouldStore(key),"OPT first observation");
+    Check(e.ShouldStore(key)&&e.ShouldStore(key)&&!e.ShouldStore(key),"OPT backoff begins");
+    for(unsigned i=0;i<3;++i) Check(!e.ShouldStore(key),"OPT backoff duration");
+    Check(e.ShouldStore(key),"OPT backoff recovery");
+    puts("OPT dependency and backoff: 8192 exact randomized cases PASS");
+}
 static void TestOffset8()
 {
     static Uint16 screen[4][1024];
@@ -355,4 +401,5 @@ static void TestRound12()
     std::puts("Round12 direct colors: 12288; sparse rows: 65536; opaque BG: 16 PASS");
 }
 int main() {
+    TestOptDependencies();
     TestOffset8(); InitLookup(); TestCHR(); TestMap(); TestMasks(); TestMosaicAndKey(); TestUniformCachedMasks(); TestPaletteGroups(); TestMode7Compose(); TestRound12(); }
