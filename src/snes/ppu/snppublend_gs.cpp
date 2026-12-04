@@ -1130,28 +1130,41 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 		return;
 	}
 	FlushBlackLines();
-	/* Diagnostic control: bypass indexed GS texture sampling, CSM1 CLUT and
-	   multi-row sprite for direct-main lines. Use calibrated palette colors,
-	   the selected carrier and its matching raw line upload.
-	   Keep the production/colour-math path unchanged. */
-	if (g_GskRasterProbe == GSK_PROBE_DIRECT && bDirectMain)
-	{
-		FlushDirectLines();
-		DmaSyncGIF();
-		Uint32 *pStage = (Uint32 *)SNPPU_DMA_HIRES_ADDR;
-#if SNES_CARRIER_NATIVE_HIRES
-		SnesPPUProbeExpandDirect(pStage, pInfo->uMain8, pInfo->Pal->Color32);
-#else
-        for (unsigned x = 0; x < 256; ++x)
-        {
-            unsigned i = pInfo->uMain8[x];
-            unsigned slot = (i & ~0x18u) | ((i & 0x10u) >> 1) | ((i & 8u) << 1);
-            pStage[x] = pInfo->Pal->Color32[slot];
-        }
+    /* Mode 2 bypasses ALL offscreen indexed sprites and color math.
+       The EE composes into the existing raw GIF transfer. Neither the
+       PPU layer renderer nor the final display blit is changed. */
+    if (g_GskRasterProbe == GSK_PROBE_DIRECT)
+    {
+        FlushDirectLines();
+#if SNDBG_LOG
+        Uint32 start = ProfCtrGetCycle();
 #endif
-		SubmitHiresLine(iLine);
-		return;
-	}
+        DmaSyncGIF();
+#if SNDBG_LOG
+        _SNPPUGSDiag.SyncCycles += ProfCtrGetCycle() - start;
+        ++_SNPPUGSDiag.SyncCalls;
+#if SNDBG_DEEP
+        _SNPPUGSDiag.HasExpected = FALSE;
+#endif
+        start = ProfCtrGetCycle();
+#endif
+        Uint32 *pStage = (Uint32 *)SNPPU_DMA_HIRES_ADDR;
+        SnesPPUProbeCompose(pStage, pInfo->uMain8, pInfo->uSub8,
+            pInfo->Pal->Color32,
+            pColorMask ? pColorMask[0].uMask8 : NULL,
+            pColorMask ? pColorMask[1].uMask8 : NULL,
+            pColorMask ? pColorMask[2].uMask8 : NULL,
+            SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
+            bAddSub, uIntensity, SNES_CARRIER_NATIVE_HIRES);
+#if SNDBG_LOG
+        _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
+        if (bDirectMain) ++_SNPPUGSDiag.DirectMainLines;
+        if (bApplyIntensity) ++_SNPPUGSDiag.IntensityLines;
+        if (bFixedSub) ++_SNPPUGSDiag.FixedSubLines;
+#endif
+        SubmitHiresLine(iLine);
+        return;
+    }
 	bFixedSub = bFixedSub && !bDirectMain;
 	if (m_nDirectLines &&
 	    (!bDirectMain || m_bPaletteDirty || m_pDmaBlendInfo != pInfo ||
@@ -1635,6 +1648,30 @@ void SNPPUBlendGS::Clear(SNPPUBlendInfoT *pInfo, Int32 iLine)
     (void)pInfo;
     if (!m_pTarget || iLine < 0 || iLine >= 256) return;
     FlushDirectLines();
+    if (g_GskRasterProbe == GSK_PROBE_DIRECT)
+    {
+        FlushBlackLines();
+#if SNDBG_LOG
+        Uint32 start = ProfCtrGetCycle();
+#endif
+        DmaSyncGIF();
+#if SNDBG_LOG
+        _SNPPUGSDiag.SyncCycles += ProfCtrGetCycle() - start;
+        ++_SNPPUGSDiag.SyncCalls;
+#if SNDBG_DEEP
+        _SNPPUGSDiag.HasExpected = FALSE;
+#endif
+        start = ProfCtrGetCycle();
+#endif
+        memset((void *)SNPPU_DMA_HIRES_ADDR, 0, SNPPU_DMA_HIRES_BYTES);
+#if SNDBG_LOG
+        _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
+        ++_SNPPUGSDiag.IntensityLines;
+        ++_SNPPUGSDiag.BlackLines;
+#endif
+        SubmitHiresLine(iLine);
+        return;
+    }
     if (m_nBlackLines && !GSBlackSpanExtends(m_iBlackFirstLine, m_nBlackLines, iLine))
         FlushBlackLines();
     if (!m_nBlackLines) m_iBlackFirstLine = iLine;

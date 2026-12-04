@@ -287,7 +287,7 @@ void _MainLoopInputProcess(Uint32 buttons)
         (buttons & probeChord) == probeChord && (trigger & probeChord))
     {
         static const char *const names[] = {
-            "Normal", "Single row", "CPU direct", "GS ruler",
+            "Normal", "Single row", "CPU all rows", "GS ruler",
             "Test pattern", "Border clear"
         };
         g_GskRasterProbe = (g_GskRasterProbe + 1) % GSK_PROBE_COUNT;

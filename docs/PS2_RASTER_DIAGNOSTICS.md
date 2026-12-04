@@ -1,6 +1,6 @@
 # PS2 raster isolation and GS fill experiment
 
-Base: fdecd4f (main). No changes to SNES timing, video mode, menu
+Base: cb39e19 (main). No changes to SNES timing, video mode, menu
 transform, audio, storage, or default screen sampling. Diagnostic
 ELFs (SNES_DIAGNOSTICS=1 or 2) cycle volatile modes with L3+R3
 (hold L3, tap R3). Release ELF has no diagnostic hotkey.
@@ -9,7 +9,7 @@ ELFs (SNES_DIAGNOSTICS=1 or 2) cycle volatile modes with L3+R3
 |---|---|
 | 0 Normal | Original submission and full framebuffer clear; row accounting only |
 | 1 Single row | Identical indexed/CLUT path, but flush each direct-main scanline separately |
-| 2 CPU direct | Direct-main rows expand final calibrated palette on EE, bypass indexed GS sprite/CLUT; complex color math still uses GS |
+| 2 CPU all rows | EE expands palette, masks, color math and brightness; raw GIF writes final color rows, including forced blank |
 | 3 GS ruler | Normal game path, rightmost eighth drawn as physical GS sprites with alternating row colors |
 | 4 Test pattern | Deliberately replace game carrier with known rows, compare left textured portion and right GS sprite ruler |
 | 5 Border clear | Normal game path, experimental clear only outside the opaque game rectangle |
@@ -45,7 +45,7 @@ with a raster bug. If pattern left is broken but right ruler is clean,
 suspect final texture sampling/upload; if both show the same defect,
 suspect downstream physical raster/flip/deinterlacing. If only the real
 game is broken, examine earlier PPU/blender work. Mode 1 versus 0 isolates
-batching; mode 2 further isolates indexed texturing for direct-main rows.
+batching; mode 2 now isolates the full regular GS blender, including color math. Native hires lines already use raw upload.
 
 Border-only clear is not enabled by default. At 640x480, 224 rows doubled
 occupy 640x448; clear area falls from 307200 to 20480 pixels (93.33% fewer
@@ -69,3 +69,20 @@ not exact vblank interrupt counts; correlate with the existing ps2-cadence
 and ps2-vblank-irq reports. No changes are made to the physical CRT registers.
 The menu still has only the original three video choices: 240p/288p, 480i,
 1080i. Raster probes are separate from video modes.
+
+
+## Full raw-color comparison (after cb39e19)
+
+The previous test 2 bypassed only direct-main lines. In a color-math-heavy
+race this could leave most of the suspect GS path active. Mode 2 now uses
+the EE for every standard row, including forced blank; the same output
+carrier, PPU layer renderer and 480i presentation are retained. The CPU
+arithmetic matches existing GS blend masks/brightness approximately
+(rounding may differ). This is a diagnostic, not a production optimization.
+
+Repeat the exact same car selection and hill transition in mode 0, mode 1,
+then mode 2. In mode 2 raster-gif should show raw rows rather than indexed
+or math rows. If only mode 1 solves it, isolate batching. If only mode 2
+solves it, investigate GS offscreen raster/texture state. If neither does,
+investigate earlier PPU layer composition, scroll/mosaic/HDMA and upload
+synchronization; clean ruler and pattern alone do not exclude all GS faults.

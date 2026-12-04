@@ -23,5 +23,32 @@ int main()
         assert(out[i+1]==(v|(v<<16)));
     }
     assert(out[0]==0x12345678 && out[257]==0x87654321);
+    // Exercise color math, saturation, clipping, subtraction, brightness,
+    // fixed-color/backdrop fallback and byte-boundary mask order.
+    assert(SnesPPUProbeBlendPixel(0xf8f8f8,0x808080,true,true,false,false,15)==0x80ffffffu);
+    assert(SnesPPUProbeBlendPixel(0x102040,0x204010,true,true,false,true,15)==0x80000030u);
+    assert(SnesPPUProbeBlendPixel(0x112233,0x112233,true,true,true,false,15)==0x80102232u);
+    assert(SnesPPUProbeBlendPixel(0xffffff,0,false,false,false,false,15)==0x80000000u);
+    assert(SnesPPUProbeBlendPixel(0x808080,0,true,false,false,false,7)==0x803b3b3bu);
+    Uint8 sub[256] = {}, on[32], math[32] = {}, half[32] = {};
+    for (unsigned i=0;i<32;++i) on[i]=255;
+    for (unsigned i=0;i<256;++i) index[i]=1;
+    palette[1]=0x80001020; palette[2]=0x80004080;
+    sub[7]=2; sub[8]=2;
+    math[0]=0x80; math[1]=1; math[31]=0x80;
+    half[1]=1;
+    SnesPPUProbeCompose(out+1,index,sub,palette,on,math,half,0x00000808,false,false,15,false);
+    assert(out[1]==0x80001020u);
+    assert(out[8]==0x800050a0u);
+    assert(out[9]==0x80002850u);
+    assert(out[256]==0x80001828u);
+    SnesPPUProbeCompose(out+1,index,sub,palette,on,math,half,0x00000808,true,false,15,false);
+    assert(out[8]==0x80001828u);
+    SnesPPUProbeCompose(out+1,index,sub,palette,0,0,0,0,false,false,15,true);
+    assert(out[1]==0x80448044u);
+    SnesPPUProbeCompose(out+1,index,sub,palette,0,0,0,0,false,false,15,false);
+    assert(out[256]==0x80001020u);
+    assert(out[0]==0x12345678 && out[257]==0x87654321);
+    std::puts("full CPU raster probe: color math, brightness, masks, carriers PASS");
     std::puts("direct carrier probe: 65536 colors, 256 CLUT indices, bounds PASS");
 }

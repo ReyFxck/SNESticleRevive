@@ -574,7 +574,7 @@ static const Int32 _VideoItemY[] =
 #if SNDBG_LOG
 #define VIDEO_CONTENT_H 404
 static const char *const _RasterModes[GSK_PROBE_COUNT] = {
-    "0 Normal", "1 Single row", "2 CPU direct", "3 GS ruler",
+    "0 Normal", "1 Single row", "2 CPU all rows", "3 GS ruler",
     "4 Test pattern", "5 Border clear"
 };
 #else
