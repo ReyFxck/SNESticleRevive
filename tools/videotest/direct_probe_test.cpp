@@ -82,7 +82,10 @@ int main()
         for(unsigned j=0;j<32;++j) {
             seed=seed*1664525u+1013904223u;
             on[j]=(Uint8)seed; math[j]=(Uint8)(seed>>8); half[j]=(Uint8)(seed>>16);
-            if(j%4==0) {on[j]=255; math[j]=0; half[j]=0;}
+            if(j%8==0) {on[j]=255; math[j]=0; half[j]=0;}
+            if(j%8==1) {on[j]=0; math[j]=0;}
+            if(j%8==2) {on[j]=255; math[j]=255; half[j]=0;}
+            if(j%8==3) {on[j]=255; math[j]=255; half[j]=255;}
         }
         for(unsigned j=0;j<256;++j) packed[j]=SnesPPUProbePack(SnesPPUProbePalette(palette,j));
         for(unsigned carrier=0;carrier<2;++carrier)

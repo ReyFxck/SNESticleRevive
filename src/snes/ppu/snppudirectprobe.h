@@ -157,16 +157,53 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
         unsigned b = mainMask ? subMask[group] : 0u;
         unsigned h = mainMask ? halfMask[group] : 0u;
         unsigned x = group * 8;
-        if (FullIntensity && m == 255 && b == 0 && h == 0)
+        const Uint32 alpha = Carrier16 ? 0x80008000u : 0x80000000u;
+        if (!(m | b))
         {
-            for (unsigned j=0;j<8;++j)
-                out[x+j] = lut[main[x+j]] |
-                    (Carrier16 ? 0x80008000u : 0x80000000u);
+            for (unsigned j=0;j<8;++j) out[x+j] = alpha;
+            continue;
+        }
+        if (m == 255 && b == 0 && h == 0)
+        {
+            if (FullIntensity)
+                for (unsigned j=0;j<8;++j) out[x+j] = lut[main[x+j]] | alpha;
+            else
+                for (unsigned j=0;j<8;++j)
+                    out[x+j] = SnesPPUProbeCarrier(
+                        SnesPPUProbeScale(SnesPPUProbeUnpack(packed[main[x+j]]),
+                                          brightness), Carrier16);
+            continue;
+        }
+        /* Fixed-color effects with a uniform mask need no per-pixel
+           mask decoding or subscreen reads. Select the half rule once. */
+        if (FixedSub && m == 255 && b == 255 && (h == 0 || h == 255))
+        {
+            if (h == 0)
+                for (unsigned j=0;j<8;++j)
+                {
+                    Uint32 rgba = SnesPPUProbeUnpack(
+                        SnesPPUProbePackedMath<Subtract>(packed[main[x+j]], fixedColor, false));
+                    if (!FullIntensity) rgba = SnesPPUProbeScale(rgba, brightness);
+                    out[x+j] = SnesPPUProbeCarrier(rgba, Carrier16);
+                }
+            else
+                for (unsigned j=0;j<8;++j)
+                {
+                    Uint32 rgba = SnesPPUProbeUnpack(
+                        SnesPPUProbePackedMath<Subtract>(packed[main[x+j]], fixedColor, true));
+                    if (!FullIntensity) rgba = SnesPPUProbeScale(rgba, brightness);
+                    out[x+j] = SnesPPUProbeCarrier(rgba, Carrier16);
+                }
             continue;
         }
         for (unsigned j = 0; j < 8; ++j, ++x)
         {
             unsigned bit = 1u << j;
+            if (FullIntensity && !(b & bit) && !(h & bit))
+            {
+                out[x] = (m & bit) ? (lut[main[x]] | alpha) : alpha;
+                continue;
+            }
             Uint32 a = (m & bit) ? packed[main[x]] : 0;
             Uint32 operand = 0;
             if (b & bit)

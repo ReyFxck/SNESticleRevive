@@ -119,3 +119,18 @@ format outside the pixel loop. Unaffected eight-pixel groups use the LUT.
 A CGRAM single-entry update refreshes only that entry in both LUTs.
 The scalar probe is retained as an independent comparison in host tests.
 No production GS path or timing change; compare mode 2 only for now.
+
+## Uniform and sparse color-mask fast paths (after b2c3fb6)
+
+In the latest diag1 mode 2 capture, direct-only windows had a median of
+2331 copy cycles per row, down from 3094. The worst mixed window mean
+fell from 11019 to 5951. Remaining slow frames coincide with both
+fixed-color effects and substantial PPU synchronization inside HDMA.
+Do not sum inclusive CPU/PPU/HDMA timings: they overlap.
+
+Skip packed arithmetic for fully clipped groups and for unaffected
+pixels in mixed masks. For uniform fixed-color groups choose the half
+rule outside the inner loop; brightness-only groups skip add/subtract.
+The host comparison now exercises these uniform groups explicitly,
+including both formats, all intensities, add/sub and fixed/subscreen.
+No change to HDMA timing or 480i; continue testing mode 2.
