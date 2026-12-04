@@ -91,6 +91,17 @@ public:
     // IRQ pendente para o SNES (set on STOP, a menos que mascarado em CFGR).
     Bool  IrqPending() const { return m_bIrq; }
 
+    // Side-effect-free diagnostic snapshot. Never read SFR high to inspect IRQ.
+    Uint16 GetStatus() const { return (Uint16)(SfrLow() | (SfrHigh() << 8)); }
+    Uint8 GetProgramBank() const { return m_PBR; }
+    Uint8 GetRomBank() const { return m_ROMBR; }
+    Uint8 GetRamBank() const { return m_RAMBR; }
+    Uint8 GetScreenMode() const { return m_SCMR; }
+    Uint8 GetClockSelect() const { return m_CLSR; }
+    Uint8 GetConfig() const { return m_CFGR; }
+    Uint16 GetCacheBase() const { return m_CBR; }
+    Uint8 GetPipeline() const { return m_Pipeline; }
+
     // --- helpers expostos para o harness de teste host-side ---
     Uint16 GetReg(Int32 i) const { return m_R[i & 15]; }
     void   SetReg(Int32 i, Uint16 v) { m_R[i & 15] = v; }

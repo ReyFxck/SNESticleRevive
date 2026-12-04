@@ -612,11 +612,17 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
 #if SNDBG_LOG
     Uint32 uStart = ProfCtrGetCycle();
 #endif
+#if SNDBG_LOG
+    Bool wasRunning = m_GSU.IsRunning();
+#endif
     m_GSU.RunMasterCycles(nClock - m_nGSULineClock);
 #if SNDBG_LOG
     g_TmgCycGSU += ProfCtrGetCycle() - uStart;
 #endif
     m_nGSULineClock = nClock;
+#if SNDBG_LOG
+    if (wasRunning && !m_GSU.IsRunning()) TraceGSUJob("stop");
+#endif
     if (m_GSU.IrqPending()) RefreshSCPUIRQ();
 }
 
@@ -794,7 +800,14 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 		g_DbgChipReads[SNDBG_CHIP_GSU]++;
 		#endif
 		pSnes->SyncGSU();
-		Uint8 v = pSnes->m_GSU.ReadReg((Uint16)uAddr);
+		#if SNDBG_LOG
+        Bool irqBefore = pSnes->m_GSU.IrqPending();
+#endif
+        Uint8 v = pSnes->m_GSU.ReadReg((Uint16)uAddr);
+#if SNDBG_LOG
+        if (irqBefore && !pSnes->m_GSU.IrqPending() && pSnes->m_uGSUIRQTrace++ < 24)
+            pSnes->TraceGSUJob("irq-ack");
+#endif
 		// Recompute the shared S-CPU IRQ line instead of clearing another
 		// coprocessor's pending source by accident.
 		pSnes->RefreshSCPUIRQ();
@@ -936,7 +949,12 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		pSnes->SyncGSU();
 		Bool wasRunning = pSnes->m_GSU.IsRunning();
 		pSnes->m_GSU.WriteReg((Uint16)uAddr, uData);
-		if (!wasRunning && pSnes->m_GSU.IsRunning()) SNCPUAbort(pCpu);
+		if (!wasRunning && pSnes->m_GSU.IsRunning()) {
+#if SNDBG_LOG
+            pSnes->TraceGSUJob("start");
+#endif
+            SNCPUAbort(pCpu);
+        }
 		pSnes->RefreshSCPUIRQ();
 		return;
 	}
@@ -1355,6 +1373,9 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSRAM(SNCpuT *pCpu, Uint32 uAddr)
         pSnes->SyncGSU();
         if (pSnes->m_GSU.IsRunning() && !pSnes->m_GSU.SnesCanAccessRam())
         {
+#if SNDBG_LOG
+            pSnes->TraceGSUBus("ram-read-denied", uAddr);
+#endif
             return pCpu->uOpenBus;
         }
         // Drain the GSU's timed write buffer before exposing shared RAM.
@@ -1380,33 +1401,17 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSRAM(SNCpuT *pCpu, Uint32 uAddr)
  * windows installed by _MapSuperFXRom; WRAM, vectors and other system space
  * remain on their normal maps.
  */
-Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSuperFXROM(SNCpuT *pCpu, Uint32 uAddr)
+static Uint8 SuperFXReadPhysicalROM(SnesRom *rom, Uint32 uAddr, Uint8 fallback)
 {
-	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
-	Uint32 uBank = (uAddr >> 16) & 0xFF;
-	Uint32 uLow = uAddr & 0xFFFF;
-	Uint32 uOffset;
-	Uint8 *pData;
-	Uint32 uBytes;
-
-	if (!pSnes || !pSnes->m_pRom)
-		return pCpu->uOpenBus;
-
-	/* Only an active GSU can block CPU ROM access. MMIO and RAM traps
-	   still advance pending transfers while GO is clear. */
-	if (pSnes->m_GSU.IsRunning()) pSnes->SyncGSU();
-	/* RON selects the owner only while the GSU is actually running.  A
-	   completed/STOPped GSU no longer blocks the 65816, even if software
-	   leaves SCMR.RON set until the next job. */
-	if (pSnes->m_GSU.IsRunning() && !pSnes->m_GSU.SnesCanAccessRom())
-	{
-		return SnesSuperFXSnoozeVector(uAddr);
-	}
-
-	pData = pSnes->m_pRom->GetData();
-	uBytes = pSnes->m_pRom->GetBytes();
+    if (!rom) return fallback;
+    Uint32 uBank = (uAddr >> 16) & 0xff;
+    Uint32 uLow = uAddr & 0xffff;
+    Uint32 uOffset, uBytes;
+    Uint8 *pData;
+	pData = rom->GetData();
+	uBytes = rom->GetBytes();
 	if (!pData || !uBytes)
-		return pCpu->uOpenBus;
+		return fallback;
 
 	if (uBank <= 0x3F || (uBank >= 0x80 && uBank <= 0xBF))
 	{
@@ -1421,14 +1426,77 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSuperFXROM(SNCpuT *pCpu, Uint32 uAddr)
 	}
 	else
 	{
-		return pCpu->uOpenBus;
+		return fallback;
 	}
 
 	uOffset = SnesSuperFXMirrorRomOffset(uBytes, uOffset);
 	if (uOffset >= uBytes)
-		return pCpu->uOpenBus;
+		return fallback;
 	return pData[uOffset];
 }
+
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSuperFXROM(SNCpuT *pCpu, Uint32 uAddr)
+{
+    SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
+    if (!pSnes) return pCpu->uOpenBus;
+    if (pSnes->m_GSU.IsRunning()) pSnes->SyncGSU();
+    if (pSnes->m_GSU.IsRunning() && !pSnes->m_GSU.SnesCanAccessRom())
+    {
+#if SNDBG_LOG
+        pSnes->TraceGSUBus("rom-denied", uAddr);
+#endif
+        return SnesSuperFXSnoozeVector(uAddr);
+    }
+    return SuperFXReadPhysicalROM(pSnes->m_pRom, uAddr, pCpu->uOpenBus);
+}
+
+#if SNDBG_LOG
+Uint8 SnesSystem::PeekGSUCode(Uint32 addr)
+{
+    addr &= 0xffffff;
+    const SNCpuBankT &bank = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
+    // The generic debugger deliberately returns FF for traps. Resolve only
+    // known cartridge callbacks without advancing time or changing bus state.
+    if (bank.pReadTrapFunc == ReadSuperFXROM && !bank.pMem)
+        return SuperFXReadPhysicalROM(m_pRom, addr, 0xff);
+    if (bank.pReadTrapFunc == ReadSRAM && !bank.pMem && m_uSramSize)
+    {
+        Uint32 uBank = (addr >> 16) & 0x7f;
+        Uint32 uLow = addr & 0xffff;
+        Uint32 off = (uBank <= 0x3f && uLow >= 0x6000 && uLow <= 0x7fff)
+            ? (uLow & 0x1fff) : addr;
+        return GetSRAM()[off & (m_uSramSize - 1)];
+    }
+    return SNCPUPeek8(&m_Cpu, addr);
+}
+
+void SnesSystem::TraceGSUJob(const char *event)
+{
+    if (m_uGSUJobTrace >= 48) return;
+    ++m_uGSUJobTrace;
+    DLog("[gsu-job] %s line=%u h=%d cpu=%06X p/e=%02X/%u sig=%02X gsu=%02X:%04X sfr=%04X scmr=%02X cfgr=%02X clsr=%u cbr=%04X pipe=%02X rom/ram=%02X/%02X r0/1/2/12/13/14=%04X/%04X/%04X/%04X/%04X/%04X",
+         event, (unsigned)m_uLine, (int)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE),
+         (unsigned)m_Cpu.Regs.rPC, (unsigned)m_Cpu.Regs.rP,(unsigned)m_Cpu.Regs.rE,
+         (unsigned)m_Cpu.uSignal, (unsigned)m_GSU.GetProgramBank(),
+         (unsigned)m_GSU.GetReg(15), (unsigned)m_GSU.GetStatus(),
+         (unsigned)m_GSU.GetScreenMode(), (unsigned)m_GSU.GetConfig(),
+         (unsigned)m_GSU.GetClockSelect(),(unsigned)m_GSU.GetCacheBase(),
+         (unsigned)m_GSU.GetPipeline(),(unsigned)m_GSU.GetRomBank(),(unsigned)m_GSU.GetRamBank(),
+         (unsigned)m_GSU.GetReg(0),(unsigned)m_GSU.GetReg(1),(unsigned)m_GSU.GetReg(2),
+         (unsigned)m_GSU.GetReg(12),(unsigned)m_GSU.GetReg(13),(unsigned)m_GSU.GetReg(14));
+}
+
+void SnesSystem::TraceGSUBus(const char *event, Uint32 addr)
+{
+    if (m_uGSUBusTrace >= 32) return;
+    ++m_uGSUBusTrace;
+    DLog("[gsu-bus] %s addr=%06X cpu=%06X gsu=%02X:%04X sfr=%04X scmr=%02X line=%u h=%d",
+        event,(unsigned)addr,(unsigned)m_Cpu.Regs.rPC,(unsigned)m_GSU.GetProgramBank(),
+        (unsigned)m_GSU.GetReg(15),(unsigned)m_GSU.GetStatus(),
+        (unsigned)m_GSU.GetScreenMode(),(unsigned)m_uLine,
+        (int)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE));
+}
+#endif
 
 void SNCPU_TRAPFUNC SnesSystem::WriteSuperFXROM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
 {
@@ -1449,6 +1517,9 @@ void SNCPU_TRAPFUNC SnesSystem::WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
         pSnes->SyncGSU();
         if (pSnes->m_GSU.IsRunning() && !pSnes->m_GSU.SnesCanAccessRam())
         {
+#if SNDBG_LOG
+            pSnes->TraceGSUBus("ram-write-denied", uAddr);
+#endif
             return;
         }
         // Preserve ordering against a GSU write still in its latency buffer.
@@ -1547,7 +1618,14 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadGSU(SNCpuT *pCpu, Uint32 uAddr)
 	g_DbgChipReads[SNDBG_CHIP_GSU]++;
 	#endif
 	pSnes->SyncGSU();
+#if SNDBG_LOG
+	Bool irqBefore = pSnes->m_GSU.IrqPending();
+#endif
 	Uint8 value = pSnes->m_GSU.ReadReg((Uint16)(uAddr & 0xFFFF));
+#if SNDBG_LOG
+	if (irqBefore && !pSnes->m_GSU.IrqPending() && pSnes->m_uGSUIRQTrace++ < 24)
+		pSnes->TraceGSUJob("irq-ack");
+#endif
 	pSnes->RefreshSCPUIRQ();
 	return value;
 }
@@ -1561,7 +1639,12 @@ void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	pSnes->SyncGSU();
 	Bool wasRunning = pSnes->m_GSU.IsRunning();
 	pSnes->m_GSU.WriteReg((Uint16)(uAddr & 0xFFFF), uData);
-	if (!wasRunning && pSnes->m_GSU.IsRunning()) SNCPUAbort(pCpu);
+	if (!wasRunning && pSnes->m_GSU.IsRunning()) {
+#if SNDBG_LOG
+		pSnes->TraceGSUJob("start");
+#endif
+		SNCPUAbort(pCpu);
+	}
 	pSnes->RefreshSCPUIRQ();
 }
 
@@ -1653,6 +1736,9 @@ SnesSystem::SnesSystem()
 	m_nLineIRQClock = 0;
 	m_nGSULineClock = 0;
 	m_nGSULineLimit = SNES_CYCLESPERLINE;
+#if SNDBG_LOG
+	m_uGSUJobTrace = m_uGSUBusTrace = m_uGSUIRQTrace = 0;
+#endif
 	m_uNmiFlagSetClock = 0;
 	m_uIrqFlagSetClock = 0;
 	m_nSA1LineClock = 0;
@@ -1767,6 +1853,9 @@ void SnesSystem::Reset()
 	m_nLineIRQClock = 0;
 	m_nGSULineClock = 0;
 	m_nGSULineLimit = SNES_CYCLESPERLINE;
+#if SNDBG_LOG
+	m_uGSUJobTrace = m_uGSUBusTrace = m_uGSUIRQTrace = 0;
+#endif
 	m_uNmiFlagSetClock = 0;
 	m_uIrqFlagSetClock = 0;
 	m_nSA1LineClock = 0;
@@ -2962,7 +3051,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				Uint32 pc = m_Cpu.Regs.rPC & 0xFFFFFFu;
 				Uint8 b[16];
 				for (Uint32 i = 0; i < 16; i++)
-					b[i] = SNCPUPeek8(&m_Cpu, (pc + i) & 0xFFFFFFu);
+					b[i] = m_bSuperFX ? PeekGSUCode((pc + i) & 0xffffffu) : SNCPUPeek8(&m_Cpu, (pc + i) & 0xffffffu);
 				DLog("[snes-cpu-code] f=%u pc=%06X bytes=%02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X",
 					(unsigned)g_TmgFrameNo, (unsigned)pc,
 					(unsigned)b[0], (unsigned)b[1], (unsigned)b[2], (unsigned)b[3],
@@ -3456,6 +3545,13 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 					(unsigned)(0x2100u + uTopReg[2]), (unsigned)uTopCount[2],
 					(unsigned)(0x2100u + uTopReg[3]), (unsigned)uTopCount[3]);
 			}
+            if (m_bSuperFX)
+                DLog("[gsu-state] cpu=%06X irq-gsu=%u timeup=%02X nmitimen=%02X sfr=%04X scmr=%02X cfgr=%02X gsu=%02X:%04X cbr=%04X",
+                    (unsigned)m_Cpu.Regs.rPC,(unsigned)m_GSU.IrqPending(),
+                    (unsigned)m_IO.m_Regs.timeup,(unsigned)m_IO.m_Regs.nmitimen,
+                    (unsigned)m_GSU.GetStatus(),(unsigned)m_GSU.GetScreenMode(),
+                    (unsigned)m_GSU.GetConfig(),(unsigned)m_GSU.GetProgramBank(),
+                    (unsigned)m_GSU.GetReg(15),(unsigned)m_GSU.GetCacheBase());
 			DLog("[snes-gsu] ins=%u start/stop/abort/wd=%u/%u/%u/%u max=%u cur=%u plot/rpix=%u/%u ramw=%u",
 				(unsigned)gd.Instructions, (unsigned)gd.Starts,
 				(unsigned)gd.Stops, (unsigned)gd.Aborts,

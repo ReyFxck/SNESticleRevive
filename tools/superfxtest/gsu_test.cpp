@@ -564,8 +564,8 @@ int main()
     }
     {
         // Com CBR=$C3A0, o inicio logico do cache aparece para a CPU em
-        // $3160: ($060 + $1A0) & $1FF = 0. STOP e escritas com GO ja zero
-        // preservam o CBR; somente a transicao GO=1 -> GO=0 o limpa.
+        // $3160: ($060 + $1A0) & $1FF = 0. STOP preserves CBR,
+        // but an explicit write of GO=0 always resets it.
         memset(g_rom, 0x01, sizeof(g_rom));
         memset(g_ram, 0x00, sizeof(g_ram));
         g_rom[0x43A4] = 0x02;                 // CACHE em PBR=0:$C3A4
@@ -586,7 +586,8 @@ int main()
         CHECK("cache rotacionado pelo CBR", g.GetReg(3), 0xBEEF);
         CHECK("STOP preserva CBR", g.ReadReg(0x303E), 0xA0);
         g.WriteReg(0x3030,0x00);
-        CHECK("GO ja zero preserva CBR", g.ReadReg(0x303E), 0xA0);
+        CHECK("explicit GO=0 clears CBR low after STOP", g.ReadReg(0x303E), 0);
+        CHECK("explicit GO=0 clears CBR high after STOP", g.ReadReg(0x303F), 0);
         g.WriteReg(0x3030,0x20);
         g.WriteReg(0x3030,0x00);
         CHECK("transicao GO limpa CBR low",  g.ReadReg(0x303E), 0x00);

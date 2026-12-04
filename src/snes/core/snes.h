@@ -100,6 +100,14 @@ private:
 	SNGSU		m_GSU;
 	Int32 m_nGSULineClock;
 	Int32 m_nGSULineLimit;
+#if SNDBG_LOG
+    Uint32 m_uGSUJobTrace;
+    Uint32 m_uGSUBusTrace;
+    Uint32 m_uGSUIRQTrace;
+    void TraceGSUJob(const char *event);
+    void TraceGSUBus(const char *event, Uint32 addr);
+    Uint8 PeekGSUCode(Uint32 addr);
+#endif
 
 	// SA-1: independent state/memory/timing; CPU execution lands in phase 2.
 	SNSA1		m_SA1;

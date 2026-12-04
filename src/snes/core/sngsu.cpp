@@ -490,10 +490,9 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
         {
             Bool wasGo = m_bGo;
             SfrWriteLow(uData);
-            // Limpa CBR/cache somente na transicao explicita GO=1 -> GO=0.
-            // Uma escrita de flags enquanto ja parado nao pode destruir o
-            // codigo que a CPU acabou de carregar na janela de cache.
-            if (wasGo && !m_bGo) { m_CBR = 0; FlushCodeCache(); }
+            // An explicit S-CPU write of GO=0 resets CBR and valid flags
+            // even after STOP. STOP itself preserves both (Nintendo Book II).
+            if (!m_bGo) { m_CBR = 0; FlushCodeCache(); }
             if (!wasGo && m_bGo)
             {
                 m_Runaway = 0;

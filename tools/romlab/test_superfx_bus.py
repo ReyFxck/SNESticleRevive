@@ -41,6 +41,11 @@ def make_rom(title):
     wram.extend((0x85, 0x80))
     save(0x55, 0x700120)  # must not overwrite when RAN is owned by GSU
     wram.extend((0xad, 0x30, 0x30, 0x29, 0x20, 0xd0, 0xf9))  # poll GO
+    # STOP IRQ must be visible, then cleared by reading SFR high.
+    for dst in (0x700115, 0x700116):
+        load(0x003031)
+        wram.extend((0x29, 0x80))
+        store(dst)
     reg(0x303a, 0)
     wram.extend((0xa5, 0x80))
     store(0x700110)
@@ -69,6 +74,7 @@ def make_rom(title):
     expected[0x100] = 0xaa
     expected[0x110:0x114] = bytes([4, 0x77, 0xaa, rom[4]])
     expected[0x120] = 0x77
+    expected[0x115] = 0x80
     if not title.startswith(b"STAR FOX"):
         expected[0x114] = expected[0x234] = 0x5a
     return rom, zlib.crc32(expected)
