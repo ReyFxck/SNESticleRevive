@@ -246,8 +246,6 @@ int main(void)
     assert(Aud_GetOutputStats(&stats) && stats.accepted_frames == 798 &&
         stats.submitted_frames == 798 && stats.queued_ee_frames == 0 &&
         stats.pending_services == 1 && !stats.rpc_pending);
-    Aud_BufferedAsyncStart();
-    assert(async_queries == queries && !pending);
     WaitSema(1); Aud_ServicePending(); SignalSema(1);
     assert(async_queries == queries);
     Aud_Clearbuff(); reset_oracle();
@@ -256,9 +254,6 @@ int main(void)
     enqueue(2048, 0); /* Fill the larger ring after the two primed halves. */
     for (i = 0; i < 40; ++i) { advance(); Aud_Service(); }
     assert(zero_accepts);
-    unsigned stalled_submits = async_submits, stalled_queries = async_queries;
-    for (i = 0; i < 20; ++i) { advance(); Aud_Service(); }
-    assert(async_submits == stalled_submits && async_queries > stalled_queries);
     consume_rate = 173;
     /* Full queue and delayed replies force zero and partial admissions.
        Many wraps must preserve every stereo frame exactly once. */
@@ -302,9 +297,6 @@ int main(void)
     assert(queued == 798 && !running);
     enqueue(3200, 0);
     for (i = 0; i < 12; ++i) { advance(); Aud_Service(); }
-    assert(queued == 3998 && !running);
-    enqueue(98, 0);
-    for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }
     assert(running);
     drain();
     /* Main producer and I/O helper race at the public boundary. All mock

@@ -1,7 +1,7 @@
 /*
  * Runtime diagnostic capture for real PS2 hardware.
  *
- * DLog() keeps EE-SIO output, paced during gameplay in diagnostic builds. Diagnostic builds
+ * DLog() always keeps its historical EE-SIO output. Diagnostic builds
  * (SNES_DIAGNOSTICS > 0 -> SNDBG_LOG=1) can additionally stream the same
  * records to emulog.txt beside the running ELF. The hot DLog() path never
  * performs filesystem I/O: it only appends to an EE-RAM staging buffer.
@@ -15,11 +15,6 @@ extern "C" {
 #endif
 
 void DLog(const char *fmt, ...);
-/* Main EE thread only. Gameplay SIO is drained in bounded batches; leaving
- * gameplay drains the remaining complete lines before new immediate output. */
-void DLogSetGameplay(int active);
-void DLogPumpGameplay(void);
-void DLogGetGameplayStats(unsigned *pending, unsigned *highwater, unsigned *forced);
 
 /* Called once from main() after argv[0] has been normalized. No I/O occurs;
  * the strings are only retained so the menu can use exactly the ELF origin.

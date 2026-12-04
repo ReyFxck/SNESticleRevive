@@ -12,7 +12,7 @@ extern void DLog(const char *fmt, ...);
 #define AUD_EE_MASK (AUD_EE_FRAMES - 1u)
 /* More headroom for transient late frames, not sustained slowdown. */
 #define AUD_LATENCY_MS 85u
-#define AUD_PREBUFFER_FRAMES 4000u
+#define AUD_PREBUFFER_FRAMES 3584u
 
 static short s_pcm[AUD_EE_FRAMES * 2u] __attribute__((aligned(64)));
 static unsigned int s_read, s_write, s_count, s_flight_frames;
@@ -22,9 +22,6 @@ static unsigned int s_stats_launches, s_pending_services;
 static int s_ready, s_play_requested, s_running;
 enum { AUD_IDLE, AUD_SUBMIT, AUD_STATS };
 static int s_pending;
-/* A zero admission means the ring was full. Refresh occupancy before
-   resending that same PCM prefix, instead of hammering it with RPCs. */
-static int s_wait_space;
 
 static void Locked_Aud_Service(void);
 static int Locked_Aud_Init(int sync, int buffersize, int maxenqueuesamples);
@@ -71,7 +68,7 @@ static int Aud_Poll(void)
             return 0;
         }
         s_accepted += accepted;
-        if (!accepted) { ++s_zero_accepts; s_wait_space = 1; }
+        if (!accepted) ++s_zero_accepts;
         else if (accepted < s_flight_frames) ++s_partial_accepts;
         s_read = (s_read + accepted) & AUD_EE_MASK;
         s_count -= accepted;
@@ -106,14 +103,6 @@ static void Aud_TryStart(int force)
     if (Aud_Result(rfauds2_start(), "start")) s_running = 1;
 }
 
-static void Aud_LaunchStats(void)
-{
-    if (Aud_Result(rfauds2_get_stats_async(), "stats launch")) {
-        ++s_stats_launches;
-        s_pending = AUD_STATS;
-    }
-}
-
 static void Aud_Pump(int allow_stats, int allow_start)
 {
     unsigned int count, contiguous;
@@ -121,16 +110,6 @@ static void Aud_Pump(int allow_stats, int allow_start)
     if (Aud_Poll()) {
         if (allow_start) Aud_TryStart(0);
         if (s_ready && s_count) {
-            if (s_wait_space) {
-                rfauds2_stats stats;
-                if (rfauds2_get_cached_stats(&stats) >= 0 &&
-                    stats.capacity_frames &&
-                    stats.queued_frames >= stats.capacity_frames) {
-                    Aud_LaunchStats();
-                    return;
-                }
-                s_wait_space = 0;
-            }
             count = s_count;
             contiguous = AUD_EE_FRAMES - s_read;
             if (count > contiguous) count = contiguous;
@@ -145,7 +124,10 @@ static void Aud_Pump(int allow_stats, int allow_start)
         } else if (s_ready && allow_stats) {
             /* Occupancy changes while the EE has nothing to submit. Avoid
                synchronous queue queries in menu/BGM and frame callers. */
-            Aud_LaunchStats();
+            if (Aud_Result(rfauds2_get_stats_async(), "stats launch")) {
+                ++s_stats_launches;
+                s_pending = AUD_STATS;
+            }
         }
     }
 }
@@ -167,12 +149,11 @@ static int Locked_Aud_Init(int sync, int buffersize, int maxenqueuesamples)
     s_submitted = s_accepted = s_zero_accepts = s_partial_accepts = 0;
     s_stats_launches = s_pending_services = 0;
     s_pending = AUD_IDLE;
-    s_wait_space = 0;
     s_running = 0;
     s_play_requested = 1;
     result = rfauds2_bind();
     if (!Aud_Result(result, "bind")) return result;
-    /* 85 ms rounds to the 4096-frame ring; prime nearly all eight blocks. */
+    /* 85 ms rounds to the 4096-frame ring; prebuffer seven 512-frame blocks. */
     result = rfauds2_set_latency_ms(AUD_LATENCY_MS);
     if (!Aud_Result(result, "latency")) return result;
     result = rfauds2_set_volume(RFAUDS2_VOLUME_MAX);
@@ -221,12 +202,7 @@ static void Locked_Aud_EnqueueAsync(short *left, short *right, int size)
     Locked_Aud_Enqueue(left, right, size, 0);
 }
 
-static void Locked_Aud_BufferedAsyncStart(void)
-{
-    // Game PCM submits already refresh cached queue stats. Do not occupy
-    // the single RPC slot with idle STATS just before the next game frame.
-    Aud_Pump(0, 1);
-}
+static void Locked_Aud_BufferedAsyncStart(void) { Locked_Aud_Service(); }
 
 static int Locked_Aud_Buffered(void)
 {
@@ -289,7 +265,6 @@ static void Locked_Aud_Clearbuff(void)
     s_submitted = s_accepted = s_zero_accepts = s_partial_accepts = 0;
     s_stats_launches = s_pending_services = 0;
     s_backpressure_waits = 0;
-    s_wait_space = 0;
     s_running = 0;
     s_play_requested = 0;
 }

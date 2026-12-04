@@ -195,7 +195,6 @@ Bool MainLoopProcess()
 #if SNDBG_LOG
     const Uint32 uStartVR = (Uint32)TestVRstart();
     g_DbgFrameReportCycles = 0;
-    DLogSetGameplay(bSnesAtStart && !_MainLoop_BlackScreen);
 #endif
 #if SNES_TARGET_PROFILE
     if (SnesTargetProfileIsEnabled())
@@ -205,9 +204,6 @@ Bool MainLoopProcess()
     Emu::System *fpsSystem = _pSystem;
     Uint32 fpsFrameBefore = (MainLoopFPSIsEnabled() && fpsSystem) ? fpsSystem->GetFrame() : 0;
     Uint32 fpsDrawnFrames = 0;
-    /* One asynchronous occupancy refresh early in the loop, before the
-       game mixer produces fresh PCM. Scanline service collects its reply.
-       Do not start another idle request at the end of the frame. */
     Aud_Service();
     NetPlayRPCInputT NetInput;
 
@@ -490,15 +486,7 @@ Bool MainLoopProcess()
 	   visible before a synchronous SRAM write begins. */
 	_MenuRuntimeUpdate();
 
-#if SNDBG_LOG
-    // Deliver pending audio first, and use pre-flip slack for serial output.
-    Aud_ServicePending();
-    const Uint32 uLogPumpStart = ProfCtrGetCycle();
-    DLogPumpGameplay();
-    g_DbgFrameReportCycles += ProfCtrGetCycle() - uLogPumpStart;
-    Aud_ServicePending();
-#endif
-    MainLoopRender();
+	MainLoopRender();
     if (MainLoopFPSIsEnabled())
         MainLoopFPSFinish(!_bMenu && fpsSystem && _pSystem == fpsSystem &&
             !_MainLoop_BlackScreen, fpsStart,
@@ -662,10 +650,6 @@ Bool MainLoopProcess()
                 (unsigned)window.uMinWork,
                 (unsigned)((window.uLoop - window.uFlip) / window.nFrames),
                 (unsigned)window.uMaxWork);
-            unsigned logPending, logHighwater, logForced;
-            DLogGetGameplayStats(&logPending, &logHighwater, &logForced);
-            DLog("[ps2-log-drain] pending/highwater/forced=%u/%u/%u",
-                 logPending, logHighwater, logForced);
             AudOutputStatsT audio;
             if (Aud_GetOutputStats(&audio)) {
                 DLog("[ps2-audio] session=%u ee/io=%u/%u underruns=%u silent=%u backpressure=%u missed-refills=%u",
@@ -697,7 +681,6 @@ Bool MainLoopProcess()
        DLog() itself only appends to RAM; this is the single gameplay-time
        storage write point, in blocks of at least 64 KiB. */
     DLogCapturePump();
-    if (MainLoopGetSystemAction() != MAINLOOP_SYSTEM_NONE) DLogSetGameplay(0);
 #endif
 
     return MainLoopGetSystemAction() == MAINLOOP_SYSTEM_NONE ? TRUE : FALSE;

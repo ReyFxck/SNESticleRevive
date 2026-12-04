@@ -2634,8 +2634,6 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 #endif
 	SNTARGET_BEGIN(_targetMix);
 	m_SpcDspMixer.Mix(pSound);
-	/* Give fresh PCM a chance to complete before diagnostic/report work. */
-	if (pSound) pSound->ServicePending();
 	SNTARGET_END(Mix, _targetMix);
 #if SNDBG_LOG
 	g_TmgCycMix += ProfCtrGetCycle() - _tMix;
