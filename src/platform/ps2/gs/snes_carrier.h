@@ -24,11 +24,13 @@
    then expand to the old RGBA32 carrier; two identical dots are exact. */
 static inline u32 SnesCarrierCollapsePair(u32 packed)
 {
-    unsigned a = packed & 0xffffu, b = packed >> 16;
-    unsigned r = ((a & 31u) + (b & 31u)) >> 1;
-    unsigned g = (((a >> 5) & 31u) + ((b >> 5) & 31u)) >> 1;
-    unsigned bl = (((a >> 10) & 31u) + ((b >> 10) & 31u)) >> 1;
-    return 0x80000000u | (r << 3) | (g << 11) | (bl << 19);
+    const unsigned a = packed & 0xffffu, b = packed >> 16;
+    // R/B have a five-bit gap, so both five-bit averages can be
+    // computed in one integer lane pair without cross-channel carry.
+    const unsigned rb = (((a & 0x7c1fu) + (b & 0x7c1fu)) >> 1) & 0x7c1fu;
+    const unsigned g = (((a & 0x03e0u) + (b & 0x03e0u)) >> 1) & 0x03e0u;
+    return 0x80000000u | ((rb & 31u) << 3) |
+        (g << 6) | ((rb & 0x7c00u) << 9);
 }
 
 static inline void SnesCarrierFinishHires(u32 *row)

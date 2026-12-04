@@ -130,11 +130,6 @@ extern "C" void DLog(const char *fmt, ...);
    runs, so the same layout remains valid for 480i and 1080i. */
 #define MAINLOOP_VRAM_FRAME_ALIGN   8192U
 #define MAINLOOP_OUT_TEX_BYTES      (256U * 256U * 4U)
-/* Highest blender address is base + 0x200 TBP (temporary 256px RGBA
-   surface). Reserve through +0x280 TBP so the complete GS page span is
-   private to the blender. */
-#define MAINLOOP_BLEND_VRAM_BYTES   (0x280U * 256U)
-
 static Uint32 s_FontTexTBP  = 0;
 static Uint32 s_CoverTexTBP = 0;
 static Uint32 s_UiIconsTexTBP = 0;
@@ -151,7 +146,6 @@ static Bool _MainLoopAllocVideoVram(void)
 	Uint32 fontTBP;
 	Uint32 coverTBP;
 	Uint32 uiIconsTBP;
-	Uint32 blenderTBP;
 
 	outTBP = GSK_VramAllocTBP(
 		_MainLoopAlignVramBytes(MAINLOOP_OUT_TEX_BYTES));
@@ -161,31 +155,26 @@ static Bool _MainLoopAllocVideoVram(void)
 		_MainLoopAlignVramBytes(CoverGetVramSize()));
 	uiIconsTBP = GSK_VramAllocTBP(
 		_MainLoopAlignVramBytes(UiIconsGetVramSize()));
-	blenderTBP = GSK_VramAllocTBP(
-		_MainLoopAlignVramBytes(MAINLOOP_BLEND_VRAM_BYTES));
 
 	/* Address zero is reserved for the first framebuffer, so every user
 	   allocation must be non-zero. A zero here means gsKit rejected the
 	   request because the 4 MiB GS VRAM budget was exhausted. */
-	if (!outTBP || !fontTBP || !coverTBP || !uiIconsTBP || !blenderTBP)
+	if (!outTBP || !fontTBP || !coverTBP || !uiIconsTBP)
 	{
 		_MainLoop_uOutTexTBP  = 0;
-		_MainLoop_uBlenderTBP = 0;
 		s_FontTexTBP = s_CoverTexTBP = s_UiIconsTexTBP = 0;
 		printf("[video] GS VRAM allocation failed\n");
 		return FALSE;
 	}
 
 	_MainLoop_uOutTexTBP  = outTBP;
-	_MainLoop_uBlenderTBP = blenderTBP;
 	s_FontTexTBP          = fontTBP;
 	s_CoverTexTBP         = coverTBP;
 	s_UiIconsTexTBP       = uiIconsTBP;
 
-	printf("[video] VRAM TBP out=%04X font=%04X cover=%04X icons=%04X blend=%04X\n",
+	printf("[video] VRAM TBP out=%04X font=%04X cover=%04X icons=%04X\n",
 	       (unsigned)outTBP, (unsigned)fontTBP,
-	       (unsigned)coverTBP, (unsigned)uiIconsTBP,
-	       (unsigned)blenderTBP);
+	       (unsigned)coverTBP, (unsigned)uiIconsTBP);
 	return TRUE;
 }
 

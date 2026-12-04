@@ -1,3 +1,27 @@
+# Production raw compositor (2026-12-04)
+
+The visually confirmed CPU-all-rows path (formerly raster probe 2) is now
+the only PS2 compositor in every build. Settings no longer expose a raster
+selector and L3+R3 no longer changes the rendering path. 480i/240p/1080i and
+independent viewport behavior are unchanged. Historical sections below
+describe previous experiments only, not current options.
+
+Passive diagnostics remain: raster coverage, GIF submissions, frame geometry,
+field/flip samples, GS timing and CPU/HDMA/PPU timing. The legacy numeric
+mode/producer fields are both 2 for log-parser compatibility. Expect 75
+raw submissions for 224 contiguous lines, or 80 for 239; no indexed/math
+submissions. Deep builds sample the first raw staging row before submission
+and after GIF completion (not a GS VRAM readback).
+
+The old GS palette/attribute/intermediate textures are no longer reserved
+(160 KiB returned to GS VRAM). Native-hires rows now join ordinary batches;
+forced blank retains raw zero-filled rows. No change to SNES bus timing,
+scanout registers or final game scaling. The new exclusive timing line
+reports CPU and HDMA time minus their nested PPU sync; those percentages
+are not an exhaustive disjoint breakdown of every CPU subsystem.
+
+---
+
 # PS2 raster isolation and GS fill experiment
 
 Base: 3180563 (main). No changes to SNES timing, video mode, menu

@@ -54,23 +54,11 @@ extern int g_GskDispOffY;     /* vertical display offset   (0 = centred) */
 extern int g_GskOverscan;     /* 0..100 shrink of the display area (0 = none) */
 extern int g_GskWidescreen;   /* 0 = 4:3, 1 = safe mode-specific 16:9           */
 extern int g_GskTextureFilter;/* 0 = nearest/sharp, 1 = linear/smooth           */
-/* Volatile diagnostic modes, only selectable in diagnostic builds. */
-#define GSK_PROBE_NORMAL 0
-#define GSK_PROBE_SINGLE 1
-#define GSK_PROBE_DIRECT 2
-#define GSK_PROBE_RULER 3
-#define GSK_PROBE_PATTERN 4
-#define GSK_PROBE_BORDERS 5
-#define GSK_PROBE_FIXED_XY 6
-#define GSK_PROBE_COUNT 7
-extern int g_GskRasterProbe;
+/* Passive diagnostics of the production raw carrier. */
 void GSK_RasterBegin(void);
 void GSK_RasterSubmit(int first, unsigned count, unsigned kind);
 void GSK_RasterEnd(void);
 void GSK_RasterReport(unsigned first, unsigned count);
-void GSK_RasterPattern(Uint32 tbp, Uint32 width, Uint32 psm);
-void GSK_RasterRuler(unsigned first, unsigned lines);
-void GSK_ResetFrameForScreen(unsigned first, unsigned lines);
 extern int g_GskScanlines;    /* 0 = off, 1 = translucent scanline overlay      */
 
 /* Menu/game transition marker. Does not change scanout or UI transform. */

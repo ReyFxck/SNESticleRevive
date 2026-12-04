@@ -39,11 +39,7 @@ extern "C" {
 extern Char _SramPath[256];
 extern TextureT _OutTex;
 
-#if SNDBG_LOG
-#define VIDEO_ITEM_COUNT 25
-#else
 #define VIDEO_ITEM_COUNT 24
-#endif
 
 /* Persistence                                                         */
 
@@ -564,22 +560,11 @@ static const Int32 _VideoItemY[] =
 	182, 194, 206,                          /* Audio */
 	236, 248, 260, 272,                     /* Performance */
 	302, 314, 326, 338, 350, 362           /* Storage */
-#if SNDBG_LOG
-    , 392                                  /* Raster diagnostics */
-#endif
 };
 
 #define VIDEO_VIEW_TOP   34
 #define VIDEO_VIEW_BOTTOM 181
-#if SNDBG_LOG
-#define VIDEO_CONTENT_H 404
-static const char *const _RasterModes[GSK_PROBE_COUNT] = {
-    "0 Normal", "1 Single row", "2 CPU all rows", "3 GS ruler",
-    "4 Test pattern", "5 Border clear", "6 GS fixed XY"
-};
-#else
 #define VIDEO_CONTENT_H 374
-#endif
 
 static Int32 _VideoScrollForSelection(Int32 sel)
 {
@@ -792,11 +777,6 @@ void CVideoScreen::Draw()
 	_VideoRow(VIDEO_VIEW_TOP + _VideoItemY[23] - scroll, 23, m_iSelect,
 	          I18nGetText(I18N_SMB_NETWORK), I18nTranslate(SmbGetStatusText()));
 
-#if SNDBG_LOG
-    _VideoSection(VIDEO_VIEW_TOP + 378 - scroll, "GS Diagnostic");
-    _VideoRow(VIDEO_VIEW_TOP + _VideoItemY[24] - scroll, 24, m_iSelect,
-              "Raster probe", _RasterModes[g_GskRasterProbe]);
-#endif
 
 	UiChromeScroll(scroll > 0,
 	               scroll < VIDEO_CONTENT_H - (VIDEO_VIEW_BOTTOM - VIDEO_VIEW_TOP),
@@ -830,7 +810,6 @@ static void _VideoResetDefaults()
 	g_GskDispOffY = 0;
 	g_GskTextureFilter = 0;
 	g_GskScanlines = 0;
-    g_GskRasterProbe = GSK_PROBE_NORMAL;
 	MainLoopFPSSetMode(MAINLOOP_FPS_OFF);
     MainLoopFPSSetColor(0);
 	SnesTargetProfileSetEnabled(FALSE);
@@ -1042,12 +1021,6 @@ void CVideoScreen::Input(Uint32 buttons, Uint32 trigger)
 		case 22:
 			HostFsSupportSetEnabled(!HostFsSupportIsEnabled());
 			break;
-#if SNDBG_LOG
-        case 24:
-            g_GskRasterProbe = (g_GskRasterProbe + dir + GSK_PROBE_COUNT) % GSK_PROBE_COUNT;
-            DLog("[raster-mode] %d %s (menu)", g_GskRasterProbe, _RasterModes[g_GskRasterProbe]);
-            break;
-#endif
 		case 23:
 			if (SmbSupportIsEnabled())
 			{

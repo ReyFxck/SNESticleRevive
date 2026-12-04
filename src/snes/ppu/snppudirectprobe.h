@@ -148,8 +148,8 @@ static inline Uint32 SnesPPUProbePackedMath(Uint32 a, Uint32 b, bool half)
 struct SnesPPUProbeFixedCache
 {
     Uint32 effect;
-    Uint32 key[256];
-    Uint32 pixel[256];
+    Uint32 key[512];
+    Uint32 pixel[512];
     void Reset() { effect = 0xffffffffu; }
     void Prepare(Uint32 fixedColor, unsigned intensity, bool subtract, bool carrier16)
     {
@@ -157,7 +157,7 @@ struct SnesPPUProbeFixedCache
                    (Uint32(subtract) << 28) | (Uint32(carrier16) << 29);
         if (e == effect) return;
         effect = e;
-        for (unsigned i=0;i<256;++i) key[i] = 0xffffffffu;
+        for (unsigned i=0;i<512;++i) key[i] = 0xffffffffu;
     }
 };
 
@@ -166,7 +166,7 @@ static inline Uint32 SnesPPUProbeFixedPixel(SnesPPUProbeFixedCache *cache,
     unsigned index, Uint32 source, Uint32 fixedColor, bool half,
     unsigned brightness)
 {
-    unsigned slot = (index & 127u) | (half ? 128u : 0u);
+    unsigned slot = (index & 255u) | (half ? 256u : 0u);
     if (cache && cache->key[slot] == source) return cache->pixel[slot];
     Uint32 rgba = SnesPPUProbeUnpack(
         SnesPPUProbePackedMath<Subtract>(source, fixedColor, half));
@@ -227,6 +227,22 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                     out[x+j] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16>(
                         cache,index,packed[index],fixedColor,true,brightness);
                 }
+            continue;
+        }
+        if (!FixedSub && m == 255 && b == 255 && (h == 0 || h == 255))
+        {
+            // Uniform subscreen math: decode only the actual palette indices.
+            // Sub index zero still selects fixed color, as in the scalar path.
+            const bool half = h != 0;
+            for (unsigned j=0;j<8;++j)
+            {
+                const unsigned si = sub[x+j];
+                Uint32 rgba = SnesPPUProbeUnpack(
+                    SnesPPUProbePackedMath<Subtract>(packed[main[x+j]],
+                        si ? packed[si] : fixedColor, half));
+                if (!FullIntensity) rgba = SnesPPUProbeScale(rgba, brightness);
+                out[x+j] = SnesPPUProbeCarrier(rgba, Carrier16);
+            }
             continue;
         }
         for (unsigned j = 0; j < 8; ++j, ++x)

@@ -247,14 +247,18 @@ public:
     }
     /* The caller has verified the canonical bus mapping and HBlank.
        Do not pass queued writes or render the current line early. */
-    _INLINE Bool TryWriteCGADDAfterSync(Uint32 line, Uint8 data)
+    _INLINE void WriteCGADDAlreadySynced(Uint8 data)
     {
-        if (NeedsSync(line)) return FALSE;
 #if SNDBG_DEEP
         Write8(0x2121, data); // preserve per-port tracing
 #else
         m_Regs.cgadd.w = (Uint16)data << 1;
 #endif
+    }
+    _INLINE Bool TryWriteCGADDAfterSync(Uint32 line, Uint8 data)
+    {
+        if (NeedsSync(line)) return FALSE;
+        WriteCGADDAlreadySynced(data);
         return TRUE;
     }
 	void                    Sync(Uint32 uLine);

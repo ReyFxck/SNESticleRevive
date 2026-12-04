@@ -2950,6 +2950,11 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_DbgHDMAPairedWrites, (unsigned)g_DbgHDMACGADDFastBytes, (unsigned)g_DbgHDMAGroupBytes,
                 (unsigned)g_DbgPPUQueueOnlySyncs,
                 (unsigned)(g_DbgPPUQueueOnlyTicks / g_TmgWinFrames));
+            DLog("[snes-perf-exclusive] cpu-no-ppu=%u%% hdma-no-ppu=%u%% cpu-ppu-sync=%u%% hdma-ppu-sync=%u%%",
+                (unsigned)(cpuNoSync * 100u / sum),
+                (unsigned)(hdmaNoSync * 100u / sum),
+                (unsigned)(g_TmgWinSumCPUSync * 100u / sum),
+                (unsigned)(g_TmgWinSumHDMASync * 100u / sum));
 			DLog("[snes-render] bg+compose=%u%% mode7=%u%% obj=%u%% blend=%u%% dsp=%u/%u hirq=%d..%d n=%u rearm/instant=%u/%u",
 				(unsigned)pPPUOther, (unsigned)pM7, (unsigned)pObj,
 				(unsigned)pBlend,

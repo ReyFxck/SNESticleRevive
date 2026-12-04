@@ -52,7 +52,6 @@ int g_GskDispOffY  = 0;
 int g_GskOverscan  = 0;   /* 0..100 shrink of display area */
 int g_GskWidescreen = 0;  /* 0 = 4:3, 1 = safe 16:9 presentation */
 int g_GskTextureFilter = 0; /* 0 = nearest/sharp, 1 = linear/smooth */
-int g_GskRasterProbe = 0;
 int g_GskScanlines = 0;     /* 0 = off, 1 = translucent scanline overlay */
 static int _gsk_vck         = 4;   /* display-offset VCK units            */
 static int _gsk_fb_width    = 640; /* active FB width                     */
@@ -495,9 +494,7 @@ static ScreenBlitRect _GskScreenRect(GSGLOBAL *gs, unsigned width, unsigned firs
     return ScreenBlitGeometryViewport(v.x, v.y, v.width, v.height, width, first, lines);
 }
 
-void GSK_ResetFrame(void) { GSK_ResetFrameForScreen(0, 0); }
-
-void GSK_ResetFrameForScreen(unsigned first, unsigned lines)
+void GSK_ResetFrame(void)
 {
     GSGLOBAL *gs;
     u64 *p_data;
@@ -586,22 +583,7 @@ void GSK_ResetFrameForScreen(unsigned first, unsigned lines)
     {
         u8 previous_alpha = gs->PrimAlphaEnable;
         gs->PrimAlphaEnable = GS_SETTING_OFF;
-#if SNDBG_LOG
-        if (g_GskRasterProbe == GSK_PROBE_BORDERS && lines && lines <= 240 && first <= 256 - lines)
-        {
-            ScreenBlitRect r = _GskScreenRect(gs, 256, first, lines);
-            RasterRect inner = {r.x, r.y, r.x + r.width, r.y + r.height};
-            RasterRect borders[4];
-            unsigned n = RasterBorders(borders, gs->Width, gs->Height, inner);
-            for (unsigned i = 0; i < n; ++i)
-                gsKit_prim_sprite(gs, borders[i].x0, borders[i].y0,
-                                  borders[i].x1, borders[i].y1, 0, 0x3f80000080000000ULL);
-        }
-        else
-#else
-        (void)first; (void)lines;
-#endif
-            gsKit_clear(gs, 0);
+        gsKit_clear(gs, 0);
         gs->PrimAlphaEnable = previous_alpha;
     }
 }
@@ -693,14 +675,13 @@ void *GSK_AsUncached(void *ptr)
 static RasterTrace _raster;
 static unsigned _rasterSerial, _rasterReported, _rasterLastMissing, _rasterLastDuplicate, _rasterLastInvalid;
 static unsigned _rasterLastLines;
-static int _rasterLastMode = -1, _rasterProducerMode;
 static unsigned _rasterLastLog;
 static int _rasterLayoutValid;
 static int _rasterLastGeometry[14];
 static unsigned _rasterWindowFrames, _rasterWindowBad, _rasterWindowMaxMissing, _rasterWindowMaxDuplicate;
 static int _rasterWindowFirstMissing = -1;
 
-void GSK_RasterBegin(void) { RasterTraceReset(&_raster); _rasterProducerMode = g_GskRasterProbe; }
+void GSK_RasterBegin(void) { RasterTraceReset(&_raster); }
 void GSK_RasterSubmit(int first, unsigned count, unsigned kind)
 { RasterTraceMark(&_raster, first, count, kind); }
 void GSK_RasterEnd(void) { ++_rasterSerial; }
@@ -719,13 +700,13 @@ void GSK_RasterReport(unsigned first, unsigned count)
     if (c.duplicate > _rasterWindowMaxDuplicate) _rasterWindowMaxDuplicate = c.duplicate;
     int changed = c.missing != _rasterLastMissing || c.duplicate != _rasterLastDuplicate ||
         _raster.invalid != _rasterLastInvalid || count != _rasterLastLines;
-    if (g_GskRasterProbe != _rasterLastMode || _rasterSerial % 120 == 0 ||
+    if (!_rasterLastLog || _rasterSerial % 120 == 0 ||
         (changed && _rasterSerial - _rasterLastLog >= 15))
     {
         ScreenBlitRect r = _GskScreenRect(gs, 256, first, count);
         _rasterLastLog = _rasterSerial;
         DLog("[raster] frame=%u mode=%d producer=%d visible=%u+%u missing=%u first=%d dup=%u first=%d invalid=%u",
-             _rasterSerial, g_GskRasterProbe, _rasterProducerMode, first, count, c.missing, c.firstMissing,
+             _rasterSerial, 2, 2, first, count, c.missing, c.firstMissing,
              c.duplicate, c.firstDuplicate, _raster.invalid);
         DLog("[raster-gif] submits math/direct/raw/black=%u/%u/%u/%u rows=%u/%u/%u/%u",
             _raster.submits[0], _raster.submits[1], _raster.submits[2], _raster.submits[3],
@@ -752,55 +733,8 @@ void GSK_RasterReport(unsigned first, unsigned count)
         _rasterWindowFrames = _rasterWindowBad = _rasterWindowMaxMissing = _rasterWindowMaxDuplicate = 0;
         _rasterWindowFirstMissing = -1;
         _rasterLastMissing=c.missing; _rasterLastDuplicate=c.duplicate; _rasterLastInvalid=_raster.invalid;
-        _rasterLastLines=count; _rasterLastMode=g_GskRasterProbe;
+        _rasterLastLines=count;
     }
 }
 
-/* Known row colors, independent of SNES PPU. Marker every 8/16 rows. */
-static unsigned _RasterColor(unsigned y)
-{
-    if (!(y & 15u)) return 0x8000f000u;
-    if (!(y & 7u)) return 0x8000a0f0u;
-    return (y & 1u) ? 0x80202020u : 0x80e0e0e0u;
-}
-void GSK_RasterPattern(Uint32 tbp, Uint32 width, Uint32 psm)
-{
-    /* Diagnostic only, one carrier-sized EE buffer, no extra GS VRAM. */
-    static unsigned int pattern[256*256] __attribute__((aligned(64)));
-    static unsigned lastWidth, lastPsm;
-    if (!((width == 256 && psm == GS_PSMCT32) || (width == 512 && psm == GS_PSMCT16))) return;
-    if (lastWidth != width || lastPsm != psm)
-    {
-        for (unsigned y=0; y<256; ++y)
-        {
-            unsigned c = _RasterColor(y);
-            if (psm == GS_PSMCT16) {
-                unsigned v = ((c>>3)&31u)|((c>>6)&0x3e0u)|((c>>9)&0x7c00u)|0x8000u;
-                c = v | (v << 16);
-            }
-            for (unsigned x=0;x<256;++x) pattern[y*256+x]=c;
-        }
-        lastWidth=width; lastPsm=psm;
-    }
-    GPPrimUploadTexture(tbp, width, 0, 0, psm, pattern, width, 256);
-}
-
-void GSK_RasterRuler(unsigned first, unsigned lines)
-{
-    GSGLOBAL *gs = _pGsGlobal;
-    if (!gs || !lines || lines > 240 || first > 256-lines) return;
-    ScreenBlitRect r = _GskScreenRect(gs, 256, first, lines);
-    int x0 = RasterClamp(r.x + r.width * 7 / 8, gs->Width);
-    int x1 = RasterClamp(r.x + r.width, gs->Width);
-    u8 previous = gs->PrimAlphaEnable;
-    gs->PrimAlphaEnable = GS_SETTING_OFF;
-    for (unsigned y=0;y<lines;++y)
-    {
-        int y0 = RasterClamp(r.y + (int)(y * r.height / lines), gs->Height);
-        int y1 = RasterClamp(r.y + (int)((y+1) * r.height / lines), gs->Height);
-        if (x0 < x1 && y0 < y1)
-            gsKit_prim_sprite(gs,x0,y0,x1,y1,10,0x3f80000000000000ULL | _RasterColor(first+y));
-    }
-    gs->PrimAlphaEnable = previous;
-}
 #endif

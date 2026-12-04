@@ -52,6 +52,17 @@ static void test_snes_carrier(void)
     }
     assert(SnesCarrierCollapsePair(0x7fff0000u) == 0x80787878u);
     assert(SnesCarrierCollapsePair(0x001f7c00u) == 0x80780078u);
+    unsigned pairSeed=0x12345678u;
+    for (unsigned i=0;i<65536;++i)
+    {
+        pairSeed=pairSeed*1664525u+1013904223u;
+        unsigned a=pairSeed&0xffffu, b=pairSeed>>16;
+        unsigned r=((a&31u)+(b&31u))>>1;
+        unsigned g=(((a>>5)&31u)+((b>>5)&31u))>>1;
+        unsigned bl=(((a>>10)&31u)+((b>>10)&31u))>>1;
+        assert(SnesCarrierCollapsePair(pairSeed)==(0x80000000u|(r<<3)|(g<<11)|(bl<<19)));
+    }
+
     u32 row[258];
     row[0] = 0x12345678u;
     row[257] = 0x87654321u;

@@ -1119,6 +1119,59 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
 	nBytes = _SNDma_HDMABytes[uMode];
 	pTransfer = _SNDma_MDMATransfer[uMode];
 
+    /* Common raster gradients use a complete CGADD/CGDATA group (modes
+       3/7), or two CGDATA bytes (2/6). Once the PPU barrier is satisfied,
+       a canonical mapped transfer wholly in HBlank cannot enqueue any
+       new work. Check the shared guards once, still applying each byte
+       and its clock debit in bus order. Never bypass a required Sync. */
+#if SNPPU_WRITEQUEUE
+    const Bool cgPair = pChan->bbadx == 0x22 && (uMode == 2 || uMode == 6);
+    const Bool cgGroup = pChan->bbadx == 0x21 && (uMode == 3 || uMode == 7);
+    if (!(pChan->dmapx & 0x80) && (cgPair || cgGroup) &&
+        m_pPPU && m_pCanonicalPPUWrite)
+    {
+        const SNCpuBankT &b = m_pCPU->Bank[0x2122u >> SNCPU_BANK_SHIFT];
+        const Int32 clock = SNCPUGetCounter(m_pCPU, SNCPU_COUNTER_LINE);
+        if (!b.bRAM && b.pWriteTrapFunc == m_pCanonicalPPUWrite &&
+            clock >= 1096 && clock <= 1360 - (Int32)((nBytes-1)*SNCPU_CYCLE_SLOW) &&
+            !m_pPPU->NeedsSync(uLine))
+        {
+            Uint16 *off = (pChan->dmapx & 0x40) ? &pChan->dasx : &pChan->a2ax;
+            const Uint32 bank = (Uint32)((pChan->dmapx & 0x40) ?
+                pChan->dasbx : pChan->a1bx) << 16;
+            const Uint32 addr = bank | *off;
+            if ((addr & SNCPU_BANK_MASK) <= SNCPU_BANK_MASK - (nBytes-1))
+            {
+                const Uint8 *mem = m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
+                Bool allowed = mem != NULL;
+                for (Uint32 i=0;allowed && i<nBytes;++i)
+                    allowed = !IsABusForbidden(addr+i);
+                if (allowed)
+                {
+                    for (Uint32 i=0;i<nBytes;++i)
+                    {
+                        const Uint8 data = mem[addr+i];
+                        m_pCPU->uOpenBus = data;
+                        if (cgGroup && i<2) m_pPPU->WriteCGADDAlreadySynced(data);
+                        else m_pPPU->WriteCGDATA(data);
+                        ++*off;
+                        ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
+                    }
+#if SNDBG_LOG
+                    g_DbgHDMACGRAMBytes += 2;
+                    g_DbgHDMACGRAMFastBytes += 2;
+                    if (cgGroup) {
+                        g_DbgHDMACGADDFastBytes += 2;
+                        g_DbgHDMAOtherBytes += 2;
+                    }
+#endif
+                    return;
+                }
+            }
+        }
+    }
+#endif
+
     /* Modes 2 and 6 write twice to the same B-bus port. In the CGRAM
        case the generic loop would reject the queue fast path twice anyway.
        Keep each read/write and its clock debit separate: the second byte

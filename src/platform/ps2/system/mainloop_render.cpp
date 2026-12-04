@@ -419,18 +419,10 @@ void MainLoopRender()
         if (lines != 224 && lines != 239) lines = 224;
     }
 #if SNDBG_LOG
-    const Bool rasterGame = !_bMenu && !_MainLoop_BlackScreen && snesCarrier;
-    if (rasterGame)
-    {
+    if (!_bMenu && !_MainLoop_BlackScreen && snesCarrier)
         GSK_RasterReport(firstLine, lines);
-        if (g_GskRasterProbe == GSK_PROBE_PATTERN)
-            GSK_RasterPattern(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat);
-    }
-    if (rasterGame && g_GskRasterProbe == GSK_PROBE_BORDERS)
-        GSK_ResetFrameForScreen(firstLine, lines);
-    else
 #endif
-        GSK_ResetFrame();
+    GSK_ResetFrame();
 
     // render frame
     GPPrimDisableZBuf();
@@ -488,9 +480,6 @@ void MainLoopRender()
         /* The carrier dimensions and visible rows belong to the game,
            not the UI. The backend computes an independent destination. */
         Uint32 shade = (Uint32)(fColor * 128.0f);
-#if SNDBG_LOG
-        if (rasterGame && g_GskRasterProbe == GSK_PROBE_PATTERN) shade = 128;
-#endif
         GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
                        _OutTex.eFilter, firstLine, lines,
                        shade | (shade << 8) | (shade << 16) | (0x80u << 24),
@@ -499,11 +488,6 @@ void MainLoopRender()
         PolyBlend(TRUE);
     }
 
-#if SNDBG_LOG
-    if (rasterGame && (g_GskRasterProbe == GSK_PROBE_RULER ||
-                       g_GskRasterProbe == GSK_PROBE_PATTERN))
-        GSK_RasterRuler(firstLine, lines);
-#endif
 
     if (!_bMenu)
     {

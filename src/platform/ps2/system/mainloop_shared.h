@@ -128,7 +128,6 @@ extern AudMixBuffer *_AudMix;
    gsKit is not the active backend (non-PS2 builds), in which case
    any consumer falls back to the legacy hardcoded layout. */
 extern Uint32 _MainLoop_uOutTexTBP;
-extern Uint32 _MainLoop_uBlenderTBP;
 #ifdef DEBUG
 extern CWavFile _WavFile;
 #endif

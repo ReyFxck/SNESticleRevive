@@ -197,6 +197,37 @@ static void CheckRegionMemo()
     std::printf("Region memo: %u exact comparisons, %u writes outside region\n",cases,outside);
 }
 
+static void CheckBulkInvalidation()
+{
+    SnesPPUVramStampT actual, expected;
+    Uint32 seed = 0x90210u;
+    for (unsigned trial=0; trial<4096; ++trial)
+    {
+        seed = seed * 1664525u + 1013904223u;
+        const Uint32 start = seed & 0xffffu;
+        const Uint32 count = trial % 31u == 0 ? 0x8000u :
+            (trial % 3u == 0 ? (seed & 2047u) : ((seed >> 16) & 63u));
+        actual.Invalidate(start,count);
+        if (count)
+        {
+            ++expected.uEpoch;
+            for (Uint32 j=0;j<count;++j)
+            {
+                const Uint32 a = (start+j)&0x7fffu;
+                expected.uPages[a>>10] = expected.uEpoch;
+                expected.uBlocks[a>>4] = expected.uEpoch;
+                expected.uChunks32[a>>5] = expected.uEpoch;
+            }
+        }
+        Check(actual.uEpoch==expected.uEpoch &&
+              !memcmp(actual.uPages,expected.uPages,sizeof actual.uPages) &&
+              !memcmp(actual.uBlocks,expected.uBlocks,sizeof actual.uBlocks) &&
+              !memcmp(actual.uChunks32,expected.uChunks32,sizeof actual.uChunks32),
+              "bulk invalidation matches per-word oracle");
+    }
+    std::puts("VRAM stamp bulk invalidation: 4096 range/wrap comparisons");
+}
+
 int main()
 {
 	SnesBGInfoT info = {};
@@ -222,6 +253,7 @@ int main()
 	Check(stamps.GetBGGeneration(0, 5, &info) == 0, "wrap discards old page epochs");
 	info.uChrAddr = 0x6000;
 	Check(stamps.GetBGGeneration(0, 5, &info) == 1, "changed dependency region is re-evaluated");
+	CheckBulkInvalidation();
 	CheckFetchCoverage();
 	CheckFineBGLineDependencies();
 	CheckFastStampEquivalence();

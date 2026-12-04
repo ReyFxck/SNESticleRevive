@@ -761,7 +761,6 @@ static Bool bPrint = TRUE;
    allocated via gsKit's VRAM allocator in MainLoopInit() after the
    mode-specific framebuffers. A zero address is a fatal boot-time VRAM
    allocation failure, so MainLoopInit() never reaches this renderer then. */
-extern Uint32 _MainLoop_uBlenderTBP;
 extern Uint32 _MainLoop_uOutTexTBP;
 static SNPPUBlendGS *_Blend;
 
@@ -794,7 +793,7 @@ void SnesPPURender::BeginRender(CRenderSurface *pTarget)
 #if CODE_PLATFORM == CODE_PS2
 	if (!_Blend)
 	{
-		_Blend = new SNPPUBlendGS(_MainLoop_uBlenderTBP,
+		_Blend = new SNPPUBlendGS(
 		                          _MainLoop_uOutTexTBP);
 	}
 	m_pBlend = _Blend;

@@ -280,22 +280,6 @@ void _MainLoopInputProcess(Uint32 buttons)
 
 	trigger = ((buttons ^ lastbuttons) & buttons);
 	lastbuttons = buttons;
-#if SNDBG_LOG
-    /* L3+R3 is separate from menu, quick-state and reset shortcuts. */
-    const Uint32 probeChord = PAD_L3 | PAD_R3;
-    if (!_bMenu && _pSnes && _pSystem == _pSnes &&
-        (buttons & probeChord) == probeChord && (trigger & probeChord))
-    {
-        static const char *const names[] = {
-            "Normal", "Single row", "CPU all rows", "GS ruler",
-            "Test pattern", "Border clear", "GS fixed XY"
-        };
-        g_GskRasterProbe = (g_GskRasterProbe + 1) % GSK_PROBE_COUNT;
-        DLog("[raster-mode] %d %s", g_GskRasterProbe, names[g_GskRasterProbe]);
-        MainLoopStatusPrintf(90, "Raster: %s", names[g_GskRasterProbe]);
-        return;
-    }
-#endif
 
         if ((buttons & (PAD_L1 | PAD_L2 | PAD_R1 | PAD_R2 |
                     PAD_START | PAD_SELECT)) ==
