@@ -61,7 +61,8 @@ extern int g_GskTextureFilter;/* 0 = nearest/sharp, 1 = linear/smooth           
 #define GSK_PROBE_RULER 3
 #define GSK_PROBE_PATTERN 4
 #define GSK_PROBE_BORDERS 5
-#define GSK_PROBE_COUNT 6
+#define GSK_PROBE_FIXED_XY 6
+#define GSK_PROBE_COUNT 7
 extern int g_GskRasterProbe;
 void GSK_RasterBegin(void);
 void GSK_RasterSubmit(int first, unsigned count, unsigned kind);

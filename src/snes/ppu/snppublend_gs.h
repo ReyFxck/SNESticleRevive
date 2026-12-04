@@ -23,6 +23,9 @@ struct SNPPUDmaListT
 	Uint16      *pDirectRefCount;
 	Uint64      *pDirectUVEnd;
 	Uint64      *pDirectXYZEnd;
+    Uint64      *pOutXYZ[6];
+    unsigned    nOutSprites;
+    Bool        bFixedOutXY;
 
     Uint32      uPalAddr;
     Uint32      uInputAddr;
@@ -62,6 +65,15 @@ class SNPPUBlendGS : public ISNPPUBlend
 		SNPPU_SPARSE_PALETTE_LIST_QWORDS] _ALIGN(64);
 	Uint64 *m_pHiresTrxPos;
 	Bool m_bHiresDmaListReady;
+    Uint64 *m_pHiresTrxReg;
+    Uint16 *m_pHiresImageCount, *m_pHiresRefCount;
+    Uint32 m_nRawLines;
+    Int32 m_iRawFirstLine;
+    Bool m_bProbeLutReady;
+    Uint32 m_ProbeLut[256] _ALIGN(64);
+    void FlushRawLines();
+    Uint32 *BeginRawLine(Int32 iLine);
+    void EndRawLine();
 	Uint32 m_uPaletteDirty[8];
 	SnesPPUPaletteGroups m_PaletteGroups;
 	Uint32 m_nPaletteDirty;

@@ -49,6 +49,17 @@ int main()
     SnesPPUProbeCompose(out+1,index,sub,palette,0,0,0,0,false,false,15,false);
     assert(out[256]==0x80001020u);
     assert(out[0]==0x12345678 && out[257]==0x87654321);
+    Uint32 lut[256], reference[256];
+    for(unsigned i=0;i<256;++i) index[i]=(Uint8)i;
+    for(unsigned carrier=0;carrier<2;++carrier) {
+        SnesPPUProbeBuildLut(lut,palette,carrier!=0);
+        SnesPPUProbeFastDirect(out+1,index,lut);
+        SnesPPUProbeCompose(reference,index,sub,palette,0,0,0,0,
+                            false,false,15,carrier!=0);
+        for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+        assert(out[0]==0x12345678 && out[257]==0x87654321);
+    }
+    std::puts("fast palette LUT: both carrier formats, exact reference match PASS");
     std::puts("full CPU raster probe: color math, brightness, masks, carriers PASS");
     std::puts("direct carrier probe: 65536 colors, 256 CLUT indices, bounds PASS");
 }

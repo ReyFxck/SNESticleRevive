@@ -1,6 +1,6 @@
 # PS2 raster isolation and GS fill experiment
 
-Base: cb39e19 (main). No changes to SNES timing, video mode, menu
+Base: 3180563 (main). No changes to SNES timing, video mode, menu
 transform, audio, storage, or default screen sampling. Diagnostic
 ELFs (SNES_DIAGNOSTICS=1 or 2) cycle volatile modes with L3+R3
 (hold L3, tap R3). Release ELF has no diagnostic hotkey.
@@ -13,6 +13,7 @@ ELFs (SNES_DIAGNOSTICS=1 or 2) cycle volatile modes with L3+R3
 | 3 GS ruler | Normal game path, rightmost eighth drawn as physical GS sprites with alternating row colors |
 | 4 Test pattern | Deliberately replace game carrier with known rows, compare left textured portion and right GS sprite ruler |
 | 5 Border clear | Normal game path, experimental clear only outside the opaque game rectangle |
+| 6 GS fixed XY | Indexed GS renderer, constant XYOFFSET and absolute output sprite Y |
 
 Test on 480i, 4:3, nearest, scanlines OFF, default offset and overscan.
 For performance, compare mode 0 and 5 in identical scene, after status
@@ -86,3 +87,22 @@ or math rows. If only mode 1 solves it, isolate batching. If only mode 2
 solves it, investigate GS offscreen raster/texture state. If neither does,
 investigate earlier PPU layer composition, scroll/mosaic/HDMA and upload
 synchronization; clean ruler and pattern alone do not exclude all GS faults.
+
+
+## Fast raw path and fixed GS coordinates
+
+The reported CPU-all-rows run confirmed 224 raw rows, no indexed/math
+sprites, and visually correct output. Simple rows cost about 4910 measured
+cycles each and some 120-frame windows took about four seconds. Mode 2 now
+uses a native-index palette LUT for direct rows (invalidated on palette
+changes and frame begin), and uploads up to three contiguous raw rows per
+GIF chain (3 KiB, bounded by the lookup-table scratchpad region). Force
+blank joins the same batch. Native hires flushes pending batches first.
+
+Mode 6 retains the normal indexed GS rendering and moves output sprites
+using absolute Y instead of changing XYOFFSET. Both represent the same
+nominal destination rectangle; this tests the GS primitive path without
+changing CRT registers, scaling, SNES timing or palette math. Try mode 6
+first, then mode 2, and keep mode 0 as a reference. Mode 2 should report
+75 raw submissions for 224 uninterrupted rows (74 batches of three and
+one batch of two); native-hires boundaries can increase that count.

@@ -50,6 +50,9 @@ extern "C" {
    table. Their texture has 16 rows; batches stop at 12 rows before a
    hires/math boundary flushes them. No pending batch survives End() into the mixer. */
 #define SNPPU_DIRECT_BATCH_LINES 12u
+#define SNPPU_RAW_BATCH_LINES 3u
+typedef char SNPPURawBatchLayoutCheck[
+    (SNPPU_DMA_HIRES_OFFSET + SNPPU_RAW_BATCH_LINES * SNPPU_DMA_HIRES_BYTES <= PS2MEM_SNES_LOOKUP_OFFSET) ? 1 : -1];
 typedef char SNPPUDirectBatchLayoutCheck[
 	(SNPPU_DMA_HIRES_OFFSET + SNPPU_DIRECT_BATCH_LINES * 256u <=
 	 PS2MEM_SNES_LOOKUP_OFFSET) ? 1 : -1];
@@ -350,6 +353,7 @@ void SNPPUBlendGS::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint
 	if (pPal->Color32[uAddr] != uData)
 	{
 		pPal->Color32[uAddr] = uData;
+        m_bProbeLutReady = FALSE;
 		MarkPaletteEntryDirty(uAddr);
 	}
 }
@@ -361,6 +365,7 @@ void SNPPUBlendGS::UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 
 
 	PROF_ENTER("SNPPUBlendUpdatePalette");
 
+	m_bProbeLutReady = FALSE;
 	pPal->Color32[0] = SNPPUColorConvert15to32(pCGRam[0]);
 	for (iEntry=1; iEntry < 256; iEntry++)
 	{
@@ -553,7 +558,7 @@ Uint128 *SNPPUBlendGS::BuildSparsePaletteList(PaletteT *pPalette,
 
 static void _SNPPURenderTexLineWH(Int32 iDestLine, Int32 iSrcLine,
 	Uint32 RGBA, int abe, Int32 iDestWidth, Int32 iSrcWidth,
-	SNPPUDmaListT *pDirectList = NULL)
+	SNPPUDmaListT *pOutList = NULL)
 {
     int x1,x2,y1,y2;
     int u1,u2,v1,v2;
@@ -573,13 +578,16 @@ static void _SNPPURenderTexLineWH(Int32 iDestLine, Int32 iSrcLine,
     x2+=0x8000;
     y2+=0x8000;
 
-	if (pDirectList)
-	{
-		/* REGLIST: one qword tag, then six 64-bit register values. */
-		Uint64 *pTag = (Uint64 *)GSListGetUncachedPtr();
-		pDirectList->pDirectUVEnd = pTag + 6;
-		pDirectList->pDirectXYZEnd = pTag + 7;
-	}
+	if (pOutList)
+    {
+        /* REGLIST: tag (2 words), PRIM, RGBAQ, UV, XYZ, UV, XYZ. */
+        Uint64 *pTag = (Uint64 *)GSListGetUncachedPtr();
+        unsigned n = pOutList->nOutSprites++;
+        pOutList->pOutXYZ[2*n] = pTag + 5;
+        pOutList->pOutXYZ[2*n+1] = pTag + 7;
+        pOutList->pDirectUVEnd = pTag + 6;
+        pOutList->pDirectXYZEnd = pTag + 7;
+    }
     GSGifTagOpen(GIF_SET_TAG(1, 1, 0, 0, 1, 6), 0xF535310);
 
 	GSGifReg(GS_SET_PRIM(0x06, 0, 1, 0, abe, 0, 1, 0, 0));
@@ -598,7 +606,8 @@ static void _SNPPURenderTexLine(Int32 iDestLine, Int32 iSrcLine,
 	_SNPPURenderTexLineWH(iDestLine, iSrcLine, RGBA, abe, 256, 256);
 }
 
-static void _SNPPURenderLineW(Int32 iDestLine, int abe, Int32 iWidth)
+static void _SNPPURenderLineW(Int32 iDestLine, int abe, Int32 iWidth,
+    SNPPUDmaListT *pOutList = NULL)
 {
     int x1,x2,y1,y2;
 
@@ -612,6 +621,13 @@ static void _SNPPURenderLineW(Int32 iDestLine, int abe, Int32 iWidth)
     y1+=0x8000;
     y2+=0x8000;
 
+    if (pOutList)
+    {
+        Uint64 *pTag = (Uint64 *)GSListGetUncachedPtr();
+        unsigned n = pOutList->nOutSprites++;
+        pOutList->pOutXYZ[2*n] = pTag + 3;
+        pOutList->pOutXYZ[2*n+1] = pTag + 4;
+    }
     GSGifTagOpen(GIF_SET_TAG(1, 1, 0, 0, 1, 4), 0xF550);
 
 	GSGifReg(GS_SET_PRIM(0x06, 0, 0, 0, abe, 0, 1, 0, 0));
@@ -630,6 +646,7 @@ static void _SNPPURenderLine(Int32 iDestLine, int abe)
 void SNPPUBlendGS::Begin(CRenderSurface *pTarget)
 {
 	FlushDirectLines();
+    m_bProbeLutReady = FALSE;
 	m_nBlackLines = 0;
 #if SNDBG_LOG
 	_SNPPUGSDiagEnsureSession();
@@ -713,6 +730,7 @@ void SNPPUBlendGS::End()
 		return;
 	}
 
+	FlushRawLines();
 	FlushDirectLines();
 	FlushBlackLines();
 #if SNDBG_LOG
@@ -815,6 +833,8 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
 	pList->pAddSub = NULL;
 	pList->pIntensity = NULL;
 	pList->pXYOffset = NULL;
+    pList->nOutSprites = 0;
+    pList->bFixedOutXY = FALSE;
 
     // begin dma list
     GSListBegin(pList->Data, sizeof(pList->Data) / sizeof(Uint128), NULL);
@@ -993,10 +1013,10 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
     GSGifTagCloseAD();
 
     // render out32 = main32 * attrib
-    _SNPPURenderTexLineWH(0, 0, 0x80808080, 0, SNES_CARRIER_WIDTH, 256);
+    _SNPPURenderTexLineWH(0, 0, 0x80808080, 0, SNES_CARRIER_WIDTH, 256, pList);
 
     // render out16 += sub32 * attrib, scaled to the selected carrier width
-    _SNPPURenderTexLineWH(0, 1, 0x80808080, 1, SNES_CARRIER_WIDTH, 256);
+    _SNPPURenderTexLineWH(0, 1, 0x80808080, 1, SNES_CARRIER_WIDTH, 256, pList);
 
     /* Preserve the GS state left by the legacy chain even when brightness is
        full.  Only the mathematically redundant drawing primitive is omitted. */
@@ -1009,7 +1029,7 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
     if (bApplyIntensity)
     {
         // render out32 *= intensity
-        _SNPPURenderLineW(0, 1, SNES_CARRIER_WIDTH);
+        _SNPPURenderLineW(0, 1, SNES_CARRIER_WIDTH, pList);
     }
 
     // close current dma cnt
@@ -1024,19 +1044,28 @@ static void _SNPPUBlendBuildList(SNPPUDmaListT *pList,
 #if 1
 
 static void _SNPPUBlendSetParm(SNPPUDmaListT *pList, Int32 iLine,
-	Uint32 uFixedColor16, Bool bAddSub, Uint32 uIntensity,
-	Bool bDirectMain)
+    Uint32 uFixedColor16, Bool bAddSub, Uint32 uIntensity,
+    Bool bDirectMain)
 {
-	if (bDirectMain)
-	{
-		*pList->pXYOffset =
-			GS_SET_XYOFFSET(0x8000, 0x8000 - (iLine << 4));
-		__asm__ __volatile__ ("sync.l");
-		return;
-	}
-
+    const Bool fixedXY = g_GskRasterProbe == GSK_PROBE_FIXED_XY;
+    const Uint32 y = 0x8000 + (fixedXY ? (iLine << 4) : 0);
+    *pList->pXYOffset = GS_SET_XYOFFSET(0x8000,
+        fixedXY ? 0x8000 : 0x8000 - (iLine << 4));
+    if (fixedXY || pList->bFixedOutXY)
+    {
+        for (unsigned n = 0; n < pList->nOutSprites; ++n)
+        {
+            *pList->pOutXYZ[n*2] = GS_SET_XYZ(0x8000, y, 0);
+            *pList->pOutXYZ[n*2+1] = GS_SET_XYZ(SNES_CARRIER_XEND, y+16, 0);
+        }
+    }
+    pList->bFixedOutXY = fixedXY;
+    if (bDirectMain)
+    {
+        __asm__ __volatile__ ("sync.l");
+        return;
+    }
     *pList->pFixedColor = SNPPUColorConvert15to32(uFixedColor16);
-    *pList->pXYOffset   = GS_SET_XYOFFSET(0x8000, 0x8000 - (iLine<<4)  );
     *pList->pIntensity  = (uIntensity * 0x80 / 15) << 24;
     if (!bAddSub)
     {
@@ -1069,6 +1098,8 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uVramAddr, Uint32 uOutAddr)
 	m_pHiresTrxPos = NULL;
 	m_bHiresDmaListReady = FALSE;
 	m_nDirectLines = 0;
+    m_nRawLines = 0;
+    m_bProbeLutReady = FALSE;
 	m_nBlackLines = 0;
 	m_iBlackFirstLine = 0;
 	m_pDirectExecList = NULL;
@@ -1136,35 +1167,38 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
     if (g_GskRasterProbe == GSK_PROBE_DIRECT)
     {
         FlushDirectLines();
+        Uint32 *pStage = BeginRawLine(iLine);
 #if SNDBG_LOG
         Uint32 start = ProfCtrGetCycle();
 #endif
-        DmaSyncGIF();
-#if SNDBG_LOG
-        _SNPPUGSDiag.SyncCycles += ProfCtrGetCycle() - start;
-        ++_SNPPUGSDiag.SyncCalls;
-#if SNDBG_DEEP
-        _SNPPUGSDiag.HasExpected = FALSE;
-#endif
-        start = ProfCtrGetCycle();
-#endif
-        Uint32 *pStage = (Uint32 *)SNPPU_DMA_HIRES_ADDR;
-        SnesPPUProbeCompose(pStage, pInfo->uMain8, pInfo->uSub8,
-            pInfo->Pal->Color32,
-            pColorMask ? pColorMask[0].uMask8 : NULL,
-            pColorMask ? pColorMask[1].uMask8 : NULL,
-            pColorMask ? pColorMask[2].uMask8 : NULL,
-            SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
-            bAddSub, uIntensity, SNES_CARRIER_NATIVE_HIRES);
+        if (bDirectMain)
+        {
+            if (!m_bProbeLutReady)
+            {
+                SnesPPUProbeBuildLut(m_ProbeLut, pInfo->Pal->Color32,
+                                     SNES_CARRIER_NATIVE_HIRES);
+                m_bProbeLutReady = TRUE;
+            }
+            SnesPPUProbeFastDirect(pStage, pInfo->uMain8, m_ProbeLut);
+        }
+        else
+            SnesPPUProbeCompose(pStage, pInfo->uMain8, pInfo->uSub8,
+                pInfo->Pal->Color32,
+                pColorMask ? pColorMask[0].uMask8 : NULL,
+                pColorMask ? pColorMask[1].uMask8 : NULL,
+                pColorMask ? pColorMask[2].uMask8 : NULL,
+                SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
+                bAddSub, uIntensity, SNES_CARRIER_NATIVE_HIRES);
 #if SNDBG_LOG
         _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
         if (bDirectMain) ++_SNPPUGSDiag.DirectMainLines;
         if (bApplyIntensity) ++_SNPPUGSDiag.IntensityLines;
         if (bFixedSub) ++_SNPPUGSDiag.FixedSubLines;
 #endif
-        SubmitHiresLine(iLine);
+        EndRawLine();
         return;
     }
+    FlushRawLines();
 	bFixedSub = bFixedSub && !bDirectMain;
 	if (m_nDirectLines &&
 	    (!bDirectMain || m_bPaletteDirty || m_pDmaBlendInfo != pInfo ||
@@ -1468,7 +1502,7 @@ void SNPPUBlendGS::FlushDirectLines()
 	*pList->pDirectImageCount = (Uint16)(nLines * 16u);
 	*pList->pDirectRefCount = (Uint16)(nLines * 16u);
 	*pList->pDirectUVEnd = GS_SET_UV(256 << 4, nLines << 4);
-	Uint32 uEndY = 0x8000 + (nLines << 4);
+	Uint32 uEndY = 0x8000 + ((nLines + (g_GskRasterProbe == GSK_PROBE_FIXED_XY ? m_iDirectFirstLine : 0)) << 4);
 	*pList->pDirectXYZEnd = GS_SET_XYZ(SNES_CARRIER_XEND, uEndY, 0);
 	Uint128 *pChain = m_bDirectSparsePalette ?
 		BuildSparsePaletteList((PaletteT *)SNPPU_DMA_BLENDINFO_ADDR,
@@ -1485,7 +1519,8 @@ void SNPPUBlendGS::FlushDirectLines()
 }
 
 static void _SNPPUBlendBuildHiresList(Uint128 *pDmaList,
-	Uint32 nDmaQwords, Uint32 uOutAddr, Uint64 **ppTrxPos)
+	Uint32 nDmaQwords, Uint32 uOutAddr, Uint64 **ppTrxPos,
+    SNPPUDmaListT *pTracking)
 {
 	*ppTrxPos = NULL;
 
@@ -1495,7 +1530,7 @@ static void _SNPPUBlendBuildHiresList(Uint128 *pDmaList,
 		uOutAddr * 0x100,
 		SNES_CARRIER_WIDTH, 0, 0, SNES_CARRIER_PSM,
 		(void *)(SNPPU_DMA_HIRES_ADDR | 0x80000000),
-		SNES_CARRIER_WIDTH, 1, ppTrxPos);
+		SNES_CARRIER_WIDTH, 1, ppTrxPos, pTracking);
 	GSDmaCntClose();
 	GSDmaEnd();
 	GSListEnd();
@@ -1507,6 +1542,7 @@ void SNPPUBlendGS::ExecHires512(const Uint16 *pLine512, Int32 iLine)
 
 	if (!m_pTarget || !pLine512)
 		return;
+	FlushRawLines();
 	FlushDirectLines();
 	FlushBlackLines();
 
@@ -1540,6 +1576,7 @@ Bool SNPPUBlendGS::ExecHiresIndexed(const Uint8 *pMain, const Uint8 *pSub,
 	const Uint16 *pPalette, Int32 iLine, Uint16 *pCache)
 {
 	if (!m_pTarget) return FALSE;
+	FlushRawLines();
 	FlushDirectLines();
 	FlushBlackLines();
 	/* The previous transfer owns this staging area until GIF completes.
@@ -1566,14 +1603,56 @@ Bool SNPPUBlendGS::ExecHiresIndexed(const Uint8 *pMain, const Uint8 *pSub,
 
 void SNPPUBlendGS::SubmitHiresLine(Int32 iLine)
 {
+    m_iRawFirstLine = iLine;
+    m_nRawLines = 1;
+    FlushRawLines();
+}
 
-	/* The upload source, format and destination texture never change.  Build
-	   the GIF/DMA chain once, then patch only TRXPOS.DSAY for each line. */
+Uint32 *SNPPUBlendGS::BeginRawLine(Int32 iLine)
+{
+    if (m_nRawLines && iLine != m_iRawFirstLine + (Int32)m_nRawLines)
+        FlushRawLines();
+    if (!m_nRawLines)
+    {
+#if SNDBG_LOG
+        Uint32 start = ProfCtrGetCycle();
+#endif
+        DmaSyncGIF();
+#if SNDBG_LOG
+        _SNPPUGSDiag.SyncCycles += ProfCtrGetCycle() - start;
+        ++_SNPPUGSDiag.SyncCalls;
+#if SNDBG_DEEP
+        _SNPPUGSDiag.HasExpected = FALSE;
+#endif
+#endif
+        m_iRawFirstLine = iLine;
+    }
+    return (Uint32 *)(SNPPU_DMA_HIRES_ADDR + m_nRawLines * SNPPU_DMA_HIRES_BYTES);
+}
+
+void SNPPUBlendGS::EndRawLine()
+{
+    if (++m_nRawLines == SNPPU_RAW_BATCH_LINES) FlushRawLines();
+}
+
+void SNPPUBlendGS::FlushRawLines()
+{
+    if (!m_nRawLines) return;
+    const Uint32 n = m_nRawLines;
+    const Int32 iLine = m_iRawFirstLine;
+    m_nRawLines = 0;
+
+	/* The upload source, format and destination texture never change. Build
+       once, then patch destination Y, height and matching GIF/DMA counts. */
 	if (!m_bHiresDmaListReady)
 	{
-		_SNPPUBlendBuildHiresList(m_HiresDmaList,
+		SNPPUDmaListT tracking;
+        _SNPPUBlendBuildHiresList(m_HiresDmaList,
 			sizeof(m_HiresDmaList) / sizeof(m_HiresDmaList[0]),
-			m_DmaList.uOutAddr, &m_pHiresTrxPos);
+			m_DmaList.uOutAddr, &m_pHiresTrxPos, &tracking);
+        m_pHiresTrxReg = tracking.pDirectTrxReg;
+        m_pHiresImageCount = tracking.pDirectImageCount;
+        m_pHiresRefCount = tracking.pDirectRefCount;
 
 		/* GSList writes through the cached alias.  Publish the immutable chain
 		   once; subsequent line patches use the uncached address captured above. */
@@ -1582,8 +1661,11 @@ void SNPPUBlendGS::SubmitHiresLine(Int32 iLine)
 	}
 
 	*m_pHiresTrxPos = GS_SET_TRXPOS(0, 0, 0, iLine, 0);
+    *m_pHiresTrxReg = GS_SET_TRXREG(SNES_CARRIER_WIDTH, n);
+    *m_pHiresImageCount = (Uint16)(n * (SNPPU_DMA_HIRES_BYTES / 16));
+    *m_pHiresRefCount = (Uint16)(n * (SNPPU_DMA_HIRES_BYTES / 16));
 #if SNDBG_LOG
-    GSK_RasterSubmit(iLine, 1, 2);
+    GSK_RasterSubmit(iLine, n, 2);
 #endif
 	__asm__ __volatile__ ("sync.l");
 
@@ -1592,8 +1674,8 @@ void SNPPUBlendGS::SubmitHiresLine(Int32 iLine)
 		Uint32 uStart = ProfCtrGetCycle();
 		DmaExecGIFChain(m_HiresDmaList);
 		_SNPPUGSDiag.KickCycles += ProfCtrGetCycle() - uStart;
-		_SNPPUGSDiag.Lines++;
-		_SNPPUGSDiag.CopyBytes += SNPPU_DMA_HIRES_BYTES;
+		_SNPPUGSDiag.Lines += n;
+		_SNPPUGSDiag.CopyBytes += n * SNPPU_DMA_HIRES_BYTES;
 	}
 #else
 	DmaExecGIFChain(m_HiresDmaList);
@@ -1651,27 +1733,20 @@ void SNPPUBlendGS::Clear(SNPPUBlendInfoT *pInfo, Int32 iLine)
     if (g_GskRasterProbe == GSK_PROBE_DIRECT)
     {
         FlushBlackLines();
+        Uint32 *pStage = BeginRawLine(iLine);
 #if SNDBG_LOG
         Uint32 start = ProfCtrGetCycle();
 #endif
-        DmaSyncGIF();
-#if SNDBG_LOG
-        _SNPPUGSDiag.SyncCycles += ProfCtrGetCycle() - start;
-        ++_SNPPUGSDiag.SyncCalls;
-#if SNDBG_DEEP
-        _SNPPUGSDiag.HasExpected = FALSE;
-#endif
-        start = ProfCtrGetCycle();
-#endif
-        memset((void *)SNPPU_DMA_HIRES_ADDR, 0, SNPPU_DMA_HIRES_BYTES);
+        memset(pStage, 0, SNPPU_DMA_HIRES_BYTES);
 #if SNDBG_LOG
         _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
         ++_SNPPUGSDiag.IntensityLines;
         ++_SNPPUGSDiag.BlackLines;
 #endif
-        SubmitHiresLine(iLine);
+        EndRawLine();
         return;
     }
+    FlushRawLines();
     if (m_nBlackLines && !GSBlackSpanExtends(m_iBlackFirstLine, m_nBlackLines, iLine))
         FlushBlackLines();
     if (!m_nBlackLines) m_iBlackFirstLine = iLine;

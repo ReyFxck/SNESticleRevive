@@ -575,7 +575,7 @@ static const Int32 _VideoItemY[] =
 #define VIDEO_CONTENT_H 404
 static const char *const _RasterModes[GSK_PROBE_COUNT] = {
     "0 Normal", "1 Single row", "2 CPU all rows", "3 GS ruler",
-    "4 Test pattern", "5 Border clear"
+    "4 Test pattern", "5 Border clear", "6 GS fixed XY"
 };
 #else
 #define VIDEO_CONTENT_H 374

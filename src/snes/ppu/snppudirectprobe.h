@@ -70,6 +70,33 @@ static inline void SnesPPUProbeCompose(Uint32 *out, const Uint8 *main,
     }
 }
 
+/* Build a native-index LUT once per palette change; the hot path no
+   longer permutes CSM1 addresses or branches per pixel. */
+static inline void SnesPPUProbeBuildLut(Uint32 *lut, const Uint32 *palette,
+                                       bool carrier16)
+{
+    for (unsigned i = 0; i < 256; ++i)
+    {
+        Uint32 color = SnesPPUProbePalette(palette, i);
+        if (carrier16) {
+            Uint32 p = SnesPPUProbeColor(color);
+            color = p | (p << 16);
+        }
+        lut[i] = color;
+    }
+}
+static inline void SnesPPUProbeFastDirect(Uint32 *out, const Uint8 *indices,
+                                         const Uint32 *lut)
+{
+    for (unsigned x = 0; x < 256; x += 4)
+    {
+        out[x] = lut[indices[x]];
+        out[x+1] = lut[indices[x+1]];
+        out[x+2] = lut[indices[x+2]];
+        out[x+3] = lut[indices[x+3]];
+    }
+}
+
 static inline void SnesPPUProbeExpandDirect(Uint32 *out, const Uint8 *indices,
                                            const Uint32 *palette)
 {

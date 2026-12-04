@@ -288,7 +288,7 @@ void _MainLoopInputProcess(Uint32 buttons)
     {
         static const char *const names[] = {
             "Normal", "Single row", "CPU all rows", "GS ruler",
-            "Test pattern", "Border clear"
+            "Test pattern", "Border clear", "GS fixed XY"
         };
         g_GskRasterProbe = (g_GskRasterProbe + 1) % GSK_PROBE_COUNT;
         DLog("[raster-mode] %d %s", g_GskRasterProbe, names[g_GskRasterProbe]);
