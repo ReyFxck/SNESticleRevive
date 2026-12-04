@@ -353,7 +353,11 @@ void SNPPUBlendGS::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint
 	if (pPal->Color32[uAddr] != uData)
 	{
 		pPal->Color32[uAddr] = uData;
-        m_bProbeLutReady = FALSE;
+        if (m_bProbeLutReady) {
+            unsigned i = (uAddr & ~0x18u) | ((uAddr & 0x10u) >> 1) | ((uAddr & 8u) << 1);
+            m_ProbeLut[i] = SnesPPUProbeCarrier(uData, SNES_CARRIER_NATIVE_HIRES);
+            m_ProbePacked[i] = SnesPPUProbePack(uData);
+        }
 		MarkPaletteEntryDirty(uAddr);
 	}
 }
@@ -1171,24 +1175,27 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 #if SNDBG_LOG
         Uint32 start = ProfCtrGetCycle();
 #endif
-        if (bDirectMain)
+        if (!m_bProbeLutReady)
         {
-            if (!m_bProbeLutReady)
+            for (unsigned i=0;i<256;++i)
             {
-                SnesPPUProbeBuildLut(m_ProbeLut, pInfo->Pal->Color32,
-                                     SNES_CARRIER_NATIVE_HIRES);
-                m_bProbeLutReady = TRUE;
+                Uint32 rgba = SnesPPUProbePalette(pInfo->Pal->Color32, i);
+                m_ProbeLut[i] = SnesPPUProbeCarrier(rgba, SNES_CARRIER_NATIVE_HIRES);
+                m_ProbePacked[i] = SnesPPUProbePack(rgba);
             }
-            SnesPPUProbeFastDirect(pStage, pInfo->uMain8, m_ProbeLut);
+            m_bProbeLutReady = TRUE;
         }
+        if (bDirectMain)
+            SnesPPUProbeFastDirect(pStage, pInfo->uMain8, m_ProbeLut);
         else
-            SnesPPUProbeCompose(pStage, pInfo->uMain8, pInfo->uSub8,
-                pInfo->Pal->Color32,
+            SnesPPUProbeComposeFast<SNES_CARRIER_NATIVE_HIRES>(
+                pStage, pInfo->uMain8, pInfo->uSub8, m_ProbeLut,
+                m_ProbePacked,
                 pColorMask ? pColorMask[0].uMask8 : NULL,
                 pColorMask ? pColorMask[1].uMask8 : NULL,
                 pColorMask ? pColorMask[2].uMask8 : NULL,
                 SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
-                bAddSub, uIntensity, SNES_CARRIER_NATIVE_HIRES);
+                bAddSub, uIntensity);
 #if SNDBG_LOG
         _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
         if (bDirectMain) ++_SNPPUGSDiag.DirectMainLines;

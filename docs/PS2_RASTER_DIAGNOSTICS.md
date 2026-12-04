@@ -106,3 +106,16 @@ changing CRT registers, scaling, SNES timing or palette math. Try mode 6
 first, then mode 2, and keep mode 0 as a reference. Mode 2 should report
 75 raw submissions for 224 uninterrupted rows (74 batches of three and
 one batch of two); native-hires boundaries can increase that count.
+
+## Packed CPU color math
+
+Mode 6 did not fix the reported line defect. Mode 2 remained visually
+correct, with 75 raw transfers per 224 rows. The new log showed approximately
+3094 median copy cycles per direct-only row window, but up to 11019 in
+mixed windows. CPU raw color math now uses three independent 10-bit lanes
+for RGB saturation and subtraction, calculates brightness once per row,
+and specializes fixed-color, add/subtract, full intensity and carrier
+format outside the pixel loop. Unaffected eight-pixel groups use the LUT.
+A CGRAM single-entry update refreshes only that entry in both LUTs.
+The scalar probe is retained as an independent comparison in host tests.
+No production GS path or timing change; compare mode 2 only for now.

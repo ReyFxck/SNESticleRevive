@@ -97,6 +97,119 @@ static inline void SnesPPUProbeFastDirect(Uint32 *out, const Uint8 *indices,
     }
 }
 
+/* Three independent 10-bit lanes, each containing one 8-bit component.
+   The guard bits prevent carries/borrows from crossing RGB components. */
+static inline Uint32 SnesPPUProbePack(Uint32 rgba)
+{
+    return (rgba & 255u) | ((rgba & 0xff00u) << 2) |
+           ((rgba & 0xff0000u) << 4);
+}
+static inline Uint32 SnesPPUProbeUnpack(Uint32 packed)
+{
+    return 0x80000000u | (packed & 255u) |
+           ((packed >> 2) & 0xff00u) | ((packed >> 4) & 0xff0000u);
+}
+static inline Uint32 SnesPPUProbeCarrier(Uint32 rgba, bool carrier16)
+{
+    if (!carrier16) return rgba;
+    Uint32 p = SnesPPUProbeColor(rgba);
+    return p | (p << 16);
+}
+static inline Uint32 SnesPPUProbeScale(Uint32 rgba, unsigned brightness)
+{
+    if (brightness == 128) return rgba;
+    return 0x80000000u |
+        (((rgba & 255u) * brightness >> 7)) |
+        (((((rgba >> 8) & 255u) * brightness) >> 7) << 8) |
+        (((((rgba >> 16) & 255u) * brightness) >> 7) << 16);
+}
+template<bool Subtract>
+static inline Uint32 SnesPPUProbePackedMath(Uint32 a, Uint32 b, bool half)
+{
+    const Uint32 channels = 0x0ff3fcffu;
+    const Uint32 guards = 0x10040100u;
+    if (half) {
+        a = (a >> 1) & channels;
+        b = (b >> 1) & channels;
+    }
+    if (Subtract) {
+        Uint32 v = (a | guards) - b;
+        Uint32 good = v & guards;
+        return v & (good - (good >> 8));
+    }
+    Uint32 v = a + b;
+    Uint32 overflow = v & guards;
+    return (v | (overflow - (overflow >> 8))) & channels;
+}
+
+/* Process eight pixels per mask byte. Unaffected groups use the native
+   palette directly, and full-intensity math avoids all multiplication.
+   Fixed-sub is specialized so no subscreen read is performed. */
+template<bool FixedSub, bool Subtract, bool FullIntensity, bool Carrier16>
+static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
+    const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
+    const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
+    const Uint8 *halfMask, Uint32 fixedColor, unsigned brightness)
+{
+    for (unsigned group = 0; group < 32; ++group)
+    {
+        unsigned m = mainMask ? mainMask[group] : 255u;
+        unsigned b = mainMask ? subMask[group] : 0u;
+        unsigned h = mainMask ? halfMask[group] : 0u;
+        unsigned x = group * 8;
+        if (FullIntensity && m == 255 && b == 0 && h == 0)
+        {
+            for (unsigned j=0;j<8;++j)
+                out[x+j] = lut[main[x+j]] |
+                    (Carrier16 ? 0x80008000u : 0x80000000u);
+            continue;
+        }
+        for (unsigned j = 0; j < 8; ++j, ++x)
+        {
+            unsigned bit = 1u << j;
+            Uint32 a = (m & bit) ? packed[main[x]] : 0;
+            Uint32 operand = 0;
+            if (b & bit)
+                operand = (FixedSub || !sub[x]) ? fixedColor : packed[sub[x]];
+            Uint32 rgba = SnesPPUProbeUnpack(
+                SnesPPUProbePackedMath<Subtract>(a, operand, (h & bit) != 0));
+            if (!FullIntensity) rgba = SnesPPUProbeScale(rgba, brightness);
+            out[x] = SnesPPUProbeCarrier(rgba, Carrier16);
+        }
+    }
+}
+
+template<bool FixedSub, bool Subtract, bool Carrier16>
+static inline void SnesPPUProbeComposeFastBrightness(Uint32 *out,
+    const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
+    const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
+    const Uint8 *halfMask, Uint32 fixedColor, unsigned intensity)
+{
+    const unsigned brightness = intensity * 128u / 15u;
+    if (intensity == 15)
+        SnesPPUProbeComposeFastImpl<FixedSub,Subtract,true,Carrier16>(
+            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness);
+    else
+        SnesPPUProbeComposeFastImpl<FixedSub,Subtract,false,Carrier16>(
+            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness);
+}
+template<bool Carrier16>
+static inline void SnesPPUProbeComposeFast(Uint32 *out,
+    const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
+    const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
+    const Uint8 *halfMask, Uint32 fixedColor, bool fixedSub,
+    bool subtract, unsigned intensity)
+{
+    fixedColor = SnesPPUProbePack(fixedColor);
+    if (fixedSub) {
+        if (subtract) SnesPPUProbeComposeFastBrightness<true,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity);
+        else SnesPPUProbeComposeFastBrightness<true,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity);
+    } else {
+        if (subtract) SnesPPUProbeComposeFastBrightness<false,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity);
+        else SnesPPUProbeComposeFastBrightness<false,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity);
+    }
+}
+
 static inline void SnesPPUProbeExpandDirect(Uint32 *out, const Uint8 *indices,
                                            const Uint32 *palette)
 {

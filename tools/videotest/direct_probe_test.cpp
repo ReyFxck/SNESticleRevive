@@ -60,6 +60,53 @@ int main()
         assert(out[0]==0x12345678 && out[257]==0x87654321);
     }
     std::puts("fast palette LUT: both carrier formats, exact reference match PASS");
+    // Exhaust all per-channel pairs and compare complete mixed-mask lines
+    // against the scalar probe, including palette index zero and brightness.
+    for(unsigned a=0;a<256;++a) for(unsigned b=0;b<256;++b)
+    for(unsigned halfFlag=0;halfFlag<2;++halfFlag) {
+        Uint32 rgbA=a*0x010101u, rgbB=b*0x010101u;
+        Uint32 pa=SnesPPUProbePack(rgbA), pb=SnesPPUProbePack(rgbB);
+        assert(SnesPPUProbeUnpack(SnesPPUProbePackedMath<false>(pa,pb,halfFlag))==
+             SnesPPUProbeBlendPixel(rgbA,rgbB,true,true,halfFlag,false,15));
+        assert(SnesPPUProbeUnpack(SnesPPUProbePackedMath<true>(pa,pb,halfFlag))==
+             SnesPPUProbeBlendPixel(rgbA,rgbB,true,true,halfFlag,true,15));
+    }
+    Uint32 packed[256], seed=1234567;
+    for(unsigned scenario=0;scenario<128;++scenario) {
+        for(unsigned j=0;j<256;++j) {
+            seed=seed*1664525u+1013904223u;
+            palette[j]=(seed&0xffffffu)| (j?0x80000000u:0u);
+            index[j]=(Uint8)(seed>>24);
+            sub[j]=(Uint8)(seed>>16);
+        }
+        for(unsigned j=0;j<32;++j) {
+            seed=seed*1664525u+1013904223u;
+            on[j]=(Uint8)seed; math[j]=(Uint8)(seed>>8); half[j]=(Uint8)(seed>>16);
+            if(j%4==0) {on[j]=255; math[j]=0; half[j]=0;}
+        }
+        for(unsigned j=0;j<256;++j) packed[j]=SnesPPUProbePack(SnesPPUProbePalette(palette,j));
+        for(unsigned carrier=0;carrier<2;++carrier)
+        for(unsigned fixed=0;fixed<2;++fixed)
+        for(unsigned subtract=0;subtract<2;++subtract)
+        for(unsigned intensity=0;intensity<16;++intensity) {
+            SnesPPUProbeBuildLut(lut,palette,carrier!=0);
+            SnesPPUProbeCompose(reference,index,sub,palette,on,math,half,
+                seed&0xffffffu,fixed,subtract,intensity,carrier);
+            if(carrier) SnesPPUProbeComposeFast<true>(out+1,index,sub,lut,packed,on,math,half,seed&0xffffffu,fixed,subtract,intensity);
+            else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,on,math,half,seed&0xffffffu,fixed,subtract,intensity);
+            for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+            assert(out[0]==0x12345678 && out[257]==0x87654321);
+        }
+    }
+    for(unsigned intensity=0;intensity<15;++intensity)
+    for(unsigned carrier=0;carrier<2;++carrier) {
+        SnesPPUProbeBuildLut(lut,palette,carrier!=0);
+        SnesPPUProbeCompose(reference,index,sub,palette,0,0,0,0,false,false,intensity,carrier);
+        if(carrier) SnesPPUProbeComposeFast<true>(out+1,index,sub,lut,packed,0,0,0,0,false,false,intensity);
+        else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,0,0,0,0,false,false,intensity);
+        for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+    }
+    std::puts("packed math: exhaustive channel pairs and 16384 mixed lines PASS");
     std::puts("full CPU raster probe: color math, brightness, masks, carriers PASS");
     std::puts("direct carrier probe: 65536 colors, 256 CLUT indices, bounds PASS");
 }

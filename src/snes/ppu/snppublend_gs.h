@@ -71,6 +71,7 @@ class SNPPUBlendGS : public ISNPPUBlend
     Int32 m_iRawFirstLine;
     Bool m_bProbeLutReady;
     Uint32 m_ProbeLut[256] _ALIGN(64);
+    Uint32 m_ProbePacked[256] _ALIGN(64);
     void FlushRawLines();
     Uint32 *BeginRawLine(Int32 iLine);
     void EndRawLine();
