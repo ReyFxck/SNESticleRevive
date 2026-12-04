@@ -26,6 +26,52 @@ static void InitLookup()
         _SnesPPU_HFlipLookup[1][v]=flip;
     }
 }
+static void TestOffset8()
+{
+    static Uint16 screen[4][1024];
+    SnesPPUScreenT *screens[4];
+    for (unsigned i=0;i<4;++i) {
+        screens[i]=(SnesPPUScreenT*)screen[i];
+        for (auto &word:screen[i]) word=(Uint16)Next();
+    }
+    unsigned cases=0;
+    for (unsigned mode: {2u,4u})
+    for (unsigned pass=0;pass<16384;++pass)
+    {
+        Uint32 sx=Next(), sy=Next();
+        Int32 line=(Int32)(Next()%625)-100;
+        Uint32 mask=(pass&1)?0x2000:0x4000;
+        unsigned count=1+Next()%33;
+        Uint16 offsets[66];
+        for (auto &v:offsets) v=(Uint16)Next();
+        SnesRenderTileT actual[33]={}, expected[33]={};
+        if (mode==2) _FetchBG8x8Offset(sx,sy,line,actual,count,screens,offsets,mask);
+        else _FetchBG8x8Offset2(sx,sy,line,actual,count,screens,offsets,mask);
+        for (unsigned col=0;col<count;++col)
+        {
+            Uint32 x=sx,y=sy;
+            Uint16 h=offsets[2*col], v=offsets[2*col+1];
+            if (mode==2) {
+                if (h&mask) x=(sx&7)|(h&0x3f8);
+                if (v&mask) y=v&0x3ff;
+            } else if (h&mask) {
+                if (h&0x8000) y=h&0x3ff;
+                else x=(sx&7)|(h&0x3f8);
+            }
+            x+=col*8; y+=line;
+            Uint32 tx=(x>>3)&63, ty=(y>>3)&63;
+            Uint32 addr=(tx&31)|((ty&31)<<5)|((tx>>5)<<10)|((ty>>5)<<11);
+            Uint16 word=screen[(addr>>10)&3][addr&1023];
+            expected[col].uTile=word&1023;
+            expected[col].uPal=(word>>10)&15;
+            expected[col].uFlip=(word>>14)&3;
+            expected[col].uOffsetY=y&7;
+        }
+        Check(!memcmp(actual,expected,sizeof(actual)), "8x8 OPT mapping");
+        ++cases;
+    }
+    printf("8x8 OPT map: %u exact Mode 2/4 cases\n",cases);
+}
 static void TestCHR()
 {
     static Uint16 vram[0x8000];
@@ -308,4 +354,5 @@ static void TestRound12()
     }
     std::puts("Round12 direct colors: 12288; sparse rows: 65536; opaque BG: 16 PASS");
 }
-int main() { InitLookup(); TestCHR(); TestMap(); TestMasks(); TestMosaicAndKey(); TestUniformCachedMasks(); TestPaletteGroups(); TestMode7Compose(); TestRound12(); }
+int main() {
+    TestOffset8(); InitLookup(); TestCHR(); TestMap(); TestMasks(); TestMosaicAndKey(); TestUniformCachedMasks(); TestPaletteGroups(); TestMode7Compose(); TestRound12(); }

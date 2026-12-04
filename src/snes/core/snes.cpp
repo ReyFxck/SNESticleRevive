@@ -2245,12 +2245,12 @@ Bool SnesSystem::TryExecuteGSUPoll()
     while (m_Cpu.Cycles > 0 && !m_Cpu.uSignal && m_GSU.IsRunning() &&
            !m_bLineIRQReschedule)
     {
-        if (phase == 0 && m_Cpu.Cycles >= 2 * period)
+        if (phase == 0 && m_Cpu.Cycles >= period)
         {
             const Int32 clock = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
             Int32 available = m_nGSULineLimit - clock;
             if (available > m_Cpu.Cycles) available = m_Cpu.Cycles;
-            if (clock == m_nGSULineClock && available >= 2 * period &&
+            if (clock == m_nGSULineClock && available >= period &&
                 !m_GSU.IrqPending() && !(m_IO.m_Regs.timeup & 0x80))
             {
 #if SNDBG_LOG
@@ -2306,7 +2306,10 @@ Bool SnesSystem::TryExecuteGSUPoll()
                 }
                 else
                     m_Cpu.uOpenBus = tail == 2 ? 0x20 : 0xF9;
-                return TRUE;
+                if (!m_GSU.IsRunning()) return TRUE;
+                // The batch retired complete iterations. Reuse the validated
+                // mapping and code for the sub-period remainder of this slice.
+                continue;
             }
         }
         Uint8 value;

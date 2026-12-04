@@ -189,46 +189,60 @@ _INLINE Uint32 SnesPPUChrCacheInvalidateRangeDetailed(
 		return nValid2 + nValid4;
 	}
 
-	/* One VRAM write can overlap a 2bpp BG tile and a 4bpp BG/OBJ tile.
-	   Walk physical tile boundaries instead of words so even a full DMA
-	   costs only O(number of touched tiles). */
+    // Each decoded row depends on one word in a 2bpp tile, or two
+    // words eight apart in a 4bpp tile. Preserve other rows on partial
+    // writes: the validity byte already has one bit per row.
+    if (nWords == 1)
+    {
+        const Uint32 address = uWordAddress & SNPPU_VRAM_WORD_MASK;
+        const Uint8 bit = (Uint8)(1u << (address & 7u));
 #if SNPPU_BG_CHR_CACHE
-	uStart = uWordAddress;
-	nRemain = nWords;
-	while (nRemain)
-	{
-		Uint32 uAddress = uStart & SNPPU_VRAM_WORD_MASK;
-		Uint32 uTile2 = uAddress >> 3;
-		Uint32 nStep = 8u - (uAddress & 7u);
-		if (pCache->uValid2[uTile2])
-		{
-			pCache->uValid2[uTile2] = 0;
-			nValid2++;
-		}
-		if (nStep > nRemain) nStep = nRemain;
-		uStart = (uAddress + nStep) & SNPPU_VRAM_WORD_MASK;
-		nRemain -= nStep;
-	}
+        Uint8 &valid2 = pCache->uValid2[address >> 3];
+        nValid2 = (valid2 & bit) != 0;
+        valid2 &= (Uint8)~bit;
 #endif
-
 #if SNPPU_BG_CHR_CACHE || SNPPU_OBJ_CACHE
-	uStart = uWordAddress;
-	nRemain = nWords;
-	while (nRemain)
-	{
-		Uint32 uAddress = uStart & SNPPU_VRAM_WORD_MASK;
-		Uint32 uTile4 = uAddress >> 4;
-		Uint32 nStep = 16u - (uAddress & 15u);
-		if (pCache->uValid4[uTile4])
-		{
-			pCache->uValid4[uTile4] = 0;
-			nValid4++;
-		}
-		if (nStep > nRemain) nStep = nRemain;
-		uStart = (uAddress + nStep) & SNPPU_VRAM_WORD_MASK;
-		nRemain -= nStep;
-	}
+        Uint8 &valid4 = pCache->uValid4[address >> 4];
+        nValid4 = (valid4 & bit) != 0;
+        valid4 &= (Uint8)~bit;
 #endif
+    }
+    else
+    {
+#if SNPPU_BG_CHR_CACHE
+        uStart = uWordAddress;
+        nRemain = nWords;
+        while (nRemain)
+        {
+            const Uint32 address = uStart & SNPPU_VRAM_WORD_MASK;
+            Uint32 step = 8u - (address & 7u);
+            if (step > nRemain) step = nRemain;
+            const Uint8 mask = (Uint8)(((1u << step) - 1u) << (address & 7u));
+            Uint8 &valid = pCache->uValid2[address >> 3];
+            if (valid & mask) { valid &= (Uint8)~mask; ++nValid2; }
+            uStart = address + step;
+            nRemain -= step;
+        }
+#endif
+#if SNPPU_BG_CHR_CACHE || SNPPU_OBJ_CACHE
+        uStart = uWordAddress;
+        nRemain = nWords;
+        while (nRemain)
+        {
+            const Uint32 address = uStart & SNPPU_VRAM_WORD_MASK;
+            Uint32 step = 16u - (address & 15u);
+            if (step > nRemain) step = nRemain;
+            // Plane 0/1 and plane 2/3 reside 8 words apart, so fold
+            // the touched word bits into the same eight row bits.
+            Uint32 bits = ((1u << step) - 1u) << (address & 7u);
+            const Uint8 mask = step >= 8 ? 0xffu : (Uint8)(bits | (bits >> 8));
+            Uint8 &valid = pCache->uValid4[address >> 4];
+            if (valid & mask) { valid &= (Uint8)~mask; ++nValid4; }
+            uStart = address + step;
+            nRemain -= step;
+        }
+#endif
+    }
 
 	if (pInvalidated2) *pInvalidated2 = nValid2;
 	if (pInvalidated4) *pInvalidated4 = nValid4;

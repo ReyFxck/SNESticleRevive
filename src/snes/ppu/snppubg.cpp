@@ -225,143 +225,58 @@ static void _FetchBG16x16(Uint32 uAddr, SnesRenderTileT *pTile, Int32 nTiles, Sn
 	PROF_LEAVE("_FetchBG16x16");
 }
 
-static void _FetchBG8x8Offset(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine, SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen, Uint16 *pOffset, Uint32 uOffsetMask)
+// The 8x8 map needs coarse X only. OPT replaces coarse scroll while
+// preserving the original fine X, which the compositor consumes later.
+// Work in tile-column units from the start and hoist default Y + line.
+static inline void _FetchOffset8Cell(SnesRenderTileT *tile,
+    SnesPPUScreenT **screens, Uint32 tileX, Uint32 pixelY)
 {
-	//  each screen is 32x32
-	// vram address is: ssyyyyyxxxxx
-	//   ss = screen # 00,01,10,11
-	//   yyyyy is tile vert row
-	//   xxxxx is tile horiz column
-
-	Uint16 *pScrData;
-	Uint32 uAddr;
-	Uint32 uTileX, uTileY;
-	Uint32 uX = 0;
-
-	PROF_ENTER("_FetchBG8x8Offset");
-
-	while (nTiles > 0)
-	{
-		Uint16 uScrData;
-		Uint32 uTileScrollX, uTileScrollY;
-
-		if (pOffset[0] & uOffsetMask)
-		{
-			/* OPT replaces the coarse scroll and preserves BGnHOFS fine X. */
-			uTileScrollX = (uScrollX & 7) | (pOffset[0] & 0x3F8);
-		} else
-		{
-			uTileScrollX = uScrollX;
-		}
-
-		if (pOffset[1] & uOffsetMask)
-		{
-			uTileScrollY = pOffset[1] & 0x3FF;
-		} else
-		{
-			uTileScrollY = uScrollY;
-		}
-
-		uTileScrollX += uX;
-		uTileScrollY += iLine;
-
-		// calculate tile x/y
-		uTileX = (uTileScrollX >> 3) & 63;
-		uTileY = (uTileScrollY >> 3) & 63;
-
-		// calculate vram tile address (ssyyyyyxxxxx)
-		uAddr = (uTileX & 0x1F) << 0 ;
-		uAddr|= (uTileY & 0x1F) << 5 ;
-		uAddr|= (uTileX >>   5) << 10;
-		uAddr|= (uTileY >>   5) << 11;
-
-		// get pointer to screen data
-		pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-
-		// fetch screen data
-		uScrData = pScrData[uAddr & 0x03FF];
-
-		// screen data is of format: YX?cccNNNNNNNNNN
-		pTile->uFlip = (uScrData >> 14) & 3;
-		pTile->uPal  = (uScrData >> 10) & 0xF;
-		pTile->uTile = (uScrData >>  0) & 0x3FF;
-		pTile->uOffsetY = uTileScrollY & 7;
-		pTile++;
-		nTiles--;
-
-		uX+=8;
-		pOffset+=2;
-	}
-
-	PROF_LEAVE("_FetchBG8x8Offset");
+    const Uint32 x = tileX & 63u;
+    const Uint32 y = (pixelY >> 3) & 63u;
+    const Uint16 word = ((Uint16 *)screens[(x >> 5) | ((y >> 5) << 1)])
+        [(x & 31u) | ((y & 31u) << 5)];
+    tile->uFlip = (word >> 14) & 3u;
+    tile->uPal = (word >> 10) & 15u;
+    tile->uTile = word & 1023u;
+    tile->uOffsetY = pixelY & 7u;
 }
 
-static void _FetchBG8x8Offset2(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine, SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen, Uint16 *pOffset, Uint32 uOffsetMask)
+static void _FetchBG8x8Offset(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine,
+    SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen,
+    Uint16 *pOffset, Uint32 uOffsetMask)
 {
-	//  each screen is 32x32
-	// vram address is: ssyyyyyxxxxx
-	//   ss = screen # 00,01,10,11
-	//   yyyyy is tile vert row
-	//   xxxxx is tile horiz column
+    PROF_ENTER("_FetchBG8x8Offset");
+    const Uint32 defaultX = uScrollX >> 3;
+    const Uint32 defaultY = uScrollY + iLine;
+    for (Int32 column = 0; column < nTiles; ++column, pOffset += 2)
+    {
+        const Uint32 ox = pOffset[0], oy = pOffset[1];
+        const Uint32 x = (ox & uOffsetMask) ? ((ox >> 3) & 127u) : defaultX;
+        const Uint32 y = (oy & uOffsetMask) ? ((oy & 1023u) + iLine) : defaultY;
+        _FetchOffset8Cell(pTile + column, ppScreen, x + column, y);
+    }
+    PROF_LEAVE("_FetchBG8x8Offset");
+}
 
-	Uint16 *pScrData;
-	Uint32 uAddr;
-	Uint32 uTileX, uTileY;
-	Uint32 uX = 0;
-
-	PROF_ENTER("_FetchBG8x8Offset2");
-
-	while (nTiles > 0)
-	{
-		Uint16 uScrData;
-		Uint32 uTileScrollX, uTileScrollY;
-
-		uTileScrollX = uScrollX;
-		uTileScrollY = uScrollY;
-
-		if (pOffset[0] & uOffsetMask)
-		{
-			if (pOffset[0] & 0x8000)
-			{
-				uTileScrollY = pOffset[0] & 0x3FF;
-			} else
-			{
-				uTileScrollX = (uScrollX & 7) | (pOffset[0] & 0x3F8);
-			}
-		}
-
-		uTileScrollX += uX;
-		uTileScrollY += iLine;
-
-		// calculate tile x/y
-		uTileX = (uTileScrollX >> 3) & 63;
-		uTileY = (uTileScrollY >> 3) & 63;
-
-		// calculate vram tile address (ssyyyyyxxxxx)
-		uAddr = (uTileX & 0x1F) << 0 ;
-		uAddr|= (uTileY & 0x1F) << 5 ;
-		uAddr|= (uTileX >>   5) << 10;
-		uAddr|= (uTileY >>   5) << 11;
-
-		// get pointer to screen data
-		pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-
-		// fetch screen data
-		uScrData = pScrData[uAddr & 0x03FF];
-
-		// screen data is of format: YX?cccNNNNNNNNNN
-		pTile->uFlip = (uScrData >> 14) & 3;
-		pTile->uPal  = (uScrData >> 10) & 0xF;
-		pTile->uTile = (uScrData >>  0) & 0x3FF;
-		pTile->uOffsetY = uTileScrollY & 7;
-		pTile++;
-		nTiles--;
-
-		uX+=8;
-		pOffset+=2;
-	}
-
-	PROF_LEAVE("_FetchBG8x8Offset2");
+static void _FetchBG8x8Offset2(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine,
+    SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen,
+    Uint16 *pOffset, Uint32 uOffsetMask)
+{
+    PROF_ENTER("_FetchBG8x8Offset2");
+    const Uint32 defaultX = uScrollX >> 3;
+    const Uint32 defaultY = uScrollY + iLine;
+    for (Int32 column = 0; column < nTiles; ++column, pOffset += 2)
+    {
+        Uint32 x = defaultX, y = defaultY;
+        const Uint32 offset = pOffset[0];
+        if (offset & uOffsetMask)
+        {
+            if (offset & 0x8000u) y = (offset & 1023u) + iLine;
+            else x = (offset >> 3) & 127u;
+        }
+        _FetchOffset8Cell(pTile + column, ppScreen, x + column, y);
+    }
+    PROF_LEAVE("_FetchBG8x8Offset2");
 }
 
 static void _GetScreenPtrs(SnesPPUScreenT **ppScreen, SnesPPU *pPPU, Uint32 uScrAddr, Uint32 uScrSize)

@@ -2,12 +2,12 @@
 extern "C" void TestGsuPack(const Uint8 *colors, Uint32 flags, Uint32 bpp, Uint8 *output)
 {
  if(!flags) return;
- Uint64 planes = SNGSUPackPixelPlanes(colors);
+ Uint64 planes = SNGSUPackPixelPlanesMSB(colors);
  Uint8 coverage = SNGSUPixelCoverage(flags);
  for(Uint32 b=0; b<bpp; ++b) {
   Uint8 byte = flags==255 ? 0 : output[b];
-  output[b] = (byte & ~coverage) | ((Uint8)planes & coverage);
-  planes >>= 8;
+  output[b] = (byte & ~coverage) | ((Uint8)(planes >> 56) & coverage);
+  planes <<= 8;
  }
 }
 extern "C" void TestGsuLegacyPack(const Uint8 *colors, Uint32 flags, Uint32 bpp, Uint8 *output)

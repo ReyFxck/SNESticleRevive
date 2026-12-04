@@ -1,20 +1,38 @@
 #ifndef SNGSUPLANES_H
 #define SNGSUPLANES_H
 #include "types.h"
-/* Pixel zero becomes the high bit of each SNES plane byte. No alignment
-   assumption: both pixel caches are byte arrays in the existing GSU state. */
+/* Return plane zero in the high byte, plane seven in the low byte.
+   This orientation allows a native little-endian 64-bit load, without
+   eight separate byte loads and a byte-order reversal. The anti-diagonal
+   transpose maps color[p].bit[b] to bit (7-b)*8+(7-p).
+   No alignment assumption: the original pixel cache layout is unchanged. */
+_INLINE Uint64 SNGSUPackPixelPlanesMSB(const Uint8 *colors)
+{
+    Uint64 bits;
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    __builtin_memcpy(&bits, colors, sizeof(bits));
+#else
+    bits = 0;
+    for (unsigned i = 0; i < 8; ++i) bits |= (Uint64)colors[i] << (8 * i);
+#endif
+    Uint64 swap = (bits ^ (bits >> 9)) & 0x0055005500550055ULL;
+    bits ^= swap ^ (swap << 9);
+    swap = (bits ^ (bits >> 18)) & 0x0000333300003333ULL;
+    bits ^= swap ^ (swap << 18);
+    swap = (bits ^ (bits >> 36)) & 0x000000000F0F0F0FULL;
+    return bits ^ swap ^ (swap << 36);
+}
 _INLINE Uint64 SNGSUPackPixelPlanes(const Uint8 *colors)
 {
-    Uint64 bits = ((Uint64)colors[0] << 56) | ((Uint64)colors[1] << 48) |
-                  ((Uint64)colors[2] << 40) | ((Uint64)colors[3] << 32) |
-                  ((Uint64)colors[4] << 24) | ((Uint64)colors[5] << 16) |
-                  ((Uint64)colors[6] << 8) | colors[7];
-    Uint64 swap = (bits ^ (bits >> 7)) & 0x00AA00AA00AA00AAULL;
-    bits ^= swap ^ (swap << 7);
-    swap = (bits ^ (bits >> 14)) & 0x0000CCCC0000CCCCULL;
-    bits ^= swap ^ (swap << 14);
-    swap = (bits ^ (bits >> 28)) & 0x00000000F0F0F0F0ULL;
-    return bits ^ swap ^ (swap << 28);
+    // Compatibility/test API: plane zero in the low byte.
+    Uint64 bits = SNGSUPackPixelPlanesMSB(colors);
+#if defined(__GNUC__)
+    return __builtin_bswap64(bits);
+#else
+    Uint64 reversed = 0;
+    for (unsigned i = 0; i < 8; ++i) { reversed = (reversed << 8) | (Uint8)bits; bits >>= 8; }
+    return reversed;
+#endif
 }
 _INLINE Uint8 SNGSUPixelCoverage(Uint8 flags)
 {

@@ -680,8 +680,8 @@ void SNGSU::PixFlush(Int32 nCache)
     Uint32 rowAddr = PixelRowAddr(xbase, y, bpp);
     /* Transpose the eight cached colors once. The old loop retested the
        same coverage and color bits for every bitplane (up to 64 pixels). */
-    Uint64 planes = SNGSUPackPixelPlanes(m_PixColor[nCache]);
-    const Int32 latency = (m_CLSR & 1) ? 5 : 6;
+    Uint64 planes = SNGSUPackPixelPlanesMSB(m_PixColor[nCache]);
+    const Int32 latency = 6 - (m_CLSR & 1);
     if (flags == 0xFF)
     {
         // Full rows require no RAM read-modify-write. Every plane but
@@ -699,8 +699,8 @@ void SNGSU::PixFlush(Int32 nCache)
             const Uint32 mask = m_uRamMask;
             for (Int32 b = 0; b < bpp - 1; ++b)
             {
-                ram[(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1))) & mask] = (Uint8)planes;
-                planes >>= 8;
+                ram[(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1))) & mask] = (Uint8)(planes >> 56);
+                planes <<= 8;
             }
 #if SNDBG_DEEP
             m_Diag.RamWrites += bpp - 1;
@@ -711,12 +711,12 @@ void SNGSU::PixFlush(Int32 nCache)
             {
                 AdvanceClocks(latency);
                 RamWriteByte(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1)),
-                             (Uint8)planes);
-                planes >>= 8;
+                             (Uint8)(planes >> 56));
+                planes <<= 8;
             }
         const Int32 last = bpp - 1;
         m_RamPendingAddr = rowAddr + (Uint32)((last >> 1) * 16 + (last & 1));
-        m_RamPendingData = (Uint8)planes;
+        m_RamPendingData = (Uint8)(planes >> 56);
         m_RamDelay = latency;
         m_RamBufValid = TRUE;
         m_PixFlags[nCache] = 0;
@@ -730,15 +730,15 @@ void SNGSU::PixFlush(Int32 nCache)
     SyncRamBuffer();
     Uint32 addr = rowAddr;
     Uint8 byte = (Uint8)((RamReadByte(addr) & ~coverage) |
-                         ((Uint8)planes & coverage));
+                         ((Uint8)(planes >> 56) & coverage));
     for (Int32 b = 1; b < bpp; ++b)
     {
         AdvanceClocks(latency);
         RamWriteByte(addr, byte);
         addr = rowAddr + (Uint32)((b >> 1) * 16 + (b & 1));
-        planes >>= 8;
+        planes <<= 8;
         byte = (Uint8)((RamReadByte(addr) & ~coverage) |
-                        ((Uint8)planes & coverage));
+                        ((Uint8)(planes >> 56) & coverage));
     }
     m_RamPendingAddr = addr;
     m_RamPendingData = byte;
