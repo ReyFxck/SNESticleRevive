@@ -20,6 +20,8 @@
 #include "gpprim.h"
 #include "screen_blit.h"
 #include "display_layout.h"
+#include "raster_trace.h"
+#include "raster_rect.h"
 #include "audio_log.h"
 
 /* Frontend coordinates retain the original 256x240 logical canvas.
@@ -460,7 +462,17 @@ void GSK_SyncFlip(void)
     gsKit_sync_flip(_pGsGlobal);
 }
 
-void GSK_ResetFrame(void)
+static ScreenBlitRect _GskScreenRect(GSGLOBAL *gs, unsigned width, unsigned first, unsigned lines)
+{
+    GameViewport v = DisplayGameViewport(gs->Width, gs->Height, g_GskOverscan,
+                            g_GskWidescreen, g_GskDispOffX, g_GskDispOffY,
+                            _gsk_vck, gs->MagH + 1, gs->Interlace == GS_INTERLACED);
+    return ScreenBlitGeometryViewport(v.x, v.y, v.width, v.height, width, first, lines);
+}
+
+void GSK_ResetFrame(void) { GSK_ResetFrameForScreen(0, 0); }
+
+void GSK_ResetFrameForScreen(unsigned first, unsigned lines)
 {
     GSGLOBAL *gs;
     u64 *p_data;
@@ -549,7 +561,22 @@ void GSK_ResetFrame(void)
     {
         u8 previous_alpha = gs->PrimAlphaEnable;
         gs->PrimAlphaEnable = GS_SETTING_OFF;
-        gsKit_clear(gs, 0);
+#if SNDBG_LOG
+        if (g_GskRasterProbe == GSK_PROBE_BORDERS && lines && lines <= 240 && first <= 256 - lines)
+        {
+            ScreenBlitRect r = _GskScreenRect(gs, 256, first, lines);
+            RasterRect inner = {r.x, r.y, r.x + r.width, r.y + r.height};
+            RasterRect borders[4];
+            unsigned n = RasterBorders(borders, gs->Width, gs->Height, inner);
+            for (unsigned i = 0; i < n; ++i)
+                gsKit_prim_sprite(gs, borders[i].x0, borders[i].y0,
+                                  borders[i].x1, borders[i].y1, 0, 0x3f80000080000000ULL);
+        }
+        else
+#else
+        (void)first; (void)lines;
+#endif
+            gsKit_clear(gs, 0);
         gs->PrimAlphaEnable = previous_alpha;
     }
 }
@@ -560,15 +587,11 @@ void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
     GSGLOBAL *gs = _pGsGlobal;
     u64 *p;
     ScreenBlitRect r;
-    GameViewport v;
 
     if (!_gsk_initialised || !gs || !lines || lines > 240 ||
         firstLine > 256 - lines || (width != 256 && width != 512))
         return;
-    v = DisplayGameViewport(gs->Width, gs->Height, g_GskOverscan,
-                            g_GskWidescreen, g_GskDispOffX, g_GskDispOffY,
-                            _gsk_vck, gs->MagH + 1, gs->Interlace == GS_INTERLACED);
-    r = ScreenBlitGeometryViewport(v.x, v.y, v.width, v.height, width, firstLine, lines);
+    r = _GskScreenRect(gs, width, firstLine, lines);
     /* Preserve the gsKit filter bookkeeping for subsequent UI primitives.
        TEX0/UV/XYZ are emitted directly so the exclusive UV endpoint is
        never shortened by a generic texture helper. Region clamp prevents
@@ -640,3 +663,104 @@ void *GSK_AsUncached(void *ptr)
 
     return (void *)(addr | 0x20000000);
 }
+
+#if SNDBG_LOG
+static RasterTrace _raster;
+static unsigned _rasterSerial, _rasterReported, _rasterLastMissing, _rasterLastDuplicate, _rasterLastInvalid;
+static unsigned _rasterLastLines;
+static int _rasterLastMode = -1, _rasterProducerMode;
+static unsigned _rasterLastLog;
+static unsigned _rasterWindowFrames, _rasterWindowBad, _rasterWindowMaxMissing, _rasterWindowMaxDuplicate;
+static int _rasterWindowFirstMissing = -1;
+
+void GSK_RasterBegin(void) { RasterTraceReset(&_raster); _rasterProducerMode = g_GskRasterProbe; }
+void GSK_RasterSubmit(int first, unsigned count, unsigned kind)
+{ RasterTraceMark(&_raster, first, count, kind); }
+void GSK_RasterEnd(void) { ++_rasterSerial; }
+void GSK_RasterReport(unsigned first, unsigned count)
+{
+    GSGLOBAL *gs = _pGsGlobal;
+    if (!gs || _rasterReported == _rasterSerial || !count || first >= 256 || count > 256-first) return;
+    _rasterReported = _rasterSerial;
+    RasterCoverage c = RasterTraceCoverage(&_raster, first, count);
+    ++_rasterWindowFrames;
+    if (c.missing || c.duplicate || _raster.invalid) ++_rasterWindowBad;
+    if (c.missing > _rasterWindowMaxMissing) {
+        _rasterWindowMaxMissing = c.missing;
+        _rasterWindowFirstMissing = c.firstMissing;
+    }
+    if (c.duplicate > _rasterWindowMaxDuplicate) _rasterWindowMaxDuplicate = c.duplicate;
+    int changed = c.missing != _rasterLastMissing || c.duplicate != _rasterLastDuplicate ||
+        _raster.invalid != _rasterLastInvalid || count != _rasterLastLines;
+    if (g_GskRasterProbe != _rasterLastMode || _rasterSerial % 120 == 0 ||
+        (changed && _rasterSerial - _rasterLastLog >= 15))
+    {
+        ScreenBlitRect r = _GskScreenRect(gs, 256, first, count);
+        _rasterLastLog = _rasterSerial;
+        DLog("[raster] frame=%u mode=%d producer=%d visible=%u+%u missing=%u first=%d dup=%u first=%d invalid=%u",
+             _rasterSerial, g_GskRasterProbe, _rasterProducerMode, first, count, c.missing, c.firstMissing,
+             c.duplicate, c.firstDuplicate, _raster.invalid);
+        DLog("[raster-gif] submits math/direct/raw/black=%u/%u/%u/%u rows=%u/%u/%u/%u",
+            _raster.submits[0], _raster.submits[1], _raster.submits[2], _raster.submits[3],
+            _raster.rows[0], _raster.rows[1], _raster.rows[2], _raster.rows[3]);
+        DLog("[raster-fit] fb=%dx%d field=%d int=%d buf=%d rect=%d,%d %dx%d uv=%u,%u-%u,%u filter=%d",
+            gs->Width, gs->Height, gs->Field, gs->Interlace, gs->ActiveBuffer,
+            r.x,r.y,r.width,r.height,r.u0,r.v0,r.u1,r.v1,g_GskTextureFilter);
+        DLog("[raster-window] frames=%u bad=%u max-missing=%u first=%d max-dup=%u",
+             _rasterWindowFrames, _rasterWindowBad, _rasterWindowMaxMissing,
+             _rasterWindowFirstMissing, _rasterWindowMaxDuplicate);
+        _rasterWindowFrames = _rasterWindowBad = _rasterWindowMaxMissing = _rasterWindowMaxDuplicate = 0;
+        _rasterWindowFirstMissing = -1;
+        _rasterLastMissing=c.missing; _rasterLastDuplicate=c.duplicate; _rasterLastInvalid=_raster.invalid;
+        _rasterLastLines=count; _rasterLastMode=g_GskRasterProbe;
+    }
+}
+
+/* Known row colors, independent of SNES PPU. Marker every 8/16 rows. */
+static unsigned _RasterColor(unsigned y)
+{
+    if (!(y & 15u)) return 0x8000f000u;
+    if (!(y & 7u)) return 0x8000a0f0u;
+    return (y & 1u) ? 0x80202020u : 0x80e0e0e0u;
+}
+void GSK_RasterPattern(Uint32 tbp, Uint32 width, Uint32 psm)
+{
+    /* Diagnostic only, one carrier-sized EE buffer, no extra GS VRAM. */
+    static unsigned int pattern[256*256] __attribute__((aligned(64)));
+    static unsigned lastWidth, lastPsm;
+    if (!((width == 256 && psm == GS_PSMCT32) || (width == 512 && psm == GS_PSMCT16))) return;
+    if (lastWidth != width || lastPsm != psm)
+    {
+        for (unsigned y=0; y<256; ++y)
+        {
+            unsigned c = _RasterColor(y);
+            if (psm == GS_PSMCT16) {
+                unsigned v = ((c>>3)&31u)|((c>>6)&0x3e0u)|((c>>9)&0x7c00u)|0x8000u;
+                c = v | (v << 16);
+            }
+            for (unsigned x=0;x<256;++x) pattern[y*256+x]=c;
+        }
+        lastWidth=width; lastPsm=psm;
+    }
+    GPPrimUploadTexture(tbp, width, 0, 0, psm, pattern, width, 256);
+}
+
+void GSK_RasterRuler(unsigned first, unsigned lines)
+{
+    GSGLOBAL *gs = _pGsGlobal;
+    if (!gs || !lines || lines > 240 || first > 256-lines) return;
+    ScreenBlitRect r = _GskScreenRect(gs, 256, first, lines);
+    int x0 = RasterClamp(r.x + r.width * 7 / 8, gs->Width);
+    int x1 = RasterClamp(r.x + r.width, gs->Width);
+    u8 previous = gs->PrimAlphaEnable;
+    gs->PrimAlphaEnable = GS_SETTING_OFF;
+    for (unsigned y=0;y<lines;++y)
+    {
+        int y0 = RasterClamp(r.y + (int)(y * r.height / lines), gs->Height);
+        int y1 = RasterClamp(r.y + (int)((y+1) * r.height / lines), gs->Height);
+        if (x0 < x1 && y0 < y1)
+            gsKit_prim_sprite(gs,x0,y0,x1,y1,10,0x3f80000000000000ULL | _RasterColor(first+y));
+    }
+    gs->PrimAlphaEnable = previous;
+}
+#endif

@@ -409,7 +409,28 @@ void MainLoopRender()
        to a stale (or, after the SNES blender ran, completely wrong)
        buffer and the visible framebuffer flickered black on every
        other frame. See gskit_backend.h for the longer rationale. */
-    GSK_ResetFrame();
+    Uint32 firstLine = 0, lines = 240;
+    const Bool snesCarrier = (_pSnes && _pSystem == _pSnes &&
+        _OutTex.uWidth == SNES_CARRIER_WIDTH && _OutTex.eFormat == SNES_CARRIER_PSM);
+    if (snesCarrier)
+    {
+        firstLine = 1;
+        lines = _pSnes->GetPPU()->GetFrameVisibleLines();
+        if (lines != 224 && lines != 239) lines = 224;
+    }
+#if SNDBG_LOG
+    const Bool rasterGame = !_bMenu && !_MainLoop_BlackScreen && snesCarrier;
+    if (rasterGame)
+    {
+        GSK_RasterReport(firstLine, lines);
+        if (g_GskRasterProbe == GSK_PROBE_PATTERN)
+            GSK_RasterPattern(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat);
+    }
+    if (rasterGame && g_GskRasterProbe == GSK_PROBE_BORDERS)
+        GSK_ResetFrameForScreen(firstLine, lines);
+    else
+#endif
+        GSK_ResetFrame();
 
     // render frame
     GPPrimDisableZBuf();
@@ -466,15 +487,10 @@ void MainLoopRender()
 
         /* The carrier dimensions and visible rows belong to the game,
            not the UI. The backend computes an independent destination. */
-        Uint32 firstLine = 0;
-        Uint32 lines = 240;
-        if (_pSystem == _pSnes && _OutTex.uWidth == SNES_CARRIER_WIDTH && _OutTex.eFormat == SNES_CARRIER_PSM)
-        {
-            firstLine = 1;
-            lines = _pSnes->GetPPU()->GetFrameVisibleLines();
-            if (lines != 224 && lines != 239) lines = 224;
-        }
-        const Uint32 shade = (Uint32)(fColor * 128.0f);
+        Uint32 shade = (Uint32)(fColor * 128.0f);
+#if SNDBG_LOG
+        if (rasterGame && g_GskRasterProbe == GSK_PROBE_PATTERN) shade = 128;
+#endif
         GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
                        _OutTex.eFilter, firstLine, lines,
                        shade | (shade << 8) | (shade << 16) | (0x80u << 24),
@@ -483,28 +499,11 @@ void MainLoopRender()
         PolyBlend(TRUE);
     }
 
-    /* Draw a static row ruler directly into the display framebuffer.
-       It bypasses SNES PPU, carrier texture, CLUT and final texture sampling.
-       Alternating rows and 8/16-row markers reveal missing/repeated lines.
-       The game stays visible beside the narrow strip. */
-    if (!_bMenu && _pSystem == _pSnes && g_GskRasterProbe == 2)
-    {
-        PolyTexture(NULL);
-        PolyBlend(FALSE);
-        for (Int32 y = 8; y < 232; ++y)
-        {
-            Float32 shade = ((y - 8) & 1) ? 0.35f : 0.75f;
-            PolyColor4f(shade, shade, shade, 1.0f);
-            PolyRect(224.0f, (Float32)y, 32.0f, 1.0f);
-            if (((y - 8) & 7) == 0)
-            {
-                PolyColor4f(0.2f, 0.8f, 0.5f, 1.0f);
-                PolyRect(224.0f, (Float32)y,
-                         ((y - 8) & 15) ? 8.0f : 16.0f, 1.0f);
-            }
-        }
-        PolyBlend(TRUE);
-    }
+#if SNDBG_LOG
+    if (rasterGame && (g_GskRasterProbe == GSK_PROBE_RULER ||
+                       g_GskRasterProbe == GSK_PROBE_PATTERN))
+        GSK_RasterRuler(firstLine, lines);
+#endif
 
     if (!_bMenu)
     {

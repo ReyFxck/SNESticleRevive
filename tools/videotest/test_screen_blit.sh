@@ -11,3 +11,7 @@ for hires in 0 1; do
 done
 
 bash "$root/tools/videotest/test_direct_probe.sh"
+
+"${CC:-cc}" -std=c99 -Wall -Wextra -Werror -O2 \
+  -I"$root/src/platform/ps2/gs" "$root/tools/videotest/raster_trace_test.c" -o "$out"
+"$out"

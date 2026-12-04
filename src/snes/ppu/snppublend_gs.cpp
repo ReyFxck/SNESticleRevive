@@ -639,6 +639,9 @@ void SNPPUBlendGS::Begin(CRenderSurface *pTarget)
 	_SNPPUGSDiag.HasExpected = FALSE;
 #endif
     m_pTarget = pTarget;
+#if SNDBG_LOG
+    if (m_pTarget) GSK_RasterBegin();
+#endif
 	if (!m_pTarget)
 	{
 		return;
@@ -712,6 +715,9 @@ void SNPPUBlendGS::End()
 
 	FlushDirectLines();
 	FlushBlackLines();
+#if SNDBG_LOG
+    GSK_RasterEnd();
+#endif
 	// wait for previous dma to finish
 #if SNDBG_LOG
 	{
@@ -1128,7 +1134,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 	   multi-row sprite for direct-main lines. Use calibrated palette colors,
 	   the selected carrier and its matching raw line upload.
 	   Keep the production/colour-math path unchanged. */
-	if (g_GskRasterProbe && bDirectMain)
+	if (g_GskRasterProbe == GSK_PROBE_DIRECT && bDirectMain)
 	{
 		FlushDirectLines();
 		DmaSyncGIF();
@@ -1397,6 +1403,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 #if SNDBG_LOG
 		_SNPPUGSDiag.Lines++;
 		_SNPPUGSDiag.DirectMainLines++;
+        if (g_GskRasterProbe == GSK_PROBE_SINGLE) FlushDirectLines();
 #endif
 		return;
 	}
@@ -1416,6 +1423,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 
     // transfer render ilst
 #if SNDBG_LOG
+    GSK_RasterSubmit(iLine, 1, 0);
 	{
 		Uint32 uStart = ProfCtrGetCycle();
 		DmaExecGIFChain(pExecChain);
@@ -1439,6 +1447,9 @@ void SNPPUBlendGS::FlushDirectLines()
 	if (!m_nDirectLines) return;
 	SNPPUDmaListT *pList = m_pDirectExecList;
 	Uint32 nLines = m_nDirectLines;
+#if SNDBG_LOG
+    GSK_RasterSubmit(m_iDirectFirstLine, nLines, 1);
+#endif
 	_SNPPUBlendSetParm(pList, m_iDirectFirstLine, 0, FALSE, 15, TRUE);
 	*pList->pDirectTrxReg = GS_SET_TRXREG(256, nLines);
 	*pList->pDirectImageCount = (Uint16)(nLines * 16u);
@@ -1558,6 +1569,9 @@ void SNPPUBlendGS::SubmitHiresLine(Int32 iLine)
 	}
 
 	*m_pHiresTrxPos = GS_SET_TRXPOS(0, 0, 0, iLine, 0);
+#if SNDBG_LOG
+    GSK_RasterSubmit(iLine, 1, 2);
+#endif
 	__asm__ __volatile__ ("sync.l");
 
 #if SNDBG_LOG
@@ -1580,6 +1594,7 @@ void SNPPUBlendGS::FlushBlackLines()
 {
     if (!m_nBlackLines) return;
 #if SNDBG_LOG
+    GSK_RasterSubmit(m_iBlackFirstLine, m_nBlackLines, 3);
     Uint32 start = ProfCtrGetCycle();
 #endif
     DmaSyncGIF();
