@@ -256,6 +256,9 @@ int main(void)
     enqueue(2048, 0); /* Fill the larger ring after the two primed halves. */
     for (i = 0; i < 40; ++i) { advance(); Aud_Service(); }
     assert(zero_accepts);
+    unsigned stalled_submits = async_submits, stalled_queries = async_queries;
+    for (i = 0; i < 20; ++i) { advance(); Aud_Service(); }
+    assert(async_submits == stalled_submits && async_queries > stalled_queries);
     consume_rate = 173;
     /* Full queue and delayed replies force zero and partial admissions.
        Many wraps must preserve every stereo frame exactly once. */

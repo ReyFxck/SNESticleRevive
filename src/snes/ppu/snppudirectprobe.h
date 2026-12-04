@@ -144,16 +144,18 @@ static inline Uint32 SnesPPUProbePackedMath(Uint32 a, Uint32 b, bool half)
 
 /* Reuse fixed-color results across scanlines. The key includes the actual
    packed source color, not just its palette index, so CGRAM/HDMA writes
-   cannot expose stale output. Reset only when the effect itself changes. */
+   cannot expose stale output. The complete tag also contains the effect; changing effects needs no table clear. */
 struct SnesPPUProbeFixedCache
 {
     Uint32 effect;
-    Uint32 key[512];
+    Uint64 key[512];
     Uint32 pixel[512];
-    Uint32 dimKey[256], dimPixel[256];
+    Uint64 dimKey[256];
+    Uint32 dimPixel[256];
     void Reset() {
         effect = 0xffffffffu;
-        for (unsigned i=0;i<256;++i) dimKey[i]=0xffffffffu;
+        for (unsigned i=0;i<512;++i) key[i]=~(Uint64)0;
+        for (unsigned i=0;i<256;++i) dimKey[i]=~(Uint64)0;
     }
     void Prepare(Uint32 fixedColor, unsigned intensity, bool subtract, bool carrier16)
     {
@@ -161,7 +163,7 @@ struct SnesPPUProbeFixedCache
                    (Uint32(subtract) << 28) | (Uint32(carrier16) << 29);
         if (e == effect) return;
         effect = e;
-        for (unsigned i=0;i<512;++i) key[i] = 0xffffffffu;
+        // Old entries are rejected by their complete effect/source tag.
     }
 };
 
@@ -171,12 +173,13 @@ static inline Uint32 SnesPPUProbeFixedPixel(SnesPPUProbeFixedCache *cache,
     unsigned brightness)
 {
     unsigned slot = (index & 255u) | (half ? 256u : 0u);
-    if (cache && cache->key[slot] == source) return cache->pixel[slot];
+    const Uint64 tag = (Uint64)source | ((Uint64)(cache ? cache->effect : 0) << 32);
+    if (cache && cache->key[slot] == tag) return cache->pixel[slot];
     Uint32 rgba = SnesPPUProbeUnpack(
         SnesPPUProbePackedMath<Subtract>(source, fixedColor, half));
     if (!FullIntensity) rgba = SnesPPUProbeScale(rgba, brightness);
     Uint32 result = SnesPPUProbeCarrier(rgba, Carrier16);
-    if (cache) { cache->key[slot] = source; cache->pixel[slot] = result; }
+    if (cache) { cache->key[slot] = tag; cache->pixel[slot] = result; }
     return result;
 }
 
@@ -187,12 +190,12 @@ template<bool Carrier16>
 static inline Uint32 SnesPPUProbeDimPixel(SnesPPUProbeFixedCache *cache,
     unsigned index, Uint32 source, unsigned brightness)
 {
-    const Uint32 rgba = SnesPPUProbeUnpack(source);
-    const Uint32 key = (rgba & 0xffffffu) | (brightness << 24);
-    // Dim paths never use brightness 128, leaving bit 31 for the carrier.
-    const Uint32 tag = key | (Carrier16 ? 0x80000000u : 0u);
+    // Compare the already-packed source before doing RGB extraction/multiply.
+    const Uint64 tag = (Uint64)source | ((Uint64)brightness << 32) |
+                       ((Uint64)Carrier16 << 40);
     if (cache && cache->dimKey[index] == tag) return cache->dimPixel[index];
-    const Uint32 pixel = SnesPPUProbeCarrier(SnesPPUProbeScale(rgba,brightness),Carrier16);
+    const Uint32 pixel = SnesPPUProbeCarrier(
+        SnesPPUProbeScale(SnesPPUProbeUnpack(source),brightness),Carrier16);
     if (cache) { cache->dimKey[index]=tag; cache->dimPixel[index]=pixel; }
     return pixel;
 }
@@ -336,6 +339,20 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
     const Uint8 *halfMask, Uint32 fixedColor, bool fixedSub,
     bool subtract, unsigned intensity, SnesPPUProbeFixedCache *cache = 0)
 {
+    // Unmasked dim lines do not need to visit 32 groups or decode masks.
+    // Keep alpha semantics identical to the scalar compositor.
+    if (!mainMask && intensity < 15)
+    {
+        const unsigned brightness = intensity * 128u / 15u;
+        if (!brightness)
+            for (unsigned x=0;x<256;x+=8)
+                SnesPPUProbeFill8(out+x, Carrier16 ? 0x80008000u : 0x80000000u);
+        else
+            for (unsigned x=0;x<256;++x)
+                out[x] = SnesPPUProbeDimPixel<Carrier16>(
+                    cache,main[x],packed[main[x]],brightness);
+        return;
+    }
     if (fixedSub && cache) cache->Prepare(fixedColor, intensity, subtract, Carrier16);
     fixedColor = SnesPPUProbePack(fixedColor);
     if (fixedSub) {

@@ -85,8 +85,8 @@ _INLINE Uint32 SnesDbgHUDHitPct(Uint32 hit, Uint32 miss)
 #endif
 #define SNDBG_EE_COUNT_HZ        PROFCTR_COUNT_HZ
 #define SNDBG_SLOW_PERCENT       105u
-#define SNDBG_CAPTURE_COOLDOWN   120u
-#define SNDBG_AUTO_CAPTURE_PERIOD 180u
+#define SNDBG_CAPTURE_COOLDOWN   360u
+#define SNDBG_AUTO_CAPTURE_PERIOD 600u
 
 /* Razoes combinaveis para a proxima captura profunda. */
 #define SNDBG_CAPTURE_MANUAL     0x0001u

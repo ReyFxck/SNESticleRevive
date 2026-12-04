@@ -2434,7 +2434,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	if (!g_DbgCaptureSessionFrame)
 		g_DbgCaptureSessionFrame = 1;
 	/* A full capture forces bounded portable probes and emits many DLog calls.
-	   Capture frame 1, a periodic sample every 180 frames, or the next
+	   Capture frame 1, a periodic sample every 600 frames, or the next
 	   anomaly/manual request. Non-manual events wait through the cooldown so
 	   the profiler cannot become the bottleneck it is measuring. */
 	g_DbgCaptureActive = FALSE;
@@ -2634,6 +2634,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 #endif
 	SNTARGET_BEGIN(_targetMix);
 	m_SpcDspMixer.Mix(pSound);
+	/* Give fresh PCM a chance to complete before diagnostic/report work. */
+	if (pSound) pSound->ServicePending();
 	SNTARGET_END(Mix, _targetMix);
 #if SNDBG_LOG
 	g_TmgCycMix += ProfCtrGetCycle() - _tMix;

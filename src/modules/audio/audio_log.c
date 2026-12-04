@@ -6,6 +6,10 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sio.h>
+#include <kernel.h>
+#include "types.h"
+#include "profctr.h"
+#include "diag_line_queue.h"
 
 #include "audio_log.h"
 #include "embedded_irx.h"
@@ -27,14 +31,22 @@
    that routine writes a large block to the single emulog.txt beside the ELF.
  */
 static int  _sio_inited = 0;
-/* Universal SNES records carry several named counters. Keep one complete
-   schema line intact instead of silently cutting it at the old 256 bytes. */
-static char _dlog_buf[512];
 
 #if SNDBG_LOG
-/* Flush once 64 KiB has accumulated. Keep a much larger staging area so a
-   deep-capture frame can finish producing diagnostics before MainLoopProcess
-   reaches the safe pump point. This memory exists only in diagnostic builds. */
+/* Runtime SIO reports are staged only by the gameplay EE thread. Pump
+   complete lines before presentation, using both a count and time bound.
+   Boot/menu output remains immediate. */
+static DiagLineQueue _sio_queue;
+static int _sio_gameplay = 0, _sio_owner = -1;
+static void _DLogDrainLine(void)
+{
+    const char *line = DiagLineFront(&_sio_queue);
+    if (!line) return;
+    sio_putsn(line);
+    DiagLinePop(&_sio_queue);
+}
+
+/* File capture retains complete lines independently of paced serial output. */
 #define DLOG_FLUSH_THRESHOLD   (64u * 1024u)
 #define DLOG_STAGING_BYTES     (512u * 1024u)
 
@@ -248,6 +260,8 @@ void DLog(const char *fmt, ...)
 {
     va_list ap;
     int n;
+    /* Private formatting buffer: a helper thread cannot overwrite this line. */
+    char _dlog_buf[DIAG_LINE_BYTES];
 
     if (!_sio_inited)
     {
@@ -271,8 +285,59 @@ void DLog(const char *fmt, ...)
 
 #if SNDBG_LOG
     _DLogCaptureAppend(_dlog_buf, (unsigned int)n);
+    if (_sio_gameplay && GetThreadId() == _sio_owner)
+    {
+        if (!DiagLinePush(&_sio_queue, _dlog_buf, (unsigned int)n))
+        {
+            // Retain every record even in an unexpectedly large burst.
+            ++_sio_queue.forced;
+            _DLogDrainLine();
+            (void)DiagLinePush(&_sio_queue, _dlog_buf, (unsigned int)n);
+        }
+        return;
+    }
 #endif
     sio_putsn(_dlog_buf);
+}
+
+void DLogSetGameplay(int active)
+{
+#if SNDBG_LOG
+    if (active) {
+        if (!_sio_gameplay) _sio_owner = GetThreadId();
+        _sio_gameplay = 1;
+    } else if (_sio_gameplay) {
+        _sio_gameplay = 0;
+        while (_sio_queue.count) _DLogDrainLine();
+    }
+#else
+    (void)active;
+#endif
+}
+
+void DLogPumpGameplay(void)
+{
+#if SNDBG_LOG
+    if (!_sio_gameplay || !_sio_queue.count) return;
+    const Uint32 start = ProfCtrGetCycle();
+    for (unsigned i=0; i<4 && _sio_queue.count; ++i)
+    {
+        _DLogDrainLine();
+        // Limit starting further lines; a single SIO call is synchronous.
+        if (ProfCtrGetCycle() - start >= PROFCTR_COUNT_HZ / 2000u) break;
+    }
+#endif
+}
+
+void DLogGetGameplayStats(unsigned *pending, unsigned *highwater, unsigned *forced)
+{
+#if SNDBG_LOG
+    *pending = _sio_queue.count;
+    *highwater = _sio_queue.highwater;
+    *forced = _sio_queue.forced;
+#else
+    *pending = *highwater = *forced = 0;
+#endif
 }
 
 int DLogCaptureDestinationIsAllowed(void)

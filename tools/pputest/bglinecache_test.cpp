@@ -53,6 +53,10 @@ static void CheckScrollReuse()
 					Int32 expected = step && step >= -8 && step <= 8 ? step : 0;
 					Check("overlapping scroll including wrap", SnesPPUBGLineCacheScrollStep(
 						&key, 41, newState, 0, mode, &info), expected);
+                    if (expected)
+                        Check("valid scroll stays in same world-row slot",
+                            SnesPPUBGLineCacheIndex(oldState, size),
+                            SnesPPUBGLineCacheIndex(newState, size));
 					Check("changed row rejects scroll reuse", SnesPPUBGLineCacheScrollStep(
 						&key, 41, newState ^ (1u << 24), 0, mode, &info), 0);
 					Check("changed VRAM rejects scroll reuse", SnesPPUBGLineCacheScrollStep(

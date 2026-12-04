@@ -2449,19 +2449,6 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	Uint8 uFetchLayers;
 	Bool bRendered;
 
-	/* Track last-used BG line cache index PER SCREEN LINE per layer for cross-index scroll reuse.
-	   When scroll changes, line Y maps to a different cache index.
-	   We check the previous frame's index FOR THE SAME LINE Y for scroll reuse. */
-	static Uint32 s_uLastLineCacheIndex[4][240];
-	static Bool s_bLastLineCacheIndexInit = FALSE;
-	if (!s_bLastLineCacheIndexInit)
-	{
-		for (Int32 i = 0; i < 4; i++)
-			for (Int32 j = 0; j < 240; j++)
-				s_uLastLineCacheIndex[i][j] = ~0u;
-		s_bLastLineCacheIndexInit = TRUE;
-	}
-
 	SNMaskT *pMain = pRenderInfo->Main;
 	SNMaskT *pSub = pRenderInfo->Sub;
 	SNMaskT *pBGWindow = pRenderInfo->BGWindow;
@@ -2720,8 +2707,6 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 #if SNDBG_LOG
 						g_DbgBGLineCacheHits++;
 #endif
-						/* Track last-used index for cross-index scroll reuse */
-						s_uLastLineCacheIndex[iBG][iLine] = uLineCacheIndex;
 						continue;
 					}
 
@@ -2750,8 +2735,6 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 #if SNDBG_LOG
 						g_DbgBGLineCacheHits++;
 #endif
-						/* Track last-used index for cross-index scroll reuse */
-						s_uLastLineCacheIndex[iBG][iLine] = uLineCacheIndex;
 						continue;
 					}
 #endif
@@ -2775,40 +2758,8 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 					}
 #endif
 
-					/* NEW: If scroll changed, the line maps to a different cache index.
-					   Check the PREVIOUS frame's index for the SAME LINE Y for scroll reuse.
-					   (For vertical scroll, the source line's cache entry maps to the SAME index
-					   as the current line needs, so we already check it via direct hit above.) */
-					if (!nScrollStep && s_uLastLineCacheIndex[iBG][iLine] != ~0u)
-					{
-						Uint32 uCheckIndex = s_uLastLineCacheIndex[iBG][iLine];
-						if (uCheckIndex != uLineCacheIndex && uCheckIndex < SNPPU_BG_LINE_CACHE_LINES)
-						{
-							SnesPPUBGLineCacheEntryT *pLastPrimary =
-								&_SnesPPU_BGLineCache[iBG][uCheckIndex];
-							if (pLastPrimary->uReady)
-							{
-								nScrollStep = SnesPPUBGLineCacheScrollStep(&pLastPrimary->Key,
-									uBGGeneration, pRenderInfo->uBGVramAddr[iBG],
-									iBG, uBGMode, &BGInfo[iBG]);
-								if (nScrollStep) pOverlap = pLastPrimary;
-							}
-#if SNPPU_BG_LINE_CACHE_WAYS > 1
-							if (!nScrollStep && !bHiresPair)
-							{
-								SnesPPUBGLineCacheNormalEntryT *pLastSecondary =
-									&_SnesPPU_BGLineCacheNormal[iBG][uCheckIndex];
-								if (pLastSecondary->uReady)
-								{
-									nScrollStep = SnesPPUBGLineCacheScrollStep(&pLastSecondary->Key,
-										uBGGeneration, pRenderInfo->uBGVramAddr[iBG],
-										iBG, uBGMode, &BGInfo[iBG]);
-									if (nScrollStep) pNormalOverlap = pLastSecondary;
-								}
-							}
-#endif
-						}
-					}
+					/* ScrollStep accepts only X changes and an identical Y/size key.
+					   Those changes cannot select another world-row slot. */
 					if (nScrollStep)
 					{
 						if (pOverlap)
@@ -2836,8 +2787,6 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 #if SNDBG_LOG
 						g_DbgBGLineCacheScrolls++;
 #endif
-						/* Track last-used index for cross-index scroll reuse */
-						s_uLastLineCacheIndex[iBG][iLine] = uLineCacheIndex;
 					}
 
 					/* Empty entries win. Once both ways are populated, replace the

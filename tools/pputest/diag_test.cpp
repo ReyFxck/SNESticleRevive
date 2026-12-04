@@ -31,8 +31,8 @@ int main()
 
 	Check("schema", std::strcmp(SNDBG_SCHEMA, "snesdiag-v1") == 0, TRUE);
 	Check("rolling window", SNDBG_FRAME_PERIOD, CODE_PLATFORM == CODE_PS2 ? 120u : 30u);
-    Check("automatic capture period", SNDBG_AUTO_CAPTURE_PERIOD, 180u);
-    Check("capture cooldown", SNDBG_CAPTURE_COOLDOWN, 120u);
+    Check("automatic capture period", SNDBG_AUTO_CAPTURE_PERIOD, 600u);
+    Check("capture cooldown", SNDBG_CAPTURE_COOLDOWN, 360u);
 	Check("zero is not a deep sample", SnesDbgAutoCaptureDue(0u), FALSE);
 	Check("first deep sample", SnesDbgAutoCaptureDue(1u), TRUE);
 	Check("no adjacent deep sample", SnesDbgAutoCaptureDue(2u), FALSE);

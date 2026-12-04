@@ -9,3 +9,7 @@ fi
     -I../../src/snes/core -I../../src/third_party/rfauds2/include \
     adapter_test.c ../../src/modules/audio/audio_rfauds2.c -o adapter_test
 ./adapter_test
+test_bin=$(mktemp)
+trap 'rm -f "$test_bin"' EXIT
+"${CC:-gcc}" "${flags[@]}" -I../../src/modules/audio diag_line_queue_test.c -o "$test_bin"
+"$test_bin"

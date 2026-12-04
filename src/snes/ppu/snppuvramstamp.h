@@ -17,7 +17,7 @@
 #define SNPPU_BG_CACHE_ROWMEMO_MULTI 1
 #endif
 #if SNPPU_BG_CACHE_ROWMEMO_MULTI
-#define SNPPU_BG_ROWMEMO_SLOTS 32u
+#define SNPPU_BG_ROWMEMO_SLOTS 128u
 #else
 #define SNPPU_BG_ROWMEMO_SLOTS 1u
 #endif
@@ -181,12 +181,12 @@ struct SnesPPUVramStampT
 		/* Keep a tiny direct-mapped set of exact row dependencies per BG.
 		   The old single entry was excellent inside one 8-line tile row but
 		   guaranteed a cold dependency walk at every row transition, again on
-		   every frame. 32 slots cover the visible Mode-1 tile rows while exact
+		   every frame. 128 slots reduce collisions across HDMA horizontal windows while exact
 		   epoch/state/config comparisons keep collisions conservative misses. */
 		Uint32 uMemoIndex = 0;
 #if SNPPU_BG_CACHE_ROWMEMO_MULTI
 		uMemoIndex = (uMemoState ^ (uMemoState >> 5) ^
-			(uMemoState >> 16) ^ uConfigKey) & (SNPPU_BG_ROWMEMO_SLOTS - 1u);
+			(uMemoState >> 10) ^ (uMemoState >> 16) ^ uConfigKey) & (SNPPU_BG_ROWMEMO_SLOTS - 1u);
 #endif
 		LineMemoT *pMemo = &LineMemo[iBG & 3u][uMemoIndex];
 		if (pMemo->uEpoch && pMemo->uState == uMemoState &&
