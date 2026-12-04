@@ -2196,10 +2196,18 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
         /* Ordinary cartridges spend most raster slices with no pending
            signal. Keep the same execution budget and abort/reschedule check,
            but bypass the interrupt/DMA/SA-1 dispatch for that common case. */
-        if (m_Cpu.uSignal == 0 && !m_bSA1 && (!m_bSuperFX || !m_GSU.IsRunning()))
+        if (m_Cpu.uSignal == 0 && !m_bSA1)
         {
             assert(m_DMAC.GetMDMAEnable() == 0);
-            SNCPUExecute(&m_Cpu);
+            // Keep instruction-boundary synchronization while GO is set.
+            // The signal-free path does not need the IRQ/DMA/STP dispatch.
+            if (m_bSuperFX && m_GSU.IsRunning())
+            {
+                SNCPUExecuteOne(&m_Cpu);
+                SyncGSU();
+            }
+            else
+                SNCPUExecute(&m_Cpu);
             if (m_bLineIRQActive && m_bLineIRQReschedule)
                 break;
             continue;

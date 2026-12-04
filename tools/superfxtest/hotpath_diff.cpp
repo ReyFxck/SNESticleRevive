@@ -1,0 +1,153 @@
+// Deterministic differential fixture. Build with either GSU implementation.
+// No commercial ROM is required. Intended for host-side validation only.
+#include "types.h"
+#include "sndbglog.h"
+#define private public
+#include "sngsu.h"
+#undef private
+#include <cstdio>
+#include <cstring>
+#include <cstddef>
+#include <new>
+#include <chrono>
+#include <initializer_list>
+
+extern "C" void DLog(const char *, ...) {}
+#if SNDBG_DEEP
+Uint32 g_DbgCapturePendingReasons = 0;
+#endif
+
+static Uint32 rng = 0x3175a29b;
+static Uint32 next()
+{
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+    return rng;
+}
+
+static Uint64 hash = 14695981039346656037ULL;
+static void digest(const void *p, size_t size)
+{
+    const Uint8 *bytes = static_cast<const Uint8 *>(p);
+    for (size_t i = 0; i < size; ++i)
+    {
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+}
+
+static void state(const SNGSU &g, const Uint8 *ram, size_t n)
+{
+    // Hash all architectural, timing, cache and diagnostic fields, excluding
+    // backing pointers/size (whose addresses vary between processes).
+    digest(&g, offsetof(SNGSU, m_pRom));
+    digest(ram, n);
+}
+
+static void compareFixture()
+{
+    Uint8 rom[1024], ram[512];
+    unsigned cases = 0;
+    for (unsigned revision : {1u, 4u})
+    for (unsigned speed = 0; speed < 2; ++speed)
+    for (unsigned prefix = 0; prefix < 8; ++prefix)
+    for (unsigned op = 0; op < 256; ++op)
+    for (unsigned trial = 0; trial < 4; ++trial)
+    {
+        for (auto &v : rom) v = (Uint8)next();
+        for (auto &v : ram) v = (Uint8)next();
+        alignas(SNGSU) unsigned char storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        const Uint32 romSize = trial & 1 ? 1009 : sizeof(rom);
+        const Uint32 ramSize = trial & 1 ? 509 : sizeof(ram);
+        g.SetMemory(rom, romSize, ram, ramSize);
+        g.SetVersion((Uint8)revision);
+        g.Reset();
+        for (auto &v : g.m_R) v = (Uint16)next();
+        g.m_R[15] = (Uint16)(0x8000 + (next() & 0x1ff));
+        g.m_CBR = trial == 3 ? 0 : 0x8000;
+        g.m_PBR = (Uint8)(trial == 2 ? 0x70 : (next() & 0x7f));
+        g.m_CacheValid = next();
+        for (auto &v : g.m_Cache) v = (Uint8)next();
+        g.m_bGo = TRUE;
+        g.m_CLSR = (Uint8)speed;
+        g.m_CFGR = (Uint8)next();
+        g.m_SCMR = (Uint8)next();
+        g.m_SCBR = (Uint8)next();
+        g.m_POR = (Uint8)(next() & 31);
+        g.m_Color = (Uint8)next();
+        g.m_bAlt1 = prefix & 1;
+        g.m_bAlt2 = (prefix >> 1) & 1;
+        g.m_bB = (prefix >> 2) & 1;
+        g.m_Sreg = (Uint8)(next() & 15);
+        g.m_Dreg = (Uint8)(next() & 15);
+        g.m_bZ = next() & 1; g.m_bS = next() & 1;
+        g.m_bCY = next() & 1; g.m_bOV = next() & 1;
+        g.m_ROMBR = (Uint8)(next() & 127);
+        g.m_RAMBR = next() & 1;
+        g.m_PixOffset[0] = next() & 8191;
+        g.m_PixOffset[1] = next() & 8191;
+        g.m_PixFlags[0] = (Uint8)next();
+        g.m_PixFlags[1] = (Uint8)next();
+        for (auto &row : g.m_PixColor) for (auto &v : row) v = (Uint8)next();
+        g.UpdateRomBuffer();
+        g.m_RomDelay = next() % 7;
+        g.m_RamBufValid = TRUE;
+        g.m_RamDelay = 1 + next() % 6;
+        g.m_RamPendingAddr = next() & 0x1ffff;
+        g.m_RamPendingData = (Uint8)next();
+        g.m_Pipeline = (Uint8)op;
+        g.m_PipelineFetchClocks = 1 + next() % 6;
+        // One instruction with exact timing/overshoot, then more slices
+        // to cover delay slots, cache misses, STOP and pending writes.
+        g.RunCycles(1);
+        state(g, ram, ramSize);
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            g.RunMasterCycles(1 + next() % 50);
+            state(g, ram, ramSize);
+        }
+        ++cases;
+    }
+    printf("differential: %u opcode/prefix/clock/revision cases, %u snapshots, %016llx\n",
+           cases, cases * 9, (unsigned long long)hash);
+}
+
+static void benchmark()
+{
+    Uint8 rom[32768] = {}, ram[32768] = {};
+    // CACHE; a mixed loop of prefixes, ALU, writes, PLOT, a jump delay slot.
+    // No writes to R15 except BRA, and no STOP in the loop.
+    const Uint8 program[] = {0x02, 0xb3, 0x14, 0x55, 0x24, 0xd4, 0xb4,
+        0x4e, 0x4c, 0xb4, 0x36, 0x46, 0x52, 0x86, 0x05, 0xf1, 0x01};
+    memcpy(rom, program, sizeof(program));
+    for (unsigned speed = 0; speed < 2; ++speed)
+    {
+        SNGSU g;
+        g.SetMemory(rom, sizeof(rom), ram, sizeof(ram));
+        g.Reset();
+        g.WriteReg(0x3039, (Uint8)speed);
+        g.WriteReg(0x303a, 1);
+        g.SetReg(3, 0x4567);
+        g.SetReg(6, 0x100);
+        g.WriteReg(0x301e, 0);
+        g.WriteReg(0x301f, 0x80);
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 1000000; ++i)
+            g.RunMasterCycles(128);
+        const double elapsed = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - start).count();
+        Uint64 saved = hash;
+        hash = 14695981039346656037ULL;
+        // Public state avoids stack padding differences in benchmark mode.
+        for (int i=0;i<16;++i) { const Uint16 v=g.GetReg(i); digest(&v,sizeof(v)); }
+        digest(ram,sizeof(ram));
+        printf("benchmark CLSR=%u: %.4f s, GO=%u, digest=%016llx\n",
+               speed, elapsed, (unsigned)g.IsRunning(), (unsigned long long)hash);
+        hash = saved;
+    }
+}
+int main(int argc, char **)
+{
+    if (argc == 1) compareFixture();
+    benchmark();
+}

@@ -204,8 +204,10 @@ private:
     Uint32 RomOffset(Uint8 uBank, Uint16 uAddr) const;  // GSU addr -> offset linear
     Uint8  RawCodeRead(Uint16 uAddr) const;             // sem passar pelo code-cache
     Uint8  CodeRead(Uint16 uAddr, Int32 &nFetchClocks);  // le opcode/cache e informa custo
+    Uint8  CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks);
     Uint8  Pipe();                                       // consome byte do pipeline
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
+    void   AdvancePendingClocks(Int32 nClocks);
     void   SyncRomBuffer();                             // espera o prefetch pendente
     void   SyncRamBuffer();                             // espera a escrita pendente
     Uint8  RamBufferRead(Uint32 uAddr);                 // leitura apos drenar escrita

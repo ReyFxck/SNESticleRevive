@@ -185,10 +185,16 @@ void SNGSU::UpdateRomBuffer()
     m_bRomRead = TRUE;
 }
 
-void SNGSU::AdvanceClocks(Int32 nClocks)
+inline void SNGSU::AdvanceClocks(Int32 nClocks)
 {
     if (nClocks <= 0) return;
     m_LastStepClocks += nClocks;
+    if (m_RomDelay > 0 || m_RamDelay > 0)
+        AdvancePendingClocks(nClocks);
+}
+
+void SNGSU::AdvancePendingClocks(Int32 nClocks)
+{
     if (m_RomDelay > 0)
     {
         m_RomDelay -= nClocks;
@@ -294,8 +300,10 @@ Uint16 SNGSU::RamReadWord(Uint16 uAddr)
     Uint16 base = (Uint16)(uAddr & ~1);
     // A GSU load must observe all earlier buffered stores, including a
     // store to the same byte. The buffer delays writes, not read ordering.
-    Uint8 b0 = RamBufferRead(RamLinear(base));
-    Uint8 b1 = RamBufferRead(RamLinear((Uint16)(base + 1)));
+    SyncRamBuffer();
+    const Uint32 linear = RamLinear(base);
+    Uint8 b0 = RamReadByte(linear);
+    Uint8 b1 = RamReadByte(linear + 1);
     if (uAddr & 1) return (Uint16)((b0 << 8) | b1);   // swapped
     return (Uint16)(b0 | (b1 << 8));                  // normal (LE)
 }
@@ -312,68 +320,59 @@ void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
     }
 }
 
-Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
+inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
 {
-    Uint16 cacheOffset = (Uint16)(pc - m_CBR);
-    Uint8 b;
-    nFetchClocks = 0;
-    Int32 nMemClocks = (m_CLSR & 1) ? 5 : 6;
-
-    if (cacheOffset < 512)
+    const Uint16 offset = (Uint16)(pc - m_CBR);
+    if (offset < 512 && (m_CacheValid & ((Uint32)1 << (offset >> 4))))
     {
-        Uint32 line = cacheOffset >> 4;
-        if (!(m_CacheValid & ((Uint32)1 << line)))
-        {
 #if SNDBG_DEEP
-            m_Diag.CacheMisses++;
+        m_Diag.CacheHits++;
 #endif
-            Uint16 base = (Uint16)(m_CBR + (line << 4));
-            // CBR and cache lines are 16-byte aligned, so the logical
-            // range cannot cross the 16-bit PC or LoROM half-bank boundary.
-            // Resolve the physical mirror once; retain byte reads if an
-            // irregular image wraps inside this cache line.
-            const Bool ram = IsProgramRamBank();
-            const Uint8 *src = ram ? m_pRam : m_pRom;
-            const Uint32 size = ram ? m_uRamSize : m_uRomSize;
-            const Uint32 mask = size - 1;
-            Uint32 off = ram ? (((Uint32)(m_PBR & 1) << 16) | base)
-                             : RomOffset(m_PBR, base);
-            Uint8 *dst = m_Cache + (line << 4);
-            if ((ram || m_PBR < 0x60) && src && size >= 16)
-            {
-                off = (size & mask) ? off % size : off & mask;
-                if (off <= size - 16)
-                    memcpy(dst, src + off, 16);
-                else
-                    for (Uint32 i = 0; i < 16; i++)
-                        dst[i] = RawCodeRead((Uint16)(base + i));
-            }
-            else
-                for (Uint32 i = 0; i < 16; i++)
-                    dst[i] = RawCodeRead((Uint16)(base + i));
-            m_CacheValid |= (Uint32)1 << line;
-            nFetchClocks = 16 * nMemClocks; // preenchimento de uma linha inteira
-        }
+        nFetchClocks = (m_CLSR & 1) ? 1 : 2;
+        return m_Cache[offset];
+    }
+    return CodeReadSlow(pc, offset, nFetchClocks);
+}
+
+Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
+{
+    const Int32 nMemClocks = (m_CLSR & 1) ? 5 : 6;
+    if (offset >= 512)
+    {
+        nFetchClocks = nMemClocks;
+        return RawCodeRead(pc);
+    }
 #if SNDBG_DEEP
+    m_Diag.CacheMisses++;
+#endif
+    const Uint32 line = offset >> 4;
+    Uint16 base = (Uint16)(m_CBR + (line << 4));
+    // CBR and cache lines are 16-byte aligned, so the logical
+    // range cannot cross the 16-bit PC or LoROM half-bank boundary.
+    // Resolve the physical mirror once; retain byte reads if an
+    // irregular image wraps inside this cache line.
+    const Bool ram = IsProgramRamBank();
+    const Uint8 *src = ram ? m_pRam : m_pRom;
+    const Uint32 size = ram ? m_uRamSize : m_uRomSize;
+    const Uint32 mask = size - 1;
+    Uint32 off = ram ? (((Uint32)(m_PBR & 1) << 16) | base)
+                     : RomOffset(m_PBR, base);
+    Uint8 *dst = m_Cache + (line << 4);
+    if ((ram || m_PBR < 0x60) && src && size >= 16)
+    {
+        off = (size & mask) ? off % size : off & mask;
+        if (off <= size - 16)
+            memcpy(dst, src + off, 16);
         else
-        {
-            m_Diag.CacheHits++;
-        }
-#endif
-        if (m_CacheValid & ((Uint32)1 << line))
-        {
-            // Se a linha ja estava valida, somente o fetch rapido e cobrado.
-            // Em miss, nFetchClocks foi definido pelo preenchimento acima.
-            if (nFetchClocks == 0) nFetchClocks = (m_CLSR & 1) ? 1 : 2;
-        }
-        b = m_Cache[cacheOffset];
+            for (Uint32 i = 0; i < 16; i++)
+                dst[i] = RawCodeRead((Uint16)(base + i));
     }
     else
-    {
-        b = RawCodeRead(pc);
-        nFetchClocks = nMemClocks;
-    }
-    return b;
+        for (Uint32 i = 0; i < 16; i++)
+            dst[i] = RawCodeRead((Uint16)(base + i));
+    m_CacheValid |= (Uint32)1 << line;
+    nFetchClocks = 16 * nMemClocks;
+    return m_Cache[offset];
 }
 
 // Retorna o byte ja prebuscado e coloca no pipeline o byte seguinte. O
@@ -788,17 +787,25 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
     Uint8  n   = op & 0x0F;
     Uint16 sr  = m_R[m_Sreg];               // valor source
 
-    if (op >= 0x10 && op <= 0x1F)            // TO Rn / MOVE
+    // Dense opcode dispatch avoids a long chain of range tests on the EE.
+    switch (op)
+    {
+    case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
+    case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: // TO Rn / MOVE
     {
         if (!m_bB) { m_Dreg = n; bIsPrefix = TRUE; }
         else       { WriteRegister(n, m_R[m_Sreg]); } // MOVE (B): Rn = Rsreg
     }
-    else if (op >= 0x20 && op <= 0x2F)       // WITH Rn (Sreg=Dreg=n, B=1)
+        break;
+    case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
+    case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: // WITH Rn (Sreg=Dreg=n, B=1)
     {
         m_Sreg = n; m_Dreg = n; m_bB = TRUE;
         bIsPrefix = TRUE;
     }
-    else if (op >= 0xB0 && op <= 0xBF)       // FROM Rn / MOVES
+        break;
+    case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
+    case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD: case 0xBE: case 0xBF: // FROM Rn / MOVES
     {
         if (!m_bB) { m_Sreg = n; bIsPrefix = TRUE; }
         else
@@ -809,10 +816,18 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
             SetZSfromWord(res);
         } // MOVES
     }
-    else if (op == 0x3D) { m_bB = FALSE; m_bAlt1 = TRUE; bIsPrefix = TRUE; }   // ALT1
-    else if (op == 0x3E) { m_bB = FALSE; m_bAlt2 = TRUE; bIsPrefix = TRUE; }   // ALT2
-    else if (op == 0x3F) { m_bB = FALSE; m_bAlt1 = TRUE; m_bAlt2 = TRUE; bIsPrefix = TRUE; } // ALT3
-    else if (op >= 0x50 && op <= 0x5F)       // ADD / ADC / ADD#imm / ADC#imm
+        break;
+    case 0x3D:
+    { m_bB = FALSE; m_bAlt1 = TRUE; bIsPrefix = TRUE; }   // ALT1
+        break;
+    case 0x3E:
+    { m_bB = FALSE; m_bAlt2 = TRUE; bIsPrefix = TRUE; }   // ALT2
+        break;
+    case 0x3F:
+    { m_bB = FALSE; m_bAlt1 = TRUE; m_bAlt2 = TRUE; bIsPrefix = TRUE; } // ALT3
+        break;
+    case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
+    case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F: // ADD / ADC / ADD#imm / ADC#imm
     {
         Uint32 a = sr;
         Uint32 b = m_bAlt2 ? (Uint32)n : (Uint32)m_R[n];
@@ -822,7 +837,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         m_bOV = ((~(a ^ b)) & (a ^ r) & 0x8000) != 0;
         Uint16 res = (Uint16)r; SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op >= 0x60 && op <= 0x6F)       // SUB / SBC / SUB#imm / CMP
+        break;
+    case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: case 0x67:
+    case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D: case 0x6E: case 0x6F: // SUB / SBC / SUB#imm / CMP
     {
         Bool bCmp = (m_bAlt1 && m_bAlt2);
         Uint32 a = sr;
@@ -834,7 +851,8 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         Uint16 res = (Uint16)r; SetZSfromWord(res);
         if (!bCmp) WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x70)                     // MERGE
+        break;
+    case 0x70: // MERGE
     {
         Uint16 res = (Uint16)((m_R[7] & 0xFF00) | ((m_R[8] >> 8) & 0x00FF));
         m_bOV = (res & 0xC0C0) != 0;
@@ -843,40 +861,49 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         m_bZ  = (res & 0xF0F0) != 0;
         WriteRegister(m_Dreg, res);
     }
-    else if (op >= 0x71 && op <= 0x7F)       // AND / BIC / AND#imm / BIC#imm
+        break;
+    case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77: case 0x78:
+    case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F: // AND / BIC / AND#imm / BIC#imm
     {
         Uint16 b = m_bAlt2 ? (Uint16)n : m_R[n];
         if (m_bAlt1) b = (Uint16)~b;          // ALT1 => BIC (AND NOT)
         Uint16 res = (Uint16)(sr & b);
         SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0xC0)                     // HIB (high byte -> low)
+        break;
+    case 0xC0: // HIB (high byte -> low)
     {
         Uint16 res = (Uint16)(sr >> 8);
         m_bZ = (res == 0); m_bS = (res & 0x80) != 0;
         WriteRegister(m_Dreg, res);
     }
-    else if (op >= 0xC1 && op <= 0xCF)       // OR / XOR / OR#imm / XOR#imm
+        break;
+    case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xC5: case 0xC6: case 0xC7: case 0xC8:
+    case 0xC9: case 0xCA: case 0xCB: case 0xCC: case 0xCD: case 0xCE: case 0xCF: // OR / XOR / OR#imm / XOR#imm
     {
         Uint16 b = m_bAlt2 ? (Uint16)n : m_R[n];
         Uint16 res = m_bAlt1 ? (Uint16)(sr ^ b) : (Uint16)(sr | b);
         SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x4F)                     // NOT
+        break;
+    case 0x4F: // NOT
     {
         Uint16 res = (Uint16)~sr; SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x4C)                     // PLOT / RPIX (ALT1)
+        break;
+    case 0x4C: // PLOT / RPIX (ALT1)
     {
         if (m_bAlt1) { Uint16 px = Rpix(); SetZSfromWord(px); WriteRegister(m_Dreg, px); }
         else         { Plot(); }
     }
-    else if (op == 0x4E)                     // COLOR / CMODE (ALT1)
+        break;
+    case 0x4E: // COLOR / CMODE (ALT1)
     {
         if (m_bAlt1) m_POR = (Uint8)(sr & 0x1F);     // CMODE: por = Rs & 1Fh
         else         ColorWrite((Uint8)(sr & 0xFF)); // COLOR: color = Rs
     }
-    else if (op == 0xEF)                      // GETB / GETBH / GETBL / GETBS
+        break;
+    case 0xEF: // GETB / GETBH / GETBL / GETBS
     {
         Uint8 byte;
         if (!m_bRomRead && !m_RomBufValid) UpdateRomBuffer();
@@ -891,45 +918,53 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         else                                  // GETB: zero-expand
             WriteRegister(m_Dreg, (Uint16)byte);
     }
-    else if (op == 0x03)                     // LSR
+        break;
+    case 0x03: // LSR
     {
         m_bCY = (sr & 1) != 0;
         Uint16 res = (Uint16)(sr >> 1); SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x04)                     // ROL
+        break;
+    case 0x04: // ROL
     {
         Uint16 res = (Uint16)((sr << 1) | (m_bCY ? 1 : 0));
         m_bCY = (sr & 0x8000) != 0; SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x96)                     // ASR / DIV2 (ALT1)
+        break;
+    case 0x96: // ASR / DIV2 (ALT1)
     {
         m_bCY = (sr & 1) != 0;
         Uint16 res = (Uint16)(((Int16)sr) >> 1);
         if (m_bAlt1 && sr == 0xFFFF) res = 0;  // DIV2 arredonda p/ zero
         SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x97)                     // ROR
+        break;
+    case 0x97: // ROR
     {
         Uint16 res = (Uint16)((m_bCY ? 0x8000 : 0) | (sr >> 1));
         m_bCY = (sr & 1) != 0; SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x4D)                     // SWAP (troca bytes)
+        break;
+    case 0x4D: // SWAP (troca bytes)
     {
         Uint16 res = (Uint16)((sr >> 8) | (sr << 8));
         SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x95)                     // SEX (sign-extend byte)
+        break;
+    case 0x95: // SEX (sign-extend byte)
     {
         Uint16 res = (Uint16)(Int16)(Int8)(sr & 0xFF);
         SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x9E)                     // LOB (low byte)
+        break;
+    case 0x9E: // LOB (low byte)
     {
         Uint16 res = (Uint16)(sr & 0x00FF);
         m_bZ = (res == 0); m_bS = (res & 0x80) != 0;
         WriteRegister(m_Dreg, res);
     }
-    else if (op == 0x9F)                     // FMULT / LMULT (ALT1)
+        break;
+    case 0x9F: // FMULT / LMULT (ALT1)
     {
         // Produto com sinal de Sreg x R6 (32 bits).  FMULT: 16 bits altos ->
         // destino, CY = bit15 do produto.  LMULT (ALT1): alem disso, 16 bits
@@ -943,7 +978,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         SetZSfromWord(hi);
         m_bCY = ((up >> 15) & 1) != 0;                 // CY = bit15 do produto
     }
-    else if (op >= 0x80 && op <= 0x8F)       // MULT / UMULT / +#imm (low 16)
+        break;
+    case 0x80: case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
+    case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8C: case 0x8D: case 0x8E: case 0x8F: // MULT / UMULT / +#imm (low 16)
     {
         if (!(m_CFGR & 0x20)) AdvanceClocks((m_CLSR & 1) ? 1 : 2);
         Int32 r;
@@ -956,15 +993,21 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         }
         Uint16 res = (Uint16)r; SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
-    else if (op >= 0xD0 && op <= 0xDE)       // INC Rn
+        break;
+    case 0xD0: case 0xD1: case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xD7:
+    case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: // INC Rn
     {
         Uint16 res = (Uint16)(m_R[n] + 1); SetZSfromWord(res); WriteRegister(n, res);
     }
-    else if (op >= 0xE0 && op <= 0xEE)       // DEC Rn
+        break;
+    case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: case 0xE6: case 0xE7:
+    case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0xEC: case 0xED: case 0xEE: // DEC Rn
     {
         Uint16 res = (Uint16)(m_R[n] - 1); SetZSfromWord(res); WriteRegister(n, res);
     }
-    else if (op >= 0xA0 && op <= 0xAF)       // IBT Rn,#imm8 / LMS / SMS
+        break;
+    case 0xA0: case 0xA1: case 0xA2: case 0xA3: case 0xA4: case 0xA5: case 0xA6: case 0xA7:
+    case 0xA8: case 0xA9: case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF: // IBT Rn,#imm8 / LMS / SMS
     {
         if (m_bAlt1) {                        // LMS Rn,(yy): Rn = word[ramb:kk*2]
             Uint16 addr = (Uint16)(Pipe() * 2);
@@ -980,7 +1023,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
             WriteRegister(n, (Uint16)(Int16)(Int8)imm);
         }
     }
-    else if (op >= 0xF0)                     // IWT Rn,#imm16 / LM / SM
+        break;
+    case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5: case 0xF6: case 0xF7:
+    case 0xF8: case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD: case 0xFE: case 0xFF: // IWT Rn,#imm16 / LM / SM
     {
         if (m_bAlt1) {                        // LM Rn,(hilo)
             Uint8 lo = Pipe(), hi = Pipe();
@@ -998,7 +1043,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
             WriteRegister(n, (Uint16)(((Uint16)hi << 8) | lo));
         }
     }
-    else if (op >= 0x05 && op <= 0x0F)       // branches (delay slot)
+        break;
+    case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C:
+    case 0x0D: case 0x0E: case 0x0F: // branches (delay slot)
     {
         Int8 disp = (Int8)Pipe();
         Bool take = FALSE;
@@ -1022,7 +1069,8 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         if (take) { m_R[15] = (Uint16)(m_R[15] + disp); m_PCModified = TRUE; }
         bIsPrefix = TRUE;                    // Bxx nao limpa ALT/TO/FROM/WITH
     }
-    else if (op == 0x3C)                      // LOOP (delay slot)
+        break;
+    case 0x3C: // LOOP (delay slot)
     {
         m_R[12] = (Uint16)(m_R[12] - 1);
         SetZSfromWord(m_R[12]);
@@ -1032,14 +1080,18 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         if (m_R[12] != 0) m_Diag.BranchesTaken++;
 #endif
     }
-    else if (op >= 0x30 && op <= 0x3B)        // STW (Rn) / STB (Rn) [ALT1]
+        break;
+    case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
+    case 0x38: case 0x39: case 0x3A: case 0x3B: // STW (Rn) / STB (Rn) [ALT1]
     {
         Uint16 addr = m_R[n];
         if (m_bAlt1) RamBufferWrite(RamLinear(addr), (Uint8)(m_R[m_Sreg] & 0xFF)); // STB
         else RamWriteWord(addr, m_R[m_Sreg]); // STW
         m_LastRamAddr = addr;
     }
-    else if (op >= 0x40 && op <= 0x4B)        // LDW (Rn) / LDB (Rn) [ALT1]
+        break;
+    case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
+    case 0x48: case 0x49: case 0x4A: case 0x4B: // LDW (Rn) / LDB (Rn) [ALT1]
     {
         Uint16 addr = m_R[n];
         SyncRamBuffer();
@@ -1048,15 +1100,18 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         else { AdvanceClocks((m_CLSR & 1) ? 5 : 6); WriteRegister(m_Dreg, RamReadWord(addr)); } // LDW
         m_LastRamAddr = addr;
     }
-    else if (op == 0x90)                      // SBK (escreve no ultimo end. RAM)
+        break;
+    case 0x90: // SBK (escreve no ultimo end. RAM)
     {
         RamWriteWord(m_LastRamAddr, m_R[m_Sreg]);
     }
-    else if (op >= 0x91 && op <= 0x94)        // LINK #n
+        break;
+    case 0x91: case 0x92: case 0x93: case 0x94: // LINK #n
     {
         m_R[11] = (Uint16)(m_R[15] + (op & 0x0F));
     }
-    else if (op >= 0x98 && op <= 0x9D)        // JMP Rn / LJMP Rn (delay slot)
+        break;
+    case 0x98: case 0x99: case 0x9A: case 0x9B: case 0x9C: case 0x9D: // JMP Rn / LJMP Rn (delay slot)
     {
 #if SNDBG_DEEP
         m_Diag.Jumps++;
@@ -1071,7 +1126,8 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         }
         m_PCModified = TRUE;
     }
-    else if (op == 0xDF)                       // GETC / RAMB / ROMB
+        break;
+    case 0xDF: // GETC / RAMB / ROMB
     {
         if (m_bAlt1 && m_bAlt2)
         {
@@ -1089,13 +1145,15 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
             ColorWrite(m_RomBuffer);                                    // GETC
         }
     }
-    else if (op == 0x02)                     // CACHE
+        break;
+    case 0x02: // CACHE
     {
         Uint16 next = (Uint16)(m_R[15] & 0xFFF0);
         // Keep existing cache lines when the aligned base has not changed.
         if (next != m_CBR) { m_CBR = next; FlushCodeCache(); }
     }
-    else if (op == 0x00)                     // STOP
+        break;
+    case 0x00: // STOP
     {
 #if SNDBG_LOG
         m_Diag.Stops++;
@@ -1110,14 +1168,12 @@ SNGSU_ALWAYS_INLINE void SNGSU::Step()
         ResetPrefix();
         bIsPrefix = TRUE;
     }
-    else if (op == 0x01)                     // NOP
+        break;
+    case 0x01: // NOP
     {
         /* nada */
     }
-    else
-    {
-        // Todos os 256 bytes possuem rota acima. Mantem este fallback como
-        // protecao caso a tabela seja alterada no futuro.
+        break;
     }
 
     if (!bIsPrefix)
