@@ -2585,7 +2585,8 @@ void SnesSystem::ExecuteLine()
 
 	PROF_ENTER("ExecLine");
 
-	SNCPUConsumeCycles(&m_Cpu, SNES_LINECYCLEDELAY);
+	// Keep the established non-SuperFX timing until broader regression tests.
+	if (!m_bSuperFX) SNCPUConsumeCycles(&m_Cpu, SNES_LINECYCLEDELAY);
 
     // execute CPU during scanline
 #if SNDBG_LOG
@@ -2598,7 +2599,18 @@ void SnesSystem::ExecuteLine()
        budget up to real HBlank in one call. ExecuteTimedSlice still splits at
        the light-gun event and ExecuteWithIRQ still splits at the timer.
        Keep the existing SA-1 / dynamic IRQ slice boundaries. */
-    if (!m_bSA1 && !m_bLineIRQActive)
+    if (m_bSuperFX)
+    {
+        // @yan00png's reference restores the refresh pause to its actual
+        // raster position. Applying it at H=0 phase-locks beam polling
+        // loops, including the Star Fox boot wait on SLHV/OPHCT.
+        ExecuteTimedSlice(SNES_DRAM_REFRESH_CYCLE, nHIRQCycles, nLineClock);
+        SNCPUConsumeCycles(&m_Cpu, SNES_LINECYCLEDELAY);
+        ExecuteTimedSlice(SNES_VISIBLE_CYCLES - SNES_DRAM_REFRESH_CYCLE,
+                          nHIRQCycles, nLineClock);
+        ExecuteTimedSlice(nToHBlank, nHIRQCycles, nLineClock);
+    }
+    else if (!m_bSA1 && !m_bLineIRQActive)
         ExecuteTimedSlice(SNES_HBLANK_START_CYCLES, nHIRQCycles, nLineClock);
     else
     {

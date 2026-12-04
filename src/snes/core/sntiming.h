@@ -24,6 +24,8 @@
 		? SNES_SHORTLINE_CYCLES : SNES_CYCLESPERLINE)
 
 #define SNES_LINECYCLEDELAY (40)
+/* Approximate the DRAM refresh position (S-CPU revision 2). */
+#define SNES_DRAM_REFRESH_CYCLE (538)
 #define SNES_HBLANKCYCLES  (SNES_CYCLESPERLINE - SNES_VISIBLE_CYCLES)
 
 /* The S-CPU's H/V timer compare is not visible at H=HTIME*4 immediately.
