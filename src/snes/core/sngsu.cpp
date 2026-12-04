@@ -1229,22 +1229,26 @@ void SNGSU::RunCycles(Int32 nClocks)
     // o overshoot da ultima instrucao de cada fatia; isso acumulava deriva e
     // fazia o GSU avancar alem do tempo entregue pelo S-CPU.
     if (nClocks <= 0) return;
-    m_nCycleBudget += nClocks;
-
-    while (m_nCycleBudget > 0)
+    // Step and its memory helpers cannot observe the slice budget. Keep it
+    // local to the interpreter loop so slow-path calls need not spill it
+    // into the GSU object on every guest instruction.
+    Int32 remaining = m_nCycleBudget + nClocks;
+    while (remaining > 0 && m_bGo)
     {
-        if (m_bGo)
+        Step();
+        if (m_LastStepClocks <= 0)
         {
-            Step();
-            if (m_LastStepClocks <= 0) break;
-            m_nCycleBudget -= m_LastStepClocks;
+            m_nCycleBudget = remaining;
+            return;
         }
-        else
-        {
-            AdvanceClocks(m_nCycleBudget);
-            m_nCycleBudget = 0;
-        }
+        remaining -= m_LastStepClocks;
     }
+    if (remaining > 0 && !m_bGo)
+    {
+        AdvanceClocks(remaining);
+        remaining = 0;
+    }
+    m_nCycleBudget = remaining;
 }
 
 #undef SNGSU_ALWAYS_INLINE

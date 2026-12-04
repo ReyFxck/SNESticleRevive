@@ -63,6 +63,7 @@ Bool g_SnesTargetProfileEnabled = FALSE;
 Bool g_RomLabSCPUPollFastPath = FALSE;
 Uint64 g_RomLabSCPUPollSkipped = 0;
 Uint64 g_RomLabSCPUPollExecuted = 0;
+extern "C" void SnesRomLabTraceCpuOpcode(SNCpuT *pCpu, Uint32 uPC, Uint8 uOpcode);
 extern "C" void SnesRomLabTraceUnhandledAccess(SNCpuT *pCpu,
     Uint32 uAddr, Uint8 uValue, Uint8 uFlags);
 #define ROMLAB_UNHANDLED(_cpu, _addr, _value, _flags) \
@@ -89,6 +90,7 @@ static Uint64 g_TmgWinSumSA1  = 0;
 static Uint32 g_SA1SyncCalls = 0, g_SA1SyncNoAdvance = 0, g_SA1SyncSamples = 0;
 static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0;
+static Uint32 g_GSUPollOps = 0;
 static Uint64 g_TmgWinSumGSU  = 0;
 static Uint64 g_TmgWinSumMDMA = 0;
 static Uint64 g_TmgWinSumHDMA = 0;
@@ -326,6 +328,7 @@ static void SnesDbgResetWindow(void)
 	g_SA1SyncCalls = g_SA1SyncNoAdvance = g_SA1SyncSamples = 0;
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = 0;
+	g_GSUPollOps = 0;
 	g_TmgWinSumGSU = 0;
 	g_TmgWinSumMDMA = 0;
 	g_TmgWinSumHDMA = 0;
@@ -2186,6 +2189,110 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 	return TRUE;
 }
 
+// Star Fox's WRAM loop waits on GO: AD 30 30 29 20 D0 F9.
+// Execute only this exact 8-bit native-mode sequence. Every bus read,
+// clock, opcode boundary and IRQ check remains present; no time skipping.
+Bool SnesSystem::TryExecuteGSUPoll()
+{
+#if SNES_DEBUG
+    return FALSE;
+#endif
+    if (m_Cpu.Regs.rE || !(m_Cpu.Regs.rP & SNCPU_FLAG_M) ||
+        m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_bLineIRQReschedule ||
+        ((m_Cpu.Regs.rP & SNCPU_FLAG_X) &&
+         ((m_Cpu.Regs.rX.w | m_Cpu.Regs.rY.w) & 0xFF00)))
+        return FALSE;
+    const Uint32 pc = m_Cpu.Regs.rPC;
+    if ((pc & 0xFE0000u) != 0x7E0000u || pc > 0xFFFFFFu)
+        return FALSE;
+    const Uint32 pageOffset = pc & SNCPU_BANK_MASK;
+    const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
+    if (!bank.pMem || !bank.bRAM || bank.uBankCycle != SNCPU_CYCLE_SLOW)
+        return FALSE;
+    const Uint8 *code = bank.pMem + pc;
+    Uint32 phase;
+    switch (*code) {
+    case 0xAD: phase = 0; break;
+    case 0x29: phase = 3; break;
+    case 0xD0: phase = 5; break;
+    default: return FALSE;
+    }
+    if (pageOffset < phase || pageOffset - phase > SNCPU_BANK_SIZE - 7 ||
+        (pc & 0xFFFFu) < phase || (pc & 0xFFFFu) - phase > 0xFFF8u)
+        return FALSE;
+    const Uint32 base = pc - phase;
+    static const Uint8 pattern[] = {0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF9};
+    if (memcmp(code-phase, pattern, sizeof(pattern)) != 0)
+        return FALSE;
+    const Uint32 addr = m_Cpu.Regs.rDB | 0x3030;
+    if (addr > 0xFFFFFFu || (addr & 0x40FFFFu) != 0x003030u)
+        return FALSE;
+    const SNCpuBankT &io = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
+    if (io.pMem || (io.pReadTrapFunc != Read2000 && io.pReadTrapFunc != ReadGSU))
+        return FALSE;
+
+    // Preserve the slow interpreter's trap ABI and abort behavior.
+    // Unlike a generic CPU batch, no opcode in this loop can write memory
+    // or change the data bank, interrupt mask, or accumulator width.
+    while (m_Cpu.Cycles > 0 && !m_Cpu.uSignal && m_GSU.IsRunning() &&
+           !m_bLineIRQReschedule)
+    {
+        Uint8 value;
+        const Bool readPhase = phase == 0;
+#if SNESTICLE_ROMLAB
+        SnesRomLabTraceCpuOpcode(&m_Cpu, base + phase, pattern[phase]);
+#endif
+        if (phase == 0)
+        {
+            m_Cpu.Cycles -= 3 * bank.uBankCycle + io.uBankCycle;
+            m_Cpu.uCpuCycleCount += 4;
+            m_Cpu.uOpenBus = 0x30;
+            m_Cpu.nAbortCycles = 0;
+            m_Cpu.bRunning = TRUE;
+            // Both backends expose the instruction-entry PC to the trap.
+            value = SNCPURead8(&m_Cpu, addr);
+            m_Cpu.bRunning = FALSE;
+            m_Cpu.Cycles += m_Cpu.nAbortCycles;
+            m_Cpu.nAbortCycles = 0;
+            phase = 3;
+        }
+        else if (phase == 3)
+        {
+            m_Cpu.Cycles -= 2 * bank.uBankCycle;
+            m_Cpu.uCpuCycleCount += 2;
+            m_Cpu.uOpenBus = 0x20;
+            value = m_Cpu.Regs.rA.b.l & 0x20;
+            phase = 5;
+        }
+        else
+        {
+            const Bool taken = !(m_Cpu.Regs.rP & SNCPU_FLAG_Z);
+            m_Cpu.Cycles -= 2 * bank.uBankCycle + (taken ? SNCPU_CYCLE_FAST : 0);
+            m_Cpu.uCpuCycleCount += taken ? 3 : 2;
+            m_Cpu.uOpenBus = 0xF9;
+            phase = taken ? 0 : 7;
+            m_Cpu.Regs.rPC = base + phase;
+            SyncGSU();
+#if SNDBG_LOG
+            ++g_GSUPollOps;
+#endif
+            if (!taken) break;
+            continue;
+        }
+        m_Cpu.Regs.rA.b.l = value;
+        m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~(SNCPU_FLAG_N | SNCPU_FLAG_Z)) |
+                        (value & SNCPU_FLAG_N) | (value ? 0 : SNCPU_FLAG_Z);
+        m_Cpu.Regs.rPC = base + phase;
+        // The SFR read trap synchronized at the last clock of LDA.
+        // No additional clocks retire after that read.
+        if (!readPhase) SyncGSU();
+#if SNDBG_LOG
+        ++g_GSUPollOps;
+#endif
+    }
+    return TRUE;
+}
+
 void SnesSystem::ExecuteCPU(Int32 nCycles)
 {
     // increment cycle counter
@@ -2203,8 +2310,11 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
             // The signal-free path does not need the IRQ/DMA/STP dispatch.
             if (m_bSuperFX && m_GSU.IsRunning())
             {
-                SNCPUExecuteOne(&m_Cpu);
-                SyncGSU();
+                if (!TryExecuteGSUPoll())
+                {
+                    SNCPUExecuteOne(&m_Cpu);
+                    SyncGSU();
+                }
             }
             else
                 SNCPUExecute(&m_Cpu);
@@ -3588,6 +3698,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)gd.Aborts, (unsigned)gd.Watchdogs,
 				(unsigned)(m_GSU.IsRunning() ? 1 : 0));
 			#endif
+            if (m_bSuperFX) DLog("[snes-gsu-poll] native-wram-ops=%u", (unsigned)g_GSUPollOps);
 			SnesDbgResetWindow();
 			m_GSU.ClearDiagWindow();
 		}
