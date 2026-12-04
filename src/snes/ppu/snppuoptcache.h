@@ -33,10 +33,9 @@ static inline Uint32 SnesPPUOptMapPages(const SnesBGInfoT &bg)
 {
     const Uint32 base = (bg.uScrAddr >> 10) & 31u;
     const Uint32 count = bg.uScrSize == 3 ? 4u : (bg.uScrSize ? 2u : 1u);
-    Uint32 pages = 0;
-    for (Uint32 i = 0; i < count; ++i)
-        pages |= 1u << ((base + i) & 31u);
-    return pages;
+    // 1/2/4 consecutive pages with 32-page circular addressing.
+    const Uint32 low = (1u << count) - 1u;
+    return (low << base) | (base ? low >> (32u - base) : 0u);
 }
 
 static inline Bool SnesPPUOptPagesUnchanged(const SnesPPUVramStampT &vram,
@@ -165,4 +164,42 @@ struct SnesPPUOptLineEntry
         }
     }
 };
+/* Ordinary 8x8 map rows share their 33 tile descriptors across fine Y
+   and fine X. Reuse the exact dependency list for consecutive stores
+   within the same epoch. Never use this for per-column offset fetches. */
+struct SnesPPUOptDependencyMemo
+{
+    Uint32 epoch, coarse, layout, mapPages, chrPages;
+    Uint16 blocks[33];
+    Uint8 count;
+
+    void Set(SnesPPUOptLineEntry &entry, const SnesBGInfoT &bg,
+        const SnesBGInfoT &offset, const SnesRenderTileT *tiles,
+        Bool offsetActive, Uint32 now)
+    {
+        if (offsetActive)
+        {
+            entry.SetDependencies(bg, offset, tiles, TRUE);
+            return;
+        }
+        const Uint32 world = entry.key.scroll & ~((7u << 10) | 7u);
+        if (epoch != now || coarse != world || layout != entry.key.layout)
+        {
+            entry.SetDependencies(bg, offset, tiles, FALSE);
+            epoch = now;
+            coarse = world;
+            layout = entry.key.layout;
+            mapPages = entry.mapPages;
+            chrPages = entry.chrPages;
+            count = entry.count;
+            memcpy(blocks, entry.blocks, count * sizeof(blocks[0]));
+            return;
+        }
+        entry.mapPages = mapPages;
+        entry.chrPages = chrPages;
+        entry.count = count;
+        memcpy(entry.blocks, blocks, count * sizeof(blocks[0]));
+    }
+};
+
 #endif

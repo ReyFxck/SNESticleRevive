@@ -616,6 +616,7 @@ inline void SNGSU::SetZSfromWord(Uint16 v)
 inline void SNGSU::WriteRegister(Uint8 n, Uint16 val)
 {
     n &= 15;
+    if (n < 14) { m_R[n] = val; return; }
     if (n == 15)
     {
         // O byte seguinte ja esta no pipeline e sera executado no proximo
@@ -626,8 +627,8 @@ inline void SNGSU::WriteRegister(Uint8 n, Uint16 val)
         return;
     }
 
-    m_R[n] = val;
-    if (n == 14) UpdateRomBuffer();
+    m_R[14] = val;
+    UpdateRomBuffer();
 }
 
 //  Graficos (PLOT / pixel cache)

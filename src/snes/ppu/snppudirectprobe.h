@@ -1,6 +1,7 @@
 #ifndef SNPPUDIRECTPROBE_H
 #define SNPPUDIRECTPROBE_H
 #include "types.h"
+#include <string.h>
 
 /* Reverse the CSM1 palette permutation, then quantize the calibrated
    RGBA32 palette exactly as storage in PSMCT16 does. The carrier is
@@ -85,15 +86,44 @@ static inline void SnesPPUProbeBuildLut(Uint32 *lut, const Uint32 *palette,
         lut[i] = color;
     }
 }
+static inline void SnesPPUProbeFill8(Uint32 *out, Uint32 color);
+
+static inline bool SnesPPUProbeFlat8(const Uint8 *indices)
+{
+    Uint32 lo, hi;
+    memcpy(&lo, indices, sizeof(lo));
+    memcpy(&hi, indices + 4, sizeof(hi));
+    return lo == hi && ((lo ^ (lo >> 8)) & 0x00ffffffu) == 0;
+}
+
 static inline void SnesPPUProbeFastDirect(Uint32 *out, const Uint8 *indices,
                                          const Uint32 *lut)
 {
-    for (unsigned x = 0; x < 256; x += 4)
+    // Avoid a per-cell branch for detailed textures. Probe four spaced
+    // groups once and require at least two uniform groups before trying
+    // the span path. This decision affects performance only.
+    const unsigned flat = unsigned(SnesPPUProbeFlat8(indices)) +
+        unsigned(SnesPPUProbeFlat8(indices + 64)) +
+        unsigned(SnesPPUProbeFlat8(indices + 128)) +
+        unsigned(SnesPPUProbeFlat8(indices + 192));
+    if (flat < 2)
     {
-        out[x] = lut[indices[x]];
-        out[x+1] = lut[indices[x+1]];
-        out[x+2] = lut[indices[x+2]];
-        out[x+3] = lut[indices[x+3]];
+        for (unsigned x = 0; x < 256; x += 4)
+        {
+            out[x] = lut[indices[x]];
+            out[x+1] = lut[indices[x+1]];
+            out[x+2] = lut[indices[x+2]];
+            out[x+3] = lut[indices[x+3]];
+        }
+        return;
+    }
+    for (unsigned x = 0; x < 256; x += 8)
+    {
+        if (SnesPPUProbeFlat8(indices + x))
+            SnesPPUProbeFill8(out + x, lut[indices[x]]);
+        else
+            for (unsigned j = 0; j < 8; ++j)
+                out[x + j] = lut[indices[x + j]];
     }
 }
 

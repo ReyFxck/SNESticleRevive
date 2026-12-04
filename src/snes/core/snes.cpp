@@ -2223,8 +2223,13 @@ Bool SnesSystem::TryExecuteGSUPoll()
         (pc & 0xFFFFu) < phase || (pc & 0xFFFFu) - phase > 0xFFF8u)
         return FALSE;
     const Uint32 base = pc - phase;
+#if SNESTICLE_ROMLAB
     static const Uint8 pattern[] = {0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF9};
-    if (memcmp(code-phase, pattern, sizeof(pattern)) != 0)
+#endif
+    // Seven bytes only; no unaligned host word access or libc call on EE.
+    const Uint8 *p = code - phase;
+    if (p[0] != 0xAD || p[1] != 0x30 || p[2] != 0x30 || p[3] != 0x29 ||
+        p[4] != 0x20 || p[5] != 0xD0 || p[6] != 0xF9)
         return FALSE;
     const Uint32 addr = m_Cpu.Regs.rDB | 0x3030;
     if (addr > 0xFFFFFFu || (addr & 0x40FFFFu) != 0x003030u)
@@ -2387,7 +2392,7 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
             // The signal-free path does not need the IRQ/DMA/STP dispatch.
             if (m_bSuperFX && m_GSU.IsRunning())
             {
-                if (!TryExecuteGSUPoll())
+                if ((m_Cpu.Regs.rPC & 0xFE0000u) != 0x7E0000u || !TryExecuteGSUPoll())
                 {
                     SNCPUExecuteOne(&m_Cpu);
                     SyncGSU();

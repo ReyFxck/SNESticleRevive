@@ -1363,6 +1363,16 @@ static bool CheckOptLineRendering()
                     *ppu.GetVramPtr(address)^=0xffff;
                     render.UpdateVRAM(address);
                 }
+                // Blank CHR rows exercise the no-pixel-copy path while
+                // another layer still renders. Restore nonzero CHR later.
+                if(f==80 || f==88) {
+                    uint32_t resetSeed=0x829c16a5u;
+                    for(unsigned i=0;i<0x4000;++i) {
+                        resetSeed=resetSeed*1664525u+1013904223u;
+                        *ppu.GetVramPtr(i)=f==80?0:(Uint16)(resetSeed>>16);
+                    }
+                    render.UpdateVRAMRange(0,0x4000);
+                }
                 render.BeginRender(&surface);
                 for(unsigned line=1;line<=224;++line)
                 {

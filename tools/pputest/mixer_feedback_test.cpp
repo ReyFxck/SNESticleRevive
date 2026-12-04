@@ -248,6 +248,40 @@ struct VoiceFixture
     Uint8 Env() { return dsp.Read8(SNSPCDSP_REG_ENVX); }
 };
 
+struct DacCapture : Capture {
+    Uint32 channels=2;
+    uint64_t left=UINT64_C(1469598103934665603);
+    void GetFormat(Uint32 *r, Uint32 *b, Uint32 *c) override {
+        *r=rate; *b=16; *c=channels;
+    }
+    void OutputSamplesStereo(Int16 *l, Int16 *r, Int32 n) override {
+        Capture::OutputSamplesStereo(l,r,n);
+        for(Int32 i=0;i<n;++i) { left^=(Uint16)l[i]; left*=UINT64_C(1099511628211); }
+    }
+    void OutputSamplesMono(Int16 *p, Int32 n) override {
+        produced+=n;
+        for(Int32 i=0;i<n;++i) { left^=(Uint16)p[i]; left*=UINT64_C(1099511628211); }
+    }
+};
+static bool CheckMonoDac()
+{
+    VoiceFixture a,b;
+    bool ok=true;
+    for(unsigned step=0;step<8;++step) {
+        DacCapture stereo, mono;
+        stereo.rate=mono.rate=32000; stereo.samples=mono.samples=137+step;
+        mono.channels=step==7?2:1;
+        Uint8 flg=step==3?0x60:0x20;
+        a.dsp.Write8(SNSPCDSP_REG_FLG,flg); b.dsp.Write8(SNSPCDSP_REG_FLG,flg);
+        a.mixer.Mix(&stereo); b.mixer.Mix(&mono);
+        a.dsp.UpdateFlags(&a.mixer); b.dsp.UpdateFlags(&b.mixer);
+        ok &= stereo.produced==mono.produced && stereo.left==mono.left && a.Env()==b.Env();
+        if(step==7) ok &= stereo.hash==mono.hash;
+    }
+    std::printf("Mono/stereo DAC resume: %s\n",ok?"PASS":"FAIL");
+    return ok;
+}
+
 static bool CheckDirectGain()
 {
     VoiceFixture a,b;
@@ -354,6 +388,7 @@ int main()
 	};
 	int failures = CheckEchoWriteDisable() ? 0 : 1;
 	if (!CheckMasterMute()) failures++;
+	if (!CheckMonoDac()) failures++;
 	if (!CheckDirectGain()) failures++;
 	if (!CheckStoppedGainRate()) failures++;
 	if (!CheckStoppedSustain()) failures++;

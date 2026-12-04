@@ -1258,19 +1258,27 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 				(uFlags & 0x20) == 0);
 		}
 
-		// mix main + echo to output buffer
-		PROF_ENTER("SNSpcDspMixEcho");
-		_MixEcho(OutLeftData, pData->Main[0], pData->Echo[0], nSamples,
-			(Int8)m_pDsp->GetReg(SNSPCDSP_REG_MVOLL), (Int8)m_pDsp->GetReg(SNSPCDSP_REG_EVOLL));
-		_MixEcho(OutRightData, pData->Main[1], pData->Echo[1], nSamples,
-			(Int8)m_pDsp->GetReg(SNSPCDSP_REG_MVOLR), (Int8)m_pDsp->GetReg(SNSPCDSP_REG_EVOLR));
-		PROF_LEAVE("SNSpcDspMixEcho");
-
+        // FLG.6 gates the DAC, not voice/echo state. Those paths have
+        // already advanced above; computing a muted output is redundant.
+        // There is likewise no need for the right DAC in mono mode.
+        PROF_ENTER("SNSpcDspMixEcho");
         if (uFlags & 0x40)
         {
             memset(OutLeftData, 0, sizeof(Int16) * nSamples);
-            memset(OutRightData, 0, sizeof(Int16) * nSamples);
+            if (nSampleChannels == 2)
+                memset(OutRightData, 0, sizeof(Int16) * nSamples);
         }
+        else
+        {
+            _MixEcho(OutLeftData, pData->Main[0], pData->Echo[0], nSamples,
+                (Int8)m_pDsp->GetReg(SNSPCDSP_REG_MVOLL),
+                (Int8)m_pDsp->GetReg(SNSPCDSP_REG_EVOLL));
+            if (nSampleChannels == 2)
+                _MixEcho(OutRightData, pData->Main[1], pData->Echo[1], nSamples,
+                    (Int8)m_pDsp->GetReg(SNSPCDSP_REG_MVOLR),
+                    (Int8)m_pDsp->GetReg(SNSPCDSP_REG_EVOLR));
+        }
+        PROF_LEAVE("SNSpcDspMixEcho");
 
 		// output buffer to sound hardware
 		if (nSampleChannels == 2)

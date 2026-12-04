@@ -124,7 +124,7 @@ SNES_BG_CACHE_MODE1 ?= 1
 SNES_BG_CACHE_MODE5 ?= 1
 # Mode 2 line cache: independent ordinary-BG bisect switch.
 SNES_BG_CACHE_OPT ?= 1
-SNES_BG_CACHE_MODE2_NORMAL ?= $(SNES_DIAG_ENABLED)
+SNES_BG_CACHE_MODE2_NORMAL ?= 1
 # Reuse dependency-generation results across the eight fine-Y scanlines that
 # share one tile row. Set to 0 for A/B against faststamp-v2 behavior.
 SNES_BG_CACHE_ROWMEMO ?= 1

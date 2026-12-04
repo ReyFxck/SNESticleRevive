@@ -60,6 +60,17 @@ int main()
         for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
         assert(out[0]==0x12345678 && out[257]==0x87654321);
     }
+    // Mixed uniform and nonuniform eight-pixel cells, unaligned input
+    // and output, arbitrary palette values. Check guard words.
+    Uint8 offsetIndices[257];
+    for (unsigned pass=0; pass<4096; ++pass) {
+        for(unsigned x=0;x<256;++x)
+            offsetIndices[x+1]=(Uint8)((x/8+pass)%3 ? (x*17+pass*3) : x/8+pass);
+        for(unsigned j=0;j<256;++j) lut[j]=j*0x1234567u+pass;
+        SnesPPUProbeFastDirect(out+1,offsetIndices+1,lut);
+        for(unsigned x=0;x<256;++x) assert(out[x+1]==lut[offsetIndices[x+1]]);
+        assert(out[0]==0x12345678 && out[257]==0x87654321);
+    }
     std::puts("fast palette LUT: both carrier formats, exact reference match PASS");
     // Exhaust all per-channel pairs and compare complete mixed-mask lines
     // against the scalar probe, including palette index zero and brightness.

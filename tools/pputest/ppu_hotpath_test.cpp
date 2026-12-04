@@ -106,6 +106,34 @@ static void TestOptDependencies()
     Check(e.ShouldStore(key),"OPT capped backoff recovers");
     puts("OPT dependency and backoff: 8192 exact randomized cases PASS");
 }
+static void TestMode2DependencyMemo()
+{
+    for (unsigned pass=0;pass<4096;++pass)
+    {
+        SnesPPUOptDependencyMemo memo={};
+        SnesBGInfoT bg={}, offset={};
+        bg.uScrAddr=(Next()&31)*1024; bg.uScrSize=Next()&3;
+        bg.uChrAddr=(Next()&7)*4096;
+        bg.uScrollX=Next()&504; bg.uScrollY=Next()&504;
+        SnesRenderTileT tiles[33]={};
+        for(auto &tile:tiles) tile.uTile=Next()&1023;
+        for(unsigned fine=0;fine<10;++fine)
+        {
+            if(fine==8) tiles[0].uTile^=1; // new stamp, same map coordinates
+            const Uint32 epoch=fine<8?1:2;
+            const Bool opt=fine==9;
+            SnesPPUOptLineEntry expected={}, got={};
+            got.key=SnesPPUOptMakeKey(bg,offset,opt,fine&7);
+            expected.SetDependencies(bg,offset,tiles,opt);
+            memo.Set(got,bg,offset,tiles,opt,epoch);
+            Check(got.mapPages==expected.mapPages && got.chrPages==expected.chrPages &&
+                got.count==expected.count && !memcmp(got.blocks,expected.blocks,got.count*sizeof(Uint16)),
+                "Mode 2 dependency row memo");
+        }
+    }
+    puts("Mode 2 dependency row memo: 40960 exact cases PASS");
+}
+
 static void TestOffset8()
 {
     static Uint16 screen[4][1024];
@@ -436,4 +464,5 @@ static void TestRound12()
 }
 int main() {
     TestOptDependencies();
+    TestMode2DependencyMemo();
     TestOffset8(); InitLookup(); TestCHR(); TestMap(); TestMasks(); TestMosaicAndKey(); TestUniformCachedMasks(); TestPaletteGroups(); TestMode7Compose(); TestRound12(); }
