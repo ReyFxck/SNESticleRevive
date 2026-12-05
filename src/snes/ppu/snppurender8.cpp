@@ -71,7 +71,7 @@
 
 #if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
 Bool g_RomLabOptCache = TRUE;
-Uint32 g_RomLabOptHits = 0, g_RomLabOptStores = 0, g_RomLabNormalMode2Hits = 0, g_RomLabOptMapHits = 0;
+Uint32 g_RomLabOptHits = 0, g_RomLabOptStores = 0, g_RomLabNormalMode2Hits = 0, g_RomLabOptMapHits = 0, g_RomLabOptMapBypass = 0;
 #endif
 
 static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque, SNMaskT *pBG2);
@@ -150,6 +150,7 @@ static SnesPPUVramStampT _SnesPPU_BGLineVram;
 #if SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
 static SnesPPUOptLineEntry _SnesPPU_OptLines[2][256] _ALIGN(64);
 static SnesPPUOptMapEntry _SnesPPU_OptMaps[2][256] _ALIGN(64);
+static SnesPPUOptMapPolicy _SnesPPU_OptMapPolicy[2];
 static SnesPPUOptPageMemo _SnesPPU_OptPageMemo;
 static SnesPPUOptDependencyMemo _SnesPPU_OptDependencyMemo[2];
 #endif
@@ -443,6 +444,7 @@ void SnesPPUInvalidateChrCache(Uint32 uWordAddress, Uint32 nWords)
 #if SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
         memset(_SnesPPU_OptLines, 0, sizeof(_SnesPPU_OptLines));
         memset(_SnesPPU_OptMaps, 0, sizeof(_SnesPPU_OptMaps));
+        memset(_SnesPPU_OptMapPolicy, 0, sizeof(_SnesPPU_OptMapPolicy));
         memset(&_SnesPPU_OptPageMemo, 0, sizeof(_SnesPPU_OptPageMemo));
         memset(_SnesPPU_OptDependencyMemo, 0, sizeof(_SnesPPU_OptDependencyMemo));
 #endif
@@ -938,14 +940,15 @@ static _INLINE void _FetchPhysicalCHR2Row(
 			(const SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[0];
 		Uint32 p0 = pTile2->uPlane01[0][0];
 		Uint32 p1 = pTile2->uPlane01[0][1];
-		Uint64 uData = (*pLookup)[p0] | ((*pLookup)[p1] << 1);
-		Uint32 uOpaque = SNPPU_BG_HFLIP_LOOKUP[1][p0 | p1];
+		const Uint32 bits = p0 | p1;
+		Uint64 uData = bits ? ((*pLookup)[p0] | ((*pLookup)[p1] << 1)) : 0;
+		Uint32 uOpaque = bits ? SNPPU_BG_HFLIP_LOOKUP[1][bits] : 0;
 
 #if SNPPU_BG_CHR_CACHE
 		SnesPPUChrCacheStore2(&_SnesPPU_ChrCache, uRowAddr,
 			uData, uOpaque);
 #endif
-		if (bHFlip)
+		if (bHFlip && uOpaque)
 			SnesPPUChrCacheFlipRow(&uData, &uOpaque);
 		*pData = uData;
 		*pOpaque = uOpaque;
@@ -980,19 +983,21 @@ static _INLINE void _FetchPhysicalCHR4Row(
 		Uint32 p1 = pTile4->uPlane01[0][1];
 		Uint32 p2 = pTile4->uPlane23[0][0];
 		Uint32 p3 = pTile4->uPlane23[0][1];
-		Uint64 uData =
+		const Uint32 bits = p0 | p1 | p2 | p3;
+		// Fully blank uploads (including Super FX frame clears) need no
+		// plane table accesses or pixel payload store in the physical cache.
+		Uint64 uData = bits ? (
 			(*pLookup)[p0] |
 			((*pLookup)[p1] << 1) |
 			((*pLookup)[p2] << 2) |
-			((*pLookup)[p3] << 3);
-		Uint32 uOpaque =
-			SNPPU_BG_HFLIP_LOOKUP[1][p0 | p1 | p2 | p3];
+			((*pLookup)[p3] << 3)) : 0;
+		Uint32 uOpaque = bits ? SNPPU_BG_HFLIP_LOOKUP[1][bits] : 0;
 
 #if SNPPU_BG_CHR_CACHE
 		SnesPPUChrCacheStore4(&_SnesPPU_ChrCache, uRowAddr,
 			uData, uOpaque);
 #endif
-		if (bHFlip)
+		if (bHFlip && uOpaque)
 			SnesPPUChrCacheFlipRow(&uData, &uOpaque);
 		*pData = uData;
 		*pOpaque = uOpaque;
@@ -2678,9 +2683,13 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
                     if (offsetActive)
                     {
                         SnesPPUOptMapEntry &map = _SnesPPU_OptMaps[iBG][index];
-                        optTiles[iBG] = map.tiles;
-                        if (map.Matches(key, _SnesPPU_BGLineVram))
+                        SnesPPUOptMapPolicy &policy = _SnesPPU_OptMapPolicy[iBG];
+                        const Bool probe = policy.Probe();
+                        const Bool mapHit = probe && map.Matches(key, _SnesPPU_BGLineVram);
+                        if (probe) policy.Record(mapHit);
+                        if (mapHit)
                         {
+                            optTiles[iBG] = map.tiles;
                             uBGFlags[iBG] = SNPPU_BGFLAGS_FETCHCHR |
                                 SNPPU_BGFLAGS_FETCHPAL | SNPPU_BGFLAGS_OFFSET;
 #if SNDBG_LOG
@@ -2693,11 +2702,25 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
                         }
                         else
                         {
+                            const Bool store = probe;
+                            SnesRenderTileT *tiles = store ? map.tiles : pRenderInfo->Tiles[iBG];
                             uBGFlags[iBG] = FetchBGOffset(&BGInfo[iBG],
-                                map.tiles, 33, iLine, pOffset,
+                                tiles, 33, iLine, pOffset,
                                 0x2000 << iBG, FALSE);
-                            map.Store(key, BGInfo[iBG], BGInfo[2],
-                                _SnesPPU_BGLineVram);
+                            if (store)
+                            {
+                                optTiles[iBG] = map.tiles;
+                                map.Store(key, BGInfo[iBG], BGInfo[2], _SnesPPU_BGLineVram);
+                            }
+                            else
+                            {
+#if SNDBG_LOG
+                                ++g_DbgOptMapBypass;
+#endif
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+                                ++g_RomLabOptMapBypass;
+#endif
+                            }
                         }
                         pRenderInfo->uBGVramAddr[iBG] = 0xFFFFFFFFu;
                     }

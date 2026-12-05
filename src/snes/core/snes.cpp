@@ -91,6 +91,8 @@ static Uint32 g_SA1SyncCalls = 0, g_SA1SyncNoAdvance = 0, g_SA1SyncSamples = 0;
 static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
+static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
+static Uint64 g_DbgGSUSyncTicks[2] = {}, g_DbgGSUBatchTicks = 0;
 static Uint64 g_TmgWinSumGSU  = 0;
 static Uint64 g_TmgWinSumMDMA = 0;
 static Uint64 g_TmgWinSumHDMA = 0;
@@ -231,7 +233,7 @@ Uint32 g_DbgBGChrCacheBypasses = 0;
 Uint32 g_DbgBGChrCacheInvalidations = 0;
 Uint32 g_DbgBGLineCacheHits = 0;
 Uint32 g_DbgMode2Cache[2][4] = {};
-Uint32 g_DbgOptMapHits = 0;
+Uint32 g_DbgOptMapHits = 0, g_DbgOptMapBypass = 0;
 Uint32 g_DbgBGLineCacheMisses = 0;
 Uint32 g_DbgBGLineCacheScrolls = 0;
 Uint32 g_DbgBGLineCacheBypasses = 0;
@@ -332,6 +334,10 @@ static void SnesDbgResetWindow(void)
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = 0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
+    memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
+    memset(g_DbgGSUSyncTicks, 0, sizeof(g_DbgGSUSyncTicks));
+    g_DbgGSUBatchCalls = 0;
+    g_DbgGSUBatchTicks = 0;
 	g_TmgWinSumGSU = 0;
 	g_TmgWinSumMDMA = 0;
 	g_TmgWinSumHDMA = 0;
@@ -431,7 +437,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgBGChrCacheInvalidations = 0;
 	g_DbgBGLineCacheHits = 0;
 	memset(g_DbgMode2Cache, 0, sizeof(g_DbgMode2Cache));
-    g_DbgOptMapHits = 0;
+    g_DbgOptMapHits = g_DbgOptMapBypass = 0;
 	g_DbgBGLineCacheMisses = 0;
 	g_DbgBGLineCacheScrolls = 0;
 	g_DbgBGLineCacheBypasses = 0;
@@ -626,7 +632,11 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
 #endif
     m_GSU.RunMasterCycles(nClock - m_nGSULineClock);
 #if SNDBG_LOG
-    g_TmgCycGSU += ProfCtrGetCycle() - uStart;
+    const Uint32 ticks = ProfCtrGetCycle() - uStart;
+    g_TmgCycGSU += ticks;
+    const Uint32 active = wasRunning ? 1u : 0u;
+    ++g_DbgGSUSyncCalls[active];
+    g_DbgGSUSyncTicks[active] += ticks;
 #endif
     m_nGSULineClock = nClock;
 #if SNDBG_LOG
@@ -2300,7 +2310,10 @@ Bool SnesSystem::TryExecuteGSUPoll()
                 const Int32 ops = m_GSU.RunGoPollBatch(loops,
                                                        loadCycles, aluCycles, branchCycles);
 #if SNDBG_LOG
-                g_TmgCycGSU += ProfCtrGetCycle() - start;
+                const Uint32 ticks = ProfCtrGetCycle() - start;
+                g_TmgCycGSU += ticks;
+                ++g_DbgGSUBatchCalls;
+                g_DbgGSUBatchTicks += ticks;
 #endif
                 const Int32 full = ops / 3, tail = ops % 3;
                 const Int32 elapsed = full * period + (tail ? loadCycles : 0) +
@@ -3585,7 +3598,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_DbgMode2Cache[0][2], (unsigned)g_DbgMode2Cache[0][3],
                 (unsigned)g_DbgMode2Cache[1][0], (unsigned)g_DbgMode2Cache[1][1],
                 (unsigned)g_DbgMode2Cache[1][2], (unsigned)g_DbgMode2Cache[1][3]);
-            DLog("[snes-opt-map] reused=%u", (unsigned)g_DbgOptMapHits);
+            DLog("[snes-opt-map] reused=%u bypass=%u", (unsigned)g_DbgOptMapHits, (unsigned)g_DbgOptMapBypass);
 			DLog("[snes-bg-line-maskfast] enabled=%u blank/pri0/prisame/mixed=%u/%u/%u/%u",
 				(unsigned)SNPPU_BG_CACHE_MASKCLASS,
 				(unsigned)g_DbgBGLineMaskFastBlank,
@@ -3824,7 +3837,16 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)gd.Aborts, (unsigned)gd.Watchdogs,
 				(unsigned)(m_GSU.IsRunning() ? 1 : 0));
 			#endif
-            if (m_bSuperFX) DLog("[snes-gsu-poll] native-wram-ops=%u batched=%u", (unsigned)g_GSUPollOps, (unsigned)g_GSUPollBatchedOps);
+            if (m_bSuperFX)
+            {
+                DLog("[snes-gsu-poll] native-wram-ops=%u batched=%u", (unsigned)g_GSUPollOps, (unsigned)g_GSUPollBatchedOps);
+                DLog("[snes-gsu-sync] active/idle/batch calls=%u/%u/%u ticks=%llu/%llu/%llu",
+                    (unsigned)g_DbgGSUSyncCalls[1], (unsigned)g_DbgGSUSyncCalls[0],
+                    (unsigned)g_DbgGSUBatchCalls,
+                    (unsigned long long)g_DbgGSUSyncTicks[1],
+                    (unsigned long long)g_DbgGSUSyncTicks[0],
+                    (unsigned long long)g_DbgGSUBatchTicks);
+            }
 			SnesDbgResetWindow();
 			m_GSU.ClearDiagWindow();
 		}

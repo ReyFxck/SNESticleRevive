@@ -228,6 +228,15 @@ static void _FetchBG16x16(Uint32 uAddr, SnesRenderTileT *pTile, Int32 nTiles, Sn
 // The 8x8 map needs coarse X only. OPT replaces coarse scroll while
 // preserving the original fine X, which the compositor consumes later.
 // Work in tile-column units from the start and hoist default Y + line.
+static inline void _DecodeOffset8Cell(SnesRenderTileT *tile,
+    Uint16 word, Uint32 pixelY)
+{
+    tile->uFlip = (word >> 14) & 3u;
+    tile->uPal = (word >> 10) & 15u;
+    tile->uTile = word & 1023u;
+    tile->uOffsetY = pixelY & 7u;
+}
+
 static inline void _FetchOffset8Cell(SnesRenderTileT *tile,
     SnesPPUScreenT **screens, Uint32 tileX, Uint32 pixelY)
 {
@@ -235,10 +244,7 @@ static inline void _FetchOffset8Cell(SnesRenderTileT *tile,
     const Uint32 y = (pixelY >> 3) & 63u;
     const Uint16 word = ((Uint16 *)screens[(x >> 5) | ((y >> 5) << 1)])
         [(x & 31u) | ((y & 31u) << 5)];
-    tile->uFlip = (word >> 14) & 3u;
-    tile->uPal = (word >> 10) & 15u;
-    tile->uTile = word & 1023u;
-    tile->uOffsetY = pixelY & 7u;
+    _DecodeOffset8Cell(tile, word, pixelY);
 }
 
 static void _FetchBG8x8Offset(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine,
@@ -248,15 +254,75 @@ static void _FetchBG8x8Offset(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine,
     PROF_ENTER("_FetchBG8x8Offset");
     const Uint32 defaultX = uScrollX >> 3;
     const Uint32 defaultY = uScrollY + iLine;
+    // Horizontal-only OPT (or disabled vertical OPT for this BG) shares
+    // one physical tilemap row, even as columns change screens. Resolve
+    // the two possible row bases once instead of per tile.
+    const Uint32 pageY = ((defaultY >> 8) & 1u) << 1;
+    const Uint32 rowY = ((defaultY >> 3) & 31u) << 5;
+    const Uint16 *rows[2] = {
+        (const Uint16 *)ppScreen[pageY] + rowY,
+        (const Uint16 *)ppScreen[pageY | 1u] + rowY
+    };
     for (Int32 column = 0; column < nTiles; ++column, pOffset += 2)
     {
         const Uint32 ox = pOffset[0], oy = pOffset[1];
-        const Uint32 x = (ox & uOffsetMask) ? ((ox >> 3) & 127u) : defaultX;
-        const Uint32 y = (oy & uOffsetMask) ? ((oy & 1023u) + iLine) : defaultY;
-        _FetchOffset8Cell(pTile + column, ppScreen, x + column, y);
+        const Uint32 x = ((ox & uOffsetMask) ? ((ox >> 3) & 127u) : defaultX) + column;
+        if (oy & uOffsetMask)
+            _FetchOffset8Cell(pTile + column, ppScreen, x, (oy & 1023u) + iLine);
+        else
+            _DecodeOffset8Cell(pTile + column, rows[(x >> 5) & 1u][x & 31u], defaultY);
     }
     PROF_LEAVE("_FetchBG8x8Offset");
 }
+
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+// Independent pixel-coordinate reference for the horizontal/default-row
+// specialization. Includes all map mirroring layouts and mixed H/V OPT.
+Bool SnesPPUCheckOffset8Row()
+{
+    static Uint16 maps[4][1024];
+    Uint32 seed = 0xa173f49bu;
+    auto next = [&]() -> Uint32 {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed;
+    };
+    for (auto &map : maps)
+        for (auto &word : map) word = (Uint16)next();
+    for (Uint32 layout = 0; layout < 4; ++layout)
+    {
+        SnesPPUScreenT *screens[4];
+        for (Uint32 p = 0; p < 4; ++p)
+            screens[p] = (SnesPPUScreenT *)maps[p & layout];
+        for (Uint32 trial = 0; trial < 2048; ++trial)
+        {
+            Uint32 sx = next() & 1023u, sy = next() & 1023u;
+            Int32 line = (Int32)(next() % 240u);
+            Uint32 mask = (trial & 1) ? 0x2000 : 0x4000;
+            Uint16 offsets[66];
+            SnesRenderTileT out[33] = {};
+            for (Uint32 n = 0; n < 66; ++n)
+                offsets[n] = (Uint16)next();
+            if (trial & 2)
+                for (Uint32 n = 1; n < 66; n += 2) offsets[n] &= ~mask;
+            _FetchBG8x8Offset(sx, sy, line, out, 33, screens, offsets, mask);
+            for (Uint32 n = 0; n < 33; ++n)
+            {
+                Uint32 x = ((offsets[2*n] & mask) ?
+                    ((offsets[2*n] & 0x3f8u) | (sx & 7u)) : sx) + 8*n;
+                Uint32 y = ((offsets[2*n+1] & mask) ?
+                    (offsets[2*n+1] & 1023u) : sy) + line;
+                Uint32 tx = (x / 8) % 64, ty = (y / 8) % 64;
+                Uint32 page = (tx / 32 + (ty / 32)*2) & layout;
+                Uint16 word = maps[page][(ty % 32)*32 + tx % 32];
+                if (out[n].uTile != (word & 1023u) ||
+                    out[n].uPal != ((word >> 10) & 15u) ||
+                    out[n].uFlip != (word >> 14) ||
+                    out[n].uOffsetY != (y & 7u)) return FALSE;
+            }
+        }
+    }
+    return TRUE;
+}
+#endif
 
 static void _FetchBG8x8Offset2(Uint32 uScrollX, Uint32 uScrollY, Int32 iLine,
     SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen,

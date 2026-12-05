@@ -85,6 +85,38 @@ struct SnesPPUOptPageMemo
    changes CHR data without changing the map or the offset source. This
    cache is only used for eligible Mode 2 OPT lines, with exact keys and
    both map page sets. It is invalidated independently of CHR writes. */
+// One policy per BG, rather than per scanline. Pixel cache hits can hide
+// the second use of an individual map row, so a per-row admission rule
+// would discard useful descriptors. Probe 1024 actual map requests, then
+// temporarily bypass a persistently unproductive map cache.
+struct SnesPPUOptMapPolicy
+{
+    Uint16 samples, skip;
+    Uint8 hadHit, backoff;
+
+    Bool Probe()
+    {
+        if (skip) { --skip; return FALSE; }
+        return TRUE;
+    }
+
+    void Record(Bool hit)
+    {
+        hadHit |= hit;
+        if (++samples == 1024)
+        {
+            if (!hadHit)
+            {
+                skip = (Uint16)(256u << backoff);
+                if (backoff < 2) ++backoff;
+            }
+            else backoff = 0;
+            samples = 0;
+            hadHit = 0;
+        }
+    }
+};
+
 struct SnesPPUOptMapEntry
 {
     SnesPPUOptLineKey key;

@@ -87,6 +87,30 @@ int main()
 	Check("4bpp hflip data", uData, 0x08090A0B0C0D0E0FULL);
 	Check("4bpp hflip opaque", uOpaque, 0x69);
 
+    // Transparent replacement must hide any old payload even on HFLIP,
+    // and a later non-transparent replacement must restore the new data.
+    SnesPPUChrCacheStore4(&g_Cache, 0x2345, 0, 0);
+    Check("4bpp blank hit", SnesPPUChrCacheLookup4(&g_Cache,
+        0x2345, TRUE, &uData, &uOpaque), TRUE);
+    Check("4bpp blank data", uData, 0);
+    Check("4bpp blank mask", uOpaque, 0);
+    SnesPPUChrCacheStore4(&g_Cache, 0x2345, 0x1234, 0x03);
+    Check("4bpp restored hit", SnesPPUChrCacheLookup4(&g_Cache,
+        0x2345, FALSE, &uData, &uOpaque), TRUE);
+    Check("4bpp restored data", uData, 0x1234);
+#if SNPPU_BG_CHR_CACHE
+    SnesPPUChrCacheStore2(&g_Cache, 0x1234, 0x030201, 7);
+    SnesPPUChrCacheStore2(&g_Cache, 0x1234, 0, 0);
+    Check("2bpp blank hit", SnesPPUChrCacheLookup2(&g_Cache,
+        0x1234, TRUE, &uData, &uOpaque), TRUE);
+    Check("2bpp blank data", uData, 0);
+    Check("2bpp blank mask", uOpaque, 0);
+    SnesPPUChrCacheStore2(&g_Cache, 0x1234, 0x0301, 3);
+    Check("2bpp restored hit", SnesPPUChrCacheLookup2(&g_Cache,
+        0x1234, FALSE, &uData, &uOpaque), TRUE);
+    Check("2bpp restored data", uData, 0x0301);
+#endif
+
 	/* Uma palavra tocada invalida so o tile OBJ fisico correspondente. */
 	SnesPPUChrCacheStore4(&g_Cache, 0x3451, 0x22, 2);
 	SnesPPUChrCacheStore4(&g_Cache, 0x3457, 0x44, 4);

@@ -30,6 +30,7 @@ extern "C" {
 #include "snppucolor.h"
 #include "sndbglog.h"
 #include "snppurender.h"
+#include "snppuoptcache.h"
 #include "snstate.h"
 
 #include "input_movie.h"
@@ -54,8 +55,9 @@ extern Bool g_RomLabSCPUPollFastPath;
 extern Uint64 g_RomLabSCPUPollSkipped;
 extern Uint64 g_RomLabSCPUPollExecuted;
 
+extern Bool SnesPPUCheckOffset8Row();
 extern Bool g_RomLabOptCache;
-extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits, g_RomLabOptMapHits;
+extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits, g_RomLabOptMapHits, g_RomLabOptMapBypass;
 
 namespace {
 
@@ -1363,11 +1365,43 @@ static bool CheckMappedVRAMDMA()
 
 /* Exercise actual Mode 2 decoding on repeated screen lines, with OPT
    register transitions and mutations in BG3, tilemap and character RAM. */
+static bool CheckOptMapPolicy()
+{
+    SnesPPUOptMapPolicy policy{};
+    for (unsigned shift=0; shift<4; ++shift)
+    {
+        for (unsigned n=0;n<1024;++n)
+        {
+            if (!policy.Probe()) return false;
+            policy.Record(FALSE);
+        }
+        const unsigned count = 256u << std::min(shift,2u);
+        for (unsigned n=0;n<count;++n)
+            if (policy.Probe()) return false;
+    }
+    // One successful probe window brings the policy back to initial
+    // backoff. Warm map reuse must keep admission open.
+    for (unsigned n=0;n<2048;++n)
+    {
+        if (!policy.Probe()) return false;
+        policy.Record(n%1024==0);
+    }
+    if (policy.backoff || policy.skip) return false;
+    for (unsigned n=0;n<1024;++n)
+    {
+        if (!policy.Probe()) return false;
+        policy.Record(FALSE);
+    }
+    if (policy.skip!=256) return false;
+    puts("Mode 2 map admission: PASS (zero-hit backoff, bounded retry, warm recovery)");
+    return true;
+}
+
 static bool CheckOptLineRendering()
 {
     size_t checked = 0;
     uint64_t times[2]={};
-    g_RomLabOptHits = g_RomLabOptStores = g_RomLabNormalMode2Hits = g_RomLabOptMapHits = 0;
+    g_RomLabOptHits = g_RomLabOptStores = g_RomLabNormalMode2Hits = g_RomLabOptMapHits = g_RomLabOptMapBypass = 0;
     for (unsigned maps : {0u, 3u})
     {
         std::vector<uint8_t> expected;
@@ -1470,8 +1504,8 @@ static bool CheckOptLineRendering()
         checked, times[0]/1e6, times[1]/1e6);
     printf("Mode 2 cache host probes: %u OPT hits, %u normal hits, %u stores\n",g_RomLabOptHits-g_RomLabNormalMode2Hits,g_RomLabNormalMode2Hits,g_RomLabOptStores);
 #if SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT
-    printf("Mode 2 OPT map reuse: %u hits\n",g_RomLabOptMapHits);
-    if (!g_RomLabOptMapHits || g_RomLabNormalMode2Hits == g_RomLabOptHits) return false;
+    printf("Mode 2 OPT map reuse: %u hits, %u adaptive bypasses\n",g_RomLabOptMapHits,g_RomLabOptMapBypass);
+    if (!g_RomLabOptMapHits || !g_RomLabOptMapBypass || g_RomLabNormalMode2Hits == g_RomLabOptHits) return false;
     if (SNPPU_BG_CACHE_MODE2_NORMAL && !g_RomLabNormalMode2Hits) return false;
 #endif
     return true;
@@ -1653,7 +1687,9 @@ static int SelfTestCommand()
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
     if (!CheckMappedVRAMDMA()) return 1;
-    if (!CheckOptLineRendering()) return 1;
+    if (!SnesPPUCheckOffset8Row()) return 1;
+    puts("OPT default row: PASS (270336 tile descriptors; scalar pixel-coordinate reference)");
+    if (!CheckOptMapPolicy() || !CheckOptLineRendering()) return 1;
     if (!CheckBGScrollRendering())
         return 1;
     if (!CheckSDD1MapAndSpeed())
