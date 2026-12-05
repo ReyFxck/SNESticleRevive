@@ -1544,12 +1544,19 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
     // Caller guarantees no CPU-side event in these native WRAM polling
     // operations except GSU STOP. Partial iterations use the same time
     // origin as complete ones, including their initial clock remainder.
-    const Int32 period = load + alu + branch;
-    const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;
-    const Int32 maxMaster = knownMasterSpan >= 0 ? knownMasterSpan :
-                            GoPollPrefixClocks(first + count, load, alu, period) - prefix;
+    // On the common complete span, the scheduler has already computed
+    // the exact total. Defer prefix/period math to legacy callers and STOP.
+    Int32 maxMaster = knownMasterSpan;
+    if (maxMaster < 0)
+    {
+        const Int32 period = load + alu + branch;
+        const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;
+        maxMaster = GoPollPrefixClocks(first + count, load, alu, period) - prefix;
+    }
 #if SNESTICLE_ROMLAB
-    ASSERT(maxMaster == GoPollPrefixClocks(first + count, load, alu, period) - prefix);
+    const Int32 checkPeriod = load + alu + branch;
+    const Int32 checkPrefix = first == 0 ? 0 : first == 1 ? load : load + alu;
+    ASSERT(maxMaster == GoPollPrefixClocks(first + count, load, alu, checkPeriod) - checkPrefix);
 #endif
     const Uint8 speed = m_CLSR & 1;
     if (speed != m_LastClockSelect)
@@ -1564,6 +1571,8 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
     Int32 ops = count;
     if (!m_bGo)
     {
+        const Int32 period = load + alu + branch;
+        const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;
         // Invert the instruction-entry rule: overshoot belongs to the
         // boundary that started STOP, not its nominal completion time.
         const Int32 required = maxClocks - remaining - m_LastStepClocks + 1;

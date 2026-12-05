@@ -2401,11 +2401,20 @@ Bool SnesSystem::TryExecuteGSUPoll()
 #if SNESTICLE_ROMLAB
     static const Uint8 pattern[] = {0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF9};
 #endif
-    // Seven bytes only; no unaligned host word access or libc call on EE.
+    // Two overlapping, bounded four-byte loads verify the seven bytes.
+    // memcpy avoids unaligned C++ access and aliasing UB; GCC emits
+    // unaligned loads on little-endian targets. WRAM is on the same page.
     const Uint8 *p = code - phase;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    Uint32 lo, hi;
+    memcpy(&lo, p, sizeof(lo));
+    memcpy(&hi, p + 3, sizeof(hi));
+    if (lo != 0x293030ADu || hi != 0xF9D02029u) return FALSE;
+#else
     if (p[0] != 0xAD || p[1] != 0x30 || p[2] != 0x30 || p[3] != 0x29 ||
         p[4] != 0x20 || p[5] != 0xD0 || p[6] != 0xF9)
         return FALSE;
+#endif
     const Uint32 addr = m_Cpu.Regs.rDB | 0x3030;
     if (addr > 0xFFFFFFu || (addr & 0x40FFFFu) != 0x003030u)
         return FALSE;
@@ -2417,9 +2426,9 @@ Bool SnesSystem::TryExecuteGSUPoll()
     // value: AND keeps only GO and BNE returns to the load. Batch opcode
     // spans only if no other IRQ/event can become visible in this
     // scheduler slice. The GSU returns at the exact STOP opcode boundary.
-    const Int32 loadCycles = 3 * bank.uBankCycle + io.uBankCycle;
-    const Int32 aluCycles = 2 * bank.uBankCycle;
-    const Int32 branchCycles = 2 * bank.uBankCycle + SNCPU_CYCLE_FAST;
+    const Int32 loadCycles = 3 * SNCPU_CYCLE_SLOW + io.uBankCycle;
+    const Int32 aluCycles = 2 * SNCPU_CYCLE_SLOW;
+    const Int32 branchCycles = aluCycles + SNCPU_CYCLE_FAST;
     const Int32 period = loadCycles + aluCycles + branchCycles;
     // Preserve the slow interpreter's trap ABI and abort behavior.
     // Unlike a generic CPU batch, no opcode in this loop can write memory
@@ -2532,7 +2541,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
 #endif
         if (phase == 0)
         {
-            m_Cpu.Cycles -= 3 * bank.uBankCycle + io.uBankCycle;
+            m_Cpu.Cycles -= loadCycles;
             m_Cpu.uCpuCycleCount += 4;
             m_Cpu.uOpenBus = 0x30;
             m_Cpu.nAbortCycles = 0;
@@ -2546,7 +2555,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
         }
         else if (phase == 3)
         {
-            m_Cpu.Cycles -= 2 * bank.uBankCycle;
+            m_Cpu.Cycles -= aluCycles;
             m_Cpu.uCpuCycleCount += 2;
             m_Cpu.uOpenBus = 0x20;
             value = m_Cpu.Regs.rA.b.l & 0x20;
@@ -2555,7 +2564,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
         else
         {
             const Bool taken = !(m_Cpu.Regs.rP & SNCPU_FLAG_Z);
-            m_Cpu.Cycles -= 2 * bank.uBankCycle + (taken ? SNCPU_CYCLE_FAST : 0);
+            m_Cpu.Cycles -= taken ? branchCycles : aluCycles;
             m_Cpu.uCpuCycleCount += taken ? 3 : 2;
             m_Cpu.uOpenBus = 0xF9;
             phase = taken ? 0 : 7;

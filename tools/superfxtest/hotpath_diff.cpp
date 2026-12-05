@@ -351,6 +351,58 @@ static void comparePairEdges()
            (unsigned long long)hash);
 }
 
+// Exercise RAM-only completion at the exact fetch boundary, overlapping
+// ROM and RAM events, odd mirrors and invalidated buffers. Aliased host
+// memory is deliberately included to verify commit/read ordering.
+static void compareEventEdges()
+{
+    Uint8 rom[1024], ram[1024];
+    unsigned cases = 0;
+    for (unsigned speed : {0u, 1u})
+    for (unsigned size : {0u, 1u, 2u, 3u, 509u, 512u, 1024u})
+    for (unsigned alias : {0u, 1u})
+    for (unsigned valid : {0u, 1u})
+    for (unsigned rd = 0; rd <= 7; ++rd)
+    for (unsigned wd = 0; wd <= 7; ++wd)
+    for (unsigned fetch : {1u, 2u, 6u, 96u})
+    for (Uint8 op : {Uint8(0x01), Uint8(0xd1)})
+    {
+        for (auto &v : rom) v = (Uint8)next();
+        for (auto &v : ram) v = (Uint8)next();
+        Uint8 *rp = alias ? rom : ram;
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        g.SetMemory(rom, sizeof(rom), size ? rp : nullptr, size);
+        g.Reset();
+        g.m_CLSR = speed;
+        g.m_SCMR = 0x18;
+        g.m_CBR = g.m_R[15] = 0x8000;
+        g.m_R[12] = 2; g.m_R[13] = 0x8002;
+        g.m_CacheValid = ~0u;
+        memset(g.m_Cache, 0x01, sizeof(g.m_Cache));
+        g.m_Cache[0] = 0x3c;
+        g.m_Cache[1] = 0xd1;
+        g.m_Pipeline = op;
+        g.m_PipelineFetchClocks = fetch;
+        g.m_RomPendingBank = 0;
+        g.m_RomPendingAddr = (Uint16)(size ? size - 1 : 0);
+        g.m_RomDelay = rd; g.m_bRomRead = rd != 0;
+        g.m_RamPendingAddr = g.m_RomPendingAddr;
+        g.m_RamPendingData = 0xa5;
+        g.m_RamDelay = wd; g.m_RamBufValid = valid != 0;
+        g.m_bGo = TRUE;
+        g.RunCycles(1);
+        state(g, rp, size);
+        digest(rom, sizeof(rom));
+        g.RunCycles(128);
+        state(g, rp, size);
+        digest(rom, sizeof(rom));
+        ++cases;
+    }
+    printf("event edges: %u cases, %u snapshots, %016llx\n", cases, cases * 2,
+           (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -412,6 +464,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); }
     benchmark();
 }
