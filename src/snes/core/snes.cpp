@@ -92,6 +92,7 @@ static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
+static Uint32 g_DbgGSURomMapped = 0, g_DbgGSURomRevoked = 0;
 static Uint64 g_DbgGSUSyncTicks[2] = {}, g_DbgGSUBatchTicks = 0;
 static Uint64 g_TmgWinSumGSU  = 0;
 static Uint64 g_TmgWinSumMDMA = 0;
@@ -337,6 +338,7 @@ static void SnesDbgResetWindow(void)
     memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
     memset(g_DbgGSUSyncTicks, 0, sizeof(g_DbgGSUSyncTicks));
     g_DbgGSUBatchCalls = 0;
+    g_DbgGSURomMapped = g_DbgGSURomRevoked = 0;
     g_DbgGSUBatchTicks = 0;
 	g_TmgWinSumGSU = 0;
 	g_TmgWinSumMDMA = 0;
@@ -969,6 +971,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		Bool wasRunning = pSnes->m_GSU.IsRunning();
 		pSnes->m_GSU.WriteReg((Uint16)uAddr, uData);
 		if (!wasRunning && pSnes->m_GSU.IsRunning()) {
+            pSnes->RevokeGSUIdleRomPages();
 #if SNDBG_LOG
             pSnes->TraceGSUJob("start");
 #endif
@@ -1490,7 +1493,52 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSuperFXROM(SNCpuT *pCpu, Uint32 uAddr)
 #endif
         return SnesSuperFXSnoozeVector(uAddr);
     }
+#if !SNES_DEBUG
+    // Power-of-two ROM mirrors have contiguous aligned 8 KiB pages.
+    // For irregular images or a full admission list, keep the exact trap.
+    // The list is revoked on every GO start (including mirrored registers).
+    if (!pSnes->m_GSU.IsRunning() && pSnes->m_pRom &&
+        pSnes->m_nGSUIdleRomPages < sizeof(pSnes->m_GSUIdleRomPages) / sizeof(Uint16))
+    {
+        const Uint32 size = pSnes->m_pRom->GetBytes();
+        Uint8 *data = pSnes->m_pRom->GetData();
+        const Uint32 bank = (uAddr >> 16) & 0x7f;
+        const Uint32 low = uAddr & 0xffff;
+        if (data && size >= SNCPU_BANK_SIZE && !(size & (size - 1u)) &&
+            ((bank < 0x40 && low >= 0x8000) || (bank >= 0x40 && bank < 0x60)))
+        {
+            const Uint32 page = (uAddr & 0xffffffu) >> SNCPU_BANK_SHIFT;
+            SNCpuBankT &entry = pCpu->Bank[page];
+            if (!entry.pMem && entry.pReadTrapFunc == ReadSuperFXROM && !entry.bRAM)
+            {
+                const Uint32 offset = bank < 0x40 ?
+                    (bank << 15) | (low & 0x7fffu) :
+                    ((bank & 0x1fu) << 16) | low;
+                const Uint32 base = (offset & (size - 1u)) & ~SNCPU_BANK_MASK;
+                entry.pMem = data + base - (page << SNCPU_BANK_SHIFT);
+                pSnes->m_GSUIdleRomPages[pSnes->m_nGSUIdleRomPages++] = (Uint16)page;
+#if SNDBG_LOG
+                ++g_DbgGSURomMapped;
+#endif
+                return data[offset & (size - 1u)];
+            }
+        }
+    }
+#endif
     return SuperFXReadPhysicalROM(pSnes->m_pRom, uAddr, pCpu->uOpenBus);
+}
+
+void SnesSystem::RevokeGSUIdleRomPages()
+{
+#if SNDBG_LOG
+    g_DbgGSURomRevoked += m_nGSUIdleRomPages;
+#endif
+    for (Uint32 i = 0; i < m_nGSUIdleRomPages; ++i)
+    {
+        SNCpuBankT &entry = m_Cpu.Bank[m_GSUIdleRomPages[i]];
+        if (entry.pReadTrapFunc == ReadSuperFXROM) entry.pMem = NULL;
+    }
+    m_nGSUIdleRomPages = 0;
 }
 
 #if SNDBG_LOG
@@ -1683,6 +1731,7 @@ void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	Bool wasRunning = pSnes->m_GSU.IsRunning();
 	pSnes->m_GSU.WriteReg((Uint16)(uAddr & 0xFFFF), uData);
 	if (!wasRunning && pSnes->m_GSU.IsRunning()) {
+            pSnes->RevokeGSUIdleRomPages();
 #if SNDBG_LOG
 		pSnes->TraceGSUJob("start");
 #endif
@@ -1779,6 +1828,7 @@ SnesSystem::SnesSystem()
 	m_nLineIRQClock = 0;
 	m_nGSULineClock = 0;
 	m_nGSULineLimit = SNES_CYCLESPERLINE;
+    m_nGSUIdleRomPages = 0;
 #if SNDBG_LOG
 	m_uGSUJobTrace = m_uGSUBusTrace = m_uGSUIRQTrace = 0;
 #endif
@@ -1978,6 +2028,7 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 	}
 	else
 	{
+        m_nGSUIdleRomPages = 0;
 		// reset mapping
 		SNCPUSetBank(&m_Cpu, 0, SNCPU_MEM_SIZE, NULL, TRUE);
 		SNCPUSetTrap(&m_Cpu, 0, SNCPU_MEM_SIZE, NULL, NULL);
@@ -2278,8 +2329,8 @@ Bool SnesSystem::TryExecuteGSUPoll()
         return FALSE;
 
     // A complete waiting iteration cannot expose an intermediate SFR
-    // value: AND keeps only GO and BNE returns to the load. Batch complete
-    // iterations only if no other IRQ/event can become visible in this
+    // value: AND keeps only GO and BNE returns to the load. Batch opcode
+    // spans only if no other IRQ/event can become visible in this
     // scheduler slice. The GSU returns at the exact STOP opcode boundary.
     const Int32 loadCycles = 3 * bank.uBankCycle + io.uBankCycle;
     const Int32 aluCycles = 2 * bank.uBankCycle;
@@ -2291,79 +2342,92 @@ Bool SnesSystem::TryExecuteGSUPoll()
     while (m_Cpu.Cycles > 0 && !m_Cpu.uSignal && m_GSU.IsRunning() &&
            !m_bLineIRQReschedule)
     {
-        if (phase == 0 && m_Cpu.Cycles >= period)
+        // A partial iteration can be batched only if its surviving A/Z
+        // state really implies a taken wait branch (arbitrary entry at
+        // AND/BNE is legal). At LDA the first sample determines GO.
+        if (phase == 0 || (phase == 3 ? (m_Cpu.Regs.rA.b.l & 0x20) :
+                                      !(m_Cpu.Regs.rP & SNCPU_FLAG_Z)))
         {
             const Int32 clock = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
             Int32 available = m_nGSULineLimit - clock;
             if (available > m_Cpu.Cycles) available = m_Cpu.Cycles;
-            if (clock == m_nGSULineClock && available >= period &&
+            if (clock == m_nGSULineClock && available >= aluCycles &&
                 !m_GSU.IrqPending() && !(m_IO.m_Regs.timeup & 0x80))
             {
+                const Int32 first = phase == 0 ? 0 : phase == 3 ? 1 : 2;
+                const Int32 prefix = first == 0 ? 0 : first == 1 ? loadCycles : loadCycles + aluCycles;
+                const Int32 span = available + prefix;
+                const Int32 loops = period == 68 ? span / 68 :
+                                    period == 70 ? span / 70 : span / period;
+                const Int32 rest = span - loops * period;
+                const Int32 count = loops * 3 + (rest >= loadCycles + aluCycles ? 2 :
+                                                rest >= loadCycles ? 1 : 0) - first;
+                // Leave a single small tail to the existing interpreter.
+                // This avoids extra batch arithmetic when no call is saved.
+                if (count >= 2)
+                {
 #if SNDBG_LOG
-                const Uint32 start = ProfCtrGetCycle();
+                    const Uint32 start = ProfCtrGetCycle();
 #endif
-                // WRAM runs at 8 clocks and the normal I/O pages at 6/8.
-                // Constant divisors let the EE avoid a variable integer DIV.
-                const Int32 loops = period == 68 ? available / 68 :
-                                    period == 70 ? available / 70 :
-                                    available / period;
-                const Int32 ops = m_GSU.RunGoPollBatch(loops,
-                                                       loadCycles, aluCycles, branchCycles);
+                    const Int32 ops = m_GSU.RunGoPollSpan(count, first,
+                                                         loadCycles, aluCycles, branchCycles);
 #if SNDBG_LOG
-                const Uint32 ticks = ProfCtrGetCycle() - start;
-                g_TmgCycGSU += ticks;
-                ++g_DbgGSUBatchCalls;
-                g_DbgGSUBatchTicks += ticks;
+                    const Uint32 ticks = ProfCtrGetCycle() - start;
+                    g_TmgCycGSU += ticks;
+                    ++g_DbgGSUBatchCalls;
+                    g_DbgGSUBatchTicks += ticks;
 #endif
-                const Int32 full = ops / 3, tail = ops % 3;
-                const Int32 elapsed = full * period + (tail ? loadCycles : 0) +
-                                      (tail == 2 ? aluCycles : 0);
-                m_Cpu.Cycles -= elapsed;
-                m_Cpu.uCpuCycleCount += 9 * full + (tail ? 4 : 0) + (tail == 2 ? 2 : 0);
-                m_nGSULineClock += elapsed;
+                    const Int32 end = first + ops;
+                    const Int32 full = end / 3, tail = end % 3;
+                    const Int32 elapsed = full * period + (tail ? loadCycles : 0) +
+                                          (tail == 2 ? aluCycles : 0) - prefix;
+                    const Int32 loads = full + (tail ? 1 : 0) - (first != 0);
+                    const Int32 alus = full + (tail == 2 ? 1 : 0) - (first == 2);
+                    m_Cpu.Cycles -= elapsed;
+                    m_Cpu.uCpuCycleCount += 4 * loads + 2 * alus + 3 * full;
+                    m_nGSULineClock += elapsed;
 #if SNESTICLE_ROMLAB
-                for (Int32 i = 0; i < ops; ++i)
-                {
-                    const Uint32 at = i % 3 == 0 ? 0 : i % 3 == 1 ? 3 : 5;
-                    SnesRomLabTraceCpuOpcode(&m_Cpu, base + at, pattern[at]);
-                }
+                    for (Int32 i = first; i < end; ++i)
+                    {
+                        const Uint32 at = i % 3 == 0 ? 0 : i % 3 == 1 ? 3 : 5;
+                        SnesRomLabTraceCpuOpcode(&m_Cpu, base + at, pattern[at]);
+                    }
 #endif
 #if SNDBG_LOG
-                g_GSUPollOps += ops;
-                g_GSUPollBatchedOps += ops;
-                g_DbgChipReads[SNDBG_CHIP_GSU] += full + (tail ? 1 : 0);
+                    g_GSUPollOps += ops;
+                    g_GSUPollBatchedOps += ops;
+                    g_DbgChipReads[SNDBG_CHIP_GSU] += loads;
 #endif
-                // All finished iterations sampled GO=1 and end with A.low=$20,
-                // N=Z=0, PC=base. A STOP on LDA must preserve the *full* SFR,
-                // because an IRQ can arrive before the following AND retires.
-                if (full || tail == 2)
-                {
-                    m_Cpu.Regs.rA.b.l = 0x20;
-                    m_Cpu.Regs.rP &= ~(SNCPU_FLAG_N | SNCPU_FLAG_Z);
-                }
-                m_Cpu.Regs.rPC = base + (tail == 2 ? 5 : 0);
-                if (!m_GSU.IsRunning())
-                {
+                    if (alus)
+                    {
+                        m_Cpu.Regs.rA.b.l = 0x20;
+                        m_Cpu.Regs.rP &= ~(SNCPU_FLAG_N | SNCPU_FLAG_Z);
+                    }
+                    phase = tail == 1 ? 3 : tail == 2 ? 5 : 0;
+                    m_Cpu.Regs.rPC = base + (tail == 2 ? 5 : 0);
+                    if (!m_GSU.IsRunning())
+                    {
 #if SNDBG_LOG
-                    TraceGSUJob("stop");
+                        TraceGSUJob("stop");
 #endif
-                    if (m_GSU.IrqPending()) RefreshSCPUIRQ();
+                        if (m_GSU.IrqPending()) RefreshSCPUIRQ();
+                    }
+                    if (tail == 1)
+                    {
+                        // A final LDA must expose the complete SFR, even
+                        // when GO remains set and the slice ends here.
+                        const Uint8 value = m_GSU.ReadReg(0x3030);
+                        m_Cpu.Regs.rA.b.l = value;
+                        m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~(SNCPU_FLAG_N | SNCPU_FLAG_Z)) |
+                                        (value & SNCPU_FLAG_N) | (value ? 0 : SNCPU_FLAG_Z);
+                        m_Cpu.uOpenBus = value;
+                        m_Cpu.Regs.rPC = base + 3;
+                    }
+                    else
+                        m_Cpu.uOpenBus = tail == 2 ? 0x20 : 0xF9;
+                    if (!m_GSU.IsRunning()) return TRUE;
+                    continue;
                 }
-                if (tail == 1)
-                {
-                    const Uint8 value = m_GSU.ReadReg(0x3030);
-                    m_Cpu.Regs.rA.b.l = value;
-                    m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~(SNCPU_FLAG_N | SNCPU_FLAG_Z)) |
-                                    (value & SNCPU_FLAG_N) | (value ? 0 : SNCPU_FLAG_Z);
-                    m_Cpu.uOpenBus = value;
-                    m_Cpu.Regs.rPC = base + 3;
-                }
-                else
-                    m_Cpu.uOpenBus = tail == 2 ? 0x20 : 0xF9;
-                if (!m_GSU.IsRunning()) return TRUE;
-                // The batch retired complete iterations. Reuse the validated
-                // mapping and code for the sub-period remainder of this slice.
-                continue;
             }
         }
         Uint8 value;
@@ -3840,6 +3904,9 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
             if (m_bSuperFX)
             {
                 DLog("[snes-gsu-poll] native-wram-ops=%u batched=%u", (unsigned)g_GSUPollOps, (unsigned)g_GSUPollBatchedOps);
+                DLog("[snes-gsu-rom-map] admitted/revoked/live=%u/%u/%u",
+                    (unsigned)g_DbgGSURomMapped, (unsigned)g_DbgGSURomRevoked,
+                    (unsigned)m_nGSUIdleRomPages);
                 DLog("[snes-gsu-sync] active/idle/batch calls=%u/%u/%u ticks=%llu/%llu/%llu",
                     (unsigned)g_DbgGSUSyncCalls[1], (unsigned)g_DbgGSUSyncCalls[0],
                     (unsigned)g_DbgGSUBatchCalls,

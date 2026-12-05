@@ -79,13 +79,17 @@ int main()
                                   12 + (Int32)(rnd() % 9),
                                   18 + (Int32)(rnd() % 9)};
         const Int32 loops = 1 + rnd() % 24;
+        const Int32 first = (n & 3) == 0 ? 0 : rnd() % 3;
+        const Int32 count = (n & 3) == 0 ? loops * 3 : 1 + rnd() % (loops * 3);
         Int32 expected = 0;
-        while (expected < loops * 3 && a.IsRunning())
+        while (expected < count && a.IsRunning())
         {
-            a.RunMasterCycles(periods[expected % 3]);
+            a.RunMasterCycles(periods[(first + expected) % 3]);
             ++expected;
         }
-        const Int32 actual = b.RunGoPollBatch(loops, periods[0], periods[1], periods[2]);
+        const Int32 actual = (n & 3) == 0 ?
+            b.RunGoPollBatch(loops, periods[0], periods[1], periods[2]) :
+            b.RunGoPollSpan(count, first, periods[0], periods[1], periods[2]);
         if (actual != expected ||
             memcmp(&a, &b, offsetof(SNGSU, m_pRom)) ||
             memcmp(ram, other, sizeof(ram)))
@@ -94,9 +98,9 @@ int main()
             return 1;
         }
         if (a.IsRunning()) ++noStop;
-        else ++stop[(expected - 1) % 3];
+        else ++stop[(first + expected - 1) % 3];
     }
-    printf("PASS: 100000 exact GSU batch states; STOP LDA/AND/BNE=%u/%u/%u; running=%u\n",
+    printf("PASS: 100000 exact GSU full/partial poll span states; STOP LDA/AND/BNE=%u/%u/%u; running=%u\n",
            stop[0], stop[1], stop[2], noStop);
     return !(stop[0] && stop[1] && stop[2] && noStop);
 }

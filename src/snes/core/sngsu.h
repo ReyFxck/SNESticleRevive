@@ -88,6 +88,8 @@ public:
     // Advance complete GO poll loops, stopping at the first CPU opcode
     // boundary that observes STOP. Returns retired CPU opcodes (1..3*loops).
     Int32 RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch);
+    // Span may start at any of the three opcodes and end at any boundary.
+    Int32 RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch);
     void  RunMasterCycles(Int32 nMasterClocks); // converte clocks mestres SNES para clocks GSU
 
     Bool  IsRunning() const { return m_bGo; }

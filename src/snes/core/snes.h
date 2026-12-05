@@ -100,6 +100,11 @@ private:
 	SNGSU		m_GSU;
 	Int32 m_nGSULineClock;
 	Int32 m_nGSULineLimit;
+    // Read-only ROM pages borrowed while GO is clear. Trap callbacks stay
+    // installed, so revocation is only a pointer clear per touched page.
+    Uint16 m_GSUIdleRomPages[64];
+    Uint32 m_nGSUIdleRomPages;
+    void RevokeGSUIdleRomPages();
 #if SNDBG_LOG
     Uint32 m_uGSUJobTrace;
     Uint32 m_uGSUBusTrace;

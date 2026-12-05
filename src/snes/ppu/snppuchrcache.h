@@ -108,8 +108,7 @@ _INLINE void SnesPPUChrCacheStore2(SnesPPUChrCacheT *pCache,
 	Uint32 uTile = uAddress >> 3;
 	Uint32 uRow = uAddress & 7u;
 
-	// Lookup never reads the pixel payload for an opaque mask of zero.
-	if (uOpaque) pCache->uData2[uTile][uRow] = uData;
+	pCache->uData2[uTile][uRow] = uData;
 	pCache->uOpaque2[uTile][uRow] = (Uint8)uOpaque;
 	pCache->uValid2[uTile] |= (Uint8)(1u << uRow);
 }
@@ -146,7 +145,7 @@ _INLINE void SnesPPUChrCacheStore4(SnesPPUChrCacheT *pCache,
 	Uint32 uTile = uAddress >> 4;
 	Uint32 uRow = uAddress & 7u;
 
-	if (uOpaque) pCache->uData4[uTile][uRow] = uData;
+	pCache->uData4[uTile][uRow] = uData;
 	pCache->uOpaque4[uTile][uRow] = (Uint8)uOpaque;
 	pCache->uValid4[uTile] |= (Uint8)(1u << uRow);
 }

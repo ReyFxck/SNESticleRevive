@@ -1449,12 +1449,25 @@ void SNGSU::RunCycles(Int32 nClocks)
     m_nCycleBudget = remaining;
 }
 
+static inline Int32 GoPollPrefixClocks(Int32 ops, Int32 load, Int32 alu, Int32 period)
+{
+    const Int32 tail = ops % 3;
+    return (ops / 3) * period + (tail ? load : 0) + (tail == 2 ? alu : 0);
+}
+
 Int32 SNGSU::RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch)
 {
-    // Caller guarantees no CPU-side event within these complete native
-    // WRAM polling iterations except GSU STOP. No MMIO writes are possible.
+    return RunGoPollSpan(loops * 3, 0, load, alu, branch);
+}
+
+Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch)
+{
+    // Caller guarantees no CPU-side event in these native WRAM polling
+    // operations except GSU STOP. Partial iterations use the same time
+    // origin as complete ones, including their initial clock remainder.
     const Int32 period = load + alu + branch;
-    const Int32 maxMaster = period * loops;
+    const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;
+    const Int32 maxMaster = GoPollPrefixClocks(first + count, load, alu, period) - prefix;
     const Uint8 speed = m_CLSR & 1;
     if (speed != m_LastClockSelect)
     {
@@ -1465,21 +1478,19 @@ Int32 SNGSU::RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch)
     const Int32 maxClocks = speed ? maxMaster : ((maxMaster + fraction) >> 1);
     Int32 remaining = RunActiveCycles(m_nCycleBudget + maxClocks);
     Int32 master = maxMaster;
-    Int32 ops = loops * 3;
+    Int32 ops = count;
     if (!m_bGo)
     {
-        // Step executes when there is at least one available GSU clock,
-        // even when its total cost exceeds the budget. Invert that exact
-        // rule to find which of the original LDA/AND/BNE boundaries ran
-        // STOP, rather than rounding its completion time.
+        // Invert the instruction-entry rule: overshoot belongs to the
+        // boundary that started STOP, not its nominal completion time.
         const Int32 required = maxClocks - remaining - m_LastStepClocks + 1;
-        const Int32 need = speed ? required : 2 * required - fraction;
+        const Int32 need = prefix + (speed ? required : 2 * required - fraction);
         const Int32 before = (need - 1) / period;
         const Int32 within = need - before * period;
         const Int32 phase = within <= load ? 1 : within <= load + alu ? 2 : 3;
-        ops = before * 3 + phase;
+        ops = before * 3 + phase - first;
         master = before * period + (phase == 1 ? load :
-                                   phase == 2 ? load + alu : period);
+                                   phase == 2 ? load + alu : period) - prefix;
         const Int32 actualClocks = speed ? master : ((master + fraction) >> 1);
         remaining -= maxClocks - actualClocks;
         if (remaining > 0)

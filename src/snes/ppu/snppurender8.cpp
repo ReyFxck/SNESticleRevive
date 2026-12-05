@@ -940,15 +940,14 @@ static _INLINE void _FetchPhysicalCHR2Row(
 			(const SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[0];
 		Uint32 p0 = pTile2->uPlane01[0][0];
 		Uint32 p1 = pTile2->uPlane01[0][1];
-		const Uint32 bits = p0 | p1;
-		Uint64 uData = bits ? ((*pLookup)[p0] | ((*pLookup)[p1] << 1)) : 0;
-		Uint32 uOpaque = bits ? SNPPU_BG_HFLIP_LOOKUP[1][bits] : 0;
+		Uint64 uData = (*pLookup)[p0] | ((*pLookup)[p1] << 1);
+		Uint32 uOpaque = SNPPU_BG_HFLIP_LOOKUP[1][p0 | p1];
 
 #if SNPPU_BG_CHR_CACHE
 		SnesPPUChrCacheStore2(&_SnesPPU_ChrCache, uRowAddr,
 			uData, uOpaque);
 #endif
-		if (bHFlip && uOpaque)
+		if (bHFlip)
 			SnesPPUChrCacheFlipRow(&uData, &uOpaque);
 		*pData = uData;
 		*pOpaque = uOpaque;
@@ -983,21 +982,19 @@ static _INLINE void _FetchPhysicalCHR4Row(
 		Uint32 p1 = pTile4->uPlane01[0][1];
 		Uint32 p2 = pTile4->uPlane23[0][0];
 		Uint32 p3 = pTile4->uPlane23[0][1];
-		const Uint32 bits = p0 | p1 | p2 | p3;
-		// Fully blank uploads (including Super FX frame clears) need no
-		// plane table accesses or pixel payload store in the physical cache.
-		Uint64 uData = bits ? (
+		Uint64 uData =
 			(*pLookup)[p0] |
 			((*pLookup)[p1] << 1) |
 			((*pLookup)[p2] << 2) |
-			((*pLookup)[p3] << 3)) : 0;
-		Uint32 uOpaque = bits ? SNPPU_BG_HFLIP_LOOKUP[1][bits] : 0;
+			((*pLookup)[p3] << 3);
+		Uint32 uOpaque =
+			SNPPU_BG_HFLIP_LOOKUP[1][p0 | p1 | p2 | p3];
 
 #if SNPPU_BG_CHR_CACHE
 		SnesPPUChrCacheStore4(&_SnesPPU_ChrCache, uRowAddr,
 			uData, uOpaque);
 #endif
-		if (bHFlip && uOpaque)
+		if (bHFlip)
 			SnesPPUChrCacheFlipRow(&uData, &uOpaque);
 		*pData = uData;
 		*pOpaque = uOpaque;
