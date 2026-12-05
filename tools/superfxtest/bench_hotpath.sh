@@ -29,7 +29,7 @@ for diag in (0,1,2):
         for variant in ('before','after') if i%2==0 else ('after','before'):
             out=subprocess.check_output([str(root/f'{variant}-{diag}'),'bench'],text=True)
             rows=re.findall(r'benchmark (\w+) CLSR=(\d+): ([\d.]+) s, GO=(\d+), digest=(\w+)',out)
-            assert len(rows)==10, out
+            assert len(rows)==14, out
             for name,clock,sec,go,h in rows:
                 assert go=='1',(name,clock,out)
                 key=name,clock

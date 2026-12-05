@@ -946,7 +946,48 @@ inline void SNGSU::ColorWrite(Uint8 src)
 #define SNGSU_ALWAYS_INLINE inline
 #endif
 
-SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
+// Retire the first instruction's clock budget only when a second opcode
+// really can begin. Its prefetch must be a cache hit, with any delayed
+// memory events handled exactly as in Step. The caller supplies the PC
+// after the first instruction retires (possibly a branch target).
+SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
+{
+    if (remaining <= m_LastStepClocks || m_LastStepClocks <= 0 ||
+        m_PipelineFetchClocks <= 0) return FALSE;
+#if SNDBG_LOG
+    // Leave the watchdog boundary to the ordinary decoder.
+    if (m_Runaway == 2000000u) return FALSE;
+#endif
+    const Uint16 offset = (Uint16)(pc - m_CBR);
+    if (offset >= 512 || !(m_CacheValid & (1u << (offset >> 4))))
+        return FALSE;
+    remaining -= m_LastStepClocks;
+    const Int32 fetch = m_PipelineFetchClocks;
+    m_LastStepClocks = fetch;
+    if ((m_RomDelay | m_RamDelay) != 0)
+    {
+        if (!m_RomDelay && m_RamDelay > fetch)
+            m_RamDelay -= fetch;
+        else
+            AdvancePendingClocks(fetch);
+    }
+    m_Pipeline = m_Cache[offset];
+    m_PipelineFetchClocks = (m_CLSR & 1) ? 1 : 2;
+    m_R[15] = pc;
+#if SNDBG_LOG
+    ++m_Runaway;
+#endif
+#if SNDBG_DEEP
+    ++m_Diag.Instructions;
+    ++m_Diag.CurrentJobInstructions;
+    if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
+        m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+    ++m_Diag.CacheHits;
+#endif
+    return TRUE;
+}
+
+SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
 {
     const Int32 fetch = m_PipelineFetchClocks;
     m_LastStepClocks = fetch > 0 ? fetch : 0;
@@ -1211,7 +1252,18 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
         Uint16 res = (Uint16)r; SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
         break;
-    case 0xD0: case 0xD1: case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xD7:
+    case 0xD1: // INC R1; guarded cached successor
+    {
+        const Uint16 value = (Uint16)(m_R[1] + 1);
+        m_R[1] = value;
+        // LOOP overwrites Z/S, and neither instruction consumes prefixes.
+        // A rejected pair still retires INC alone, with its own flags.
+        if (m_Pipeline == 0x3C && TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
+            goto loop_body;
+        SetZSfromWord(value);
+    }
+        break;
+    case 0xD0: case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xD7:
     case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: // INC Rn
     {
         Uint16 res = (Uint16)(m_R[n] + 1); SetZSfromWord(res);
@@ -1289,6 +1341,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     }
         break;
     case 0x3C: // LOOP (delay slot)
+    loop_body:
     {
         m_R[12] = (Uint16)(m_R[12] - 1);
         SetZSfromWord(m_R[12]);
@@ -1297,6 +1350,14 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
         m_Diag.Branches++;
         if (m_R[12] != 0) m_Diag.BranchesTaken++;
 #endif
+        // Execute INC in the delay slot, fetching from the resolved target
+        // (or the fall-through address) before incrementing R1.
+        if (m_Pipeline == 0xD1 && TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
+        {
+            const Uint16 value = (Uint16)(m_R[1] + 1);
+            m_R[1] = value;
+            SetZSfromWord(value);
+        }
     }
         break;
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
@@ -1408,9 +1469,10 @@ void SNGSU::Run(Int32 nInstructions)
 {
     // API mantida para as bancadas host-side e chamadas legadas que pedem
     // quantidade de instrucoes, nao uma fatia temporal.
+    Int32 single = 0; // legacy API must retire exactly one opcode per call
     if (m_bGo)
         while (nInstructions-- > 0)
-            if (!Step()) break;
+            if (!Step(single)) break;
     if (!m_bGo)
         SyncRamBuffer();
 }
@@ -1445,7 +1507,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
     if (m_bGo)
         while (remaining > 0)
         {
-            const Bool running = Step();
+            const Bool running = Step(remaining);
             if (m_LastStepClocks <= 0) break;
             remaining -= m_LastStepClocks;
             if (!running) break;

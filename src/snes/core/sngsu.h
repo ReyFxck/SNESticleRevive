@@ -277,7 +277,8 @@ private:
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
     Int32  RunActiveCycles(Int32 remaining);
-    Bool   Step();           // executes one instruction; false only on STOP
+    Bool   TryPairFetch(Int32 &remaining, Uint16 pc);
+    Bool   Step(Int32 &remaining);           // executes one or more clock-bounded opcodes; false only on STOP
 };
 
 #endif

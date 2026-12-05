@@ -285,6 +285,72 @@ static void compareFlagEdges()
            (unsigned long long)hash);
 }
 
+// Test fused successors against the unfused core, including the two
+// sides of cache lines, PC wrapping, LOOP fallthrough/taken, pending
+// memory operations, dirty prefixes and exact/overshooting slices.
+static void comparePairEdges()
+{
+    Uint8 rom[1024], ram[512];
+    unsigned cases = 0;
+    for (unsigned speed : {0u, 1u})
+    for (Uint8 first : {Uint8(0xd1), Uint8(0x3c)})
+    for (Uint8 second : {Uint8(0xd1), Uint8(0x3c), Uint8(0x31)})
+    for (unsigned offset : {0u, 14u, 15u, 16u, 510u, 511u})
+    for (unsigned count : {0u, 1u, 2u, 65535u})
+    for (unsigned budget : {1u, 2u, 3u, 4u, 7u, 96u})
+    for (unsigned variant = 0; variant < 8; ++variant)
+    {
+        memset(rom, 1, sizeof(rom));
+        memset(ram, 0x5a, sizeof(ram));
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        g.SetMemory(rom, sizeof(rom), ram, sizeof(ram));
+        g.Reset();
+        g.m_CLSR = speed;
+        g.m_CBR = variant & 1 ? 0xfff0 : 0x8000;
+        g.m_R[15] = (Uint16)(g.m_CBR + offset);
+        g.m_R[13] = (Uint16)(g.m_CBR + ((offset + 33) & 511));
+        g.m_R[12] = count;
+        g.m_R[1] = variant & 2 ? 0xffff : 0x7fff;
+        g.m_R[0] = 0xa55a;
+        g.m_Sreg = 3; g.m_Dreg = 8;
+        g.m_bB = g.m_bAlt1 = g.m_bAlt2 = TRUE;
+        g.m_SCMR = 0x18;
+        g.m_Pipeline = first;
+        g.m_PipelineFetchClocks = 1 + (variant & 1);
+        memset(g.m_Cache, 0xd1, sizeof(g.m_Cache));
+        g.m_Cache[offset] = second;
+        g.m_CacheValid = ~0u;
+        if (variant == 7) g.m_CacheValid &= ~(1u << (((offset + 1) & 511) >> 4));
+        g.m_bGo = TRUE;
+        if (variant & 2)
+        {
+            g.m_RomDelay = 1 + (variant & 3);
+            g.m_RomPendingAddr = next();
+            g.m_bRomRead = TRUE;
+        }
+        if (variant & 4)
+        {
+            g.m_RamDelay = 1 + (variant & 3);
+            g.m_RamPendingAddr = 0;
+            g.m_RamPendingData = 0xef;
+            g.m_RamBufValid = TRUE;
+        }
+#if SNDBG_LOG
+        if (variant == 6) g.m_Runaway = 1999999;
+#endif
+        g.RunCycles(budget);
+        state(g, ram, sizeof(ram));
+        g.RunCycles(7);
+        state(g, ram, sizeof(ram));
+        g.Run(1);
+        state(g, ram, sizeof(ram));
+        ++cases;
+    }
+    printf("pair edges: %u cases, %u snapshots, %016llx\n", cases, cases * 3,
+           (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -303,10 +369,14 @@ static void benchmark()
                             0x05, 0xf8, 0x01};
     const Uint8 control[] = {0x02, 0x24, 0x04, 0xd8, 0x3d, 0x3c, 0x01,
                              0x05, 0xf8, 0x01};
-    const Uint8 *programs[] = {mixed, operands, pixels, stores, control};
-    const size_t sizes[] = {sizeof(mixed), sizeof(operands), sizeof(pixels), sizeof(stores), sizeof(control)};
-    const char *names[] = {"mixed", "operands", "pixels", "stores", "control"};
-    for (unsigned workload = 0; workload < 5; ++workload)
+    // Frequent sampled pairs: INC/LOOP (NOP delay slot), INC/STW,
+    // and LOOP/INC (INC in delay slot).
+    const Uint8 incloop[] = {0x02, 0xd1, 0x3c, 0x01, 0x05, 0xfb, 0x01};
+    const Uint8 incstore[] = {0x02, 0xd1, 0x31, 0x3c, 0xd1, 0x05, 0xfa, 0x01};
+    const Uint8 *programs[] = {mixed, operands, pixels, stores, control, incloop, incstore};
+    const size_t sizes[] = {sizeof(mixed), sizeof(operands), sizeof(pixels), sizeof(stores), sizeof(control), sizeof(incloop), sizeof(incstore)};
+    const char *names[] = {"mixed", "operands", "pixels", "stores", "control", "incloop", "incstore"};
+    for (unsigned workload = 0; workload < 7; ++workload)
     {
     memset(rom, 0, sizeof(rom));
     memcpy(rom, programs[workload], sizes[workload]);
@@ -342,6 +412,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); }
     benchmark();
 }
