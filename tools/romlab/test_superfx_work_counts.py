@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Verify light GSU retirement counters against deep instruction counters."""
+import argparse
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from test_superfx_batched_events import make_event_rom
+from test_superfx_ram_pages import fixture as shared_ram_fixture
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("light", type=Path)
+    p.add_argument("deep", type=Path)
+    a = p.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rom = root / "test.sfc"
+        sram = root / "test.srm"
+        total = 0
+        fixtures = [(f"CLSR={speed}", make_event_rom(speed, 0, False, False))
+                    for speed in (0, 1)]
+        for title in (b"STAR FOX SYNTH TEST", b"SUPERFX SYNTH TEST"):
+            data, _, _ = shared_ram_fixture(title)
+            fixtures.append((title.decode(), data))
+        for name, data in fixtures:
+            rom.write_bytes(data)
+            results = []
+            for exe in (a.light, a.deep):
+                sram.write_bytes(bytes(0x8000))
+                proc = subprocess.run([str(exe.resolve()), "run", "--rom", str(rom),
+                                       "--sram", str(sram), "--frames", "240", "--quiet"],
+                                      text=True, capture_output=True, check=True)
+                log = proc.stdout + proc.stderr
+                counts = list(map(int, re.findall(
+                    r"\[snes-gsu-work\] retired=(\d+)", log)))
+                assert counts and sum(counts) > 0
+                assert len(re.findall(r"\[snes-gsu-next\]", log)) == 2 * len(counts)
+                deep_counts = list(map(int, re.findall(r"\[snes-gsu\] ins=(\d+)", log)))
+                if exe == a.deep:
+                    assert deep_counts == counts, (deep_counts, counts)
+                results.append(counts)
+            assert results[0] == results[1], (name, results)
+            total += sum(results[0])
+        print(f"PASS: {total} retired GSU instructions counted exactly in diag1 and diag2")
+
+
+if __name__ == "__main__":
+    main()

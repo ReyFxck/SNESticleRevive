@@ -53,7 +53,7 @@ void SNGSU::SetVersion(Uint8 uVersion)
 void SNGSU::Reset()
 {
     memset(m_R, 0, sizeof(m_R));
-    m_bZ = m_bCY = m_bS = m_bOV = FALSE;
+    m_ZS = 1; m_bCY = m_bOV = FALSE;
     m_bGo = FALSE;
     m_bRomRead = FALSE;
     m_bAlt1 = m_bAlt2 = FALSE;
@@ -77,6 +77,7 @@ void SNGSU::Reset()
     m_WatchdogReported = FALSE;
 #if SNDBG_LOG
     memset(&m_Diag, 0, sizeof(m_Diag));
+    m_DiagRetiredBase = 0;
 #endif
     m_Pipeline = 0x01;                 // o primeiro byte executado e' um NOP
     m_PipelineFetchClocks = (m_CLSR & 1) ? 1 : 2;
@@ -94,9 +95,9 @@ void SNGSU::Reset()
 Uint8 SNGSU::SfrLow() const
 {
     Uint8 v = 0;
-    if (m_bZ)       v |= 0x02;
+    if (FlagZ())       v |= 0x02;
     if (m_bCY)      v |= 0x04;
-    if (m_bS)       v |= 0x08;
+    if (FlagS())       v |= 0x08;
     if (m_bOV)      v |= 0x10;
     if (m_bGo)      v |= 0x20;
     if (m_bRomRead) v |= 0x40;
@@ -118,9 +119,8 @@ Uint8 SNGSU::SfrHigh() const
 void SNGSU::SfrWriteLow(Uint8 v)
 {
     // bits 1-5 sao escrevveis; escrever pode limpar GO (aborta o programa)
-    m_bZ  = (v & 0x02) != 0;
+    WriteZS((v & 0x02) != 0, (v & 0x08) != 0);
     m_bCY = (v & 0x04) != 0;
-    m_bS  = (v & 0x08) != 0;
     m_bOV = (v & 0x10) != 0;
     m_bGo = (v & 0x20) != 0;
 }
@@ -266,6 +266,7 @@ void SNGSU::ClearDiagWindow()
     // Um comando pode atravessar a fronteira da janela de diagnostico. Mantem
     // seu tamanho corrente para que o maximo continue significativo.
     Uint32 current = m_Diag.CurrentJobInstructions;
+    m_DiagRetiredBase = 0u - m_Runaway;
     memset(&m_Diag, 0, sizeof(m_Diag));
     m_Diag.CurrentJobInstructions = current;
     m_Diag.MaxJobInstructions = current;
@@ -543,6 +544,9 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
         if (a == 0x301F)        // escrita em R15.MSB dispara GO
         {
             m_bGo = TRUE;
+#if SNDBG_LOG
+            m_DiagRetiredBase += m_Runaway;
+#endif
             m_Runaway = 0;      // reinicia o watchdog a cada novo START
 #if SNDBG_LOG
             m_Diag.Starts++;
@@ -563,6 +567,9 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
             if (!m_bGo) { m_CBR = 0; FlushCodeCache(); }
             if (!wasGo && m_bGo)
             {
+#if SNDBG_LOG
+                m_DiagRetiredBase += m_Runaway;
+#endif
                 m_Runaway = 0;
 #if SNDBG_LOG
                 m_Diag.Starts++;
@@ -621,8 +628,7 @@ inline void SNGSU::ResetPrefix()
 
 inline void SNGSU::SetZSfromWord(Uint16 v)
 {
-    m_bZ = (v == 0);
-    m_bS = (v & 0x8000) != 0;
+    m_ZS = (Int16)v;
 }
 
 inline void SNGSU::WriteRegister(Uint8 n, Uint16 val)
@@ -984,7 +990,14 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     // busca o byte apontado por R15. Uma escrita posterior em R15 conserva
     // esse byte como delay slot e muda somente a proxima origem de fetch.
     if (fetch > 0 && ((m_RomDelay | m_RamDelay) != 0))
-        AdvancePendingClocks(fetch);
+    {
+        // RAM-only countdown without a completion: no callback or memory
+        // observer yet. Let the regular helper handle every completion.
+        if (!m_RomDelay && m_RamDelay > fetch)
+            m_RamDelay -= fetch;
+        else
+            AdvancePendingClocks(fetch);
+    }
     Uint8 op = m_Pipeline;
     m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
 
@@ -1061,9 +1074,8 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     {
         Uint16 res = (Uint16)((m_R[7] & 0xFF00) | ((m_R[8] >> 8) & 0x00FF));
         m_bOV = (res & 0xC0C0) != 0;
-        m_bS  = (res & 0x8080) != 0;
         m_bCY = (res & 0xE0E0) != 0;
-        m_bZ  = (res & 0xF0F0) != 0;
+        WriteZS((res & 0xF0F0) != 0, (res & 0x8080) != 0);
         WriteRegister(m_Dreg, res);
     }
         break;
@@ -1079,7 +1091,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     case 0xC0: // HIB (high byte -> low)
     {
         Uint16 res = (Uint16)(sr >> 8);
-        m_bZ = (res == 0); m_bS = (res & 0x80) != 0;
+        m_ZS = (Int8)res;
         WriteRegister(m_Dreg, res);
     }
         break;
@@ -1165,7 +1177,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     case 0x9E: // LOB (low byte)
     {
         Uint16 res = (Uint16)(sr & 0x00FF);
-        m_bZ = (res == 0); m_bS = (res & 0x80) != 0;
+        m_ZS = (Int8)res;
         WriteRegister(m_Dreg, res);
     }
         break;
@@ -1255,12 +1267,12 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     // jump table after fetching the displacement. Pipe cannot change ALU
     // flags, so evaluating the condition before the fetch is equivalent.
     case 0x05: take = TRUE;               goto branch;
-    case 0x06: take = (m_bS == m_bOV);    goto branch;
-    case 0x07: take = (m_bS != m_bOV);    goto branch;
-    case 0x08: take = !m_bZ;              goto branch;
-    case 0x09: take =  m_bZ;              goto branch;
-    case 0x0A: take = !m_bS;              goto branch;
-    case 0x0B: take =  m_bS;              goto branch;
+    case 0x06: take = (FlagS() == m_bOV);    goto branch;
+    case 0x07: take = (FlagS() != m_bOV);    goto branch;
+    case 0x08: take = !FlagZ();              goto branch;
+    case 0x09: take =  FlagZ();              goto branch;
+    case 0x0A: take = !FlagS();              goto branch;
+    case 0x0B: take =  FlagS();              goto branch;
     case 0x0C: take = !m_bCY;             goto branch;
     case 0x0D: take =  m_bCY;             goto branch;
     case 0x0E: take = !m_bOV;             goto branch;
@@ -1464,14 +1476,19 @@ Int32 SNGSU::RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch)
     return RunGoPollSpan(loops * 3, 0, load, alu, branch);
 }
 
-Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch)
+Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch,
+                            Int32 knownMasterSpan)
 {
     // Caller guarantees no CPU-side event in these native WRAM polling
     // operations except GSU STOP. Partial iterations use the same time
     // origin as complete ones, including their initial clock remainder.
     const Int32 period = load + alu + branch;
     const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;
-    const Int32 maxMaster = GoPollPrefixClocks(first + count, load, alu, period) - prefix;
+    const Int32 maxMaster = knownMasterSpan >= 0 ? knownMasterSpan :
+                            GoPollPrefixClocks(first + count, load, alu, period) - prefix;
+#if SNESTICLE_ROMLAB
+    ASSERT(maxMaster == GoPollPrefixClocks(first + count, load, alu, period) - prefix);
+#endif
     const Uint8 speed = m_CLSR & 1;
     if (speed != m_LastClockSelect)
     {

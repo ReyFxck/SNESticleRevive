@@ -29,6 +29,7 @@
  */
 #ifndef _SNGSU_H
 #define _SNGSU_H
+#define SNGSU_LAZY_ZS 1
 
 #include "types.h"
 #include "sndbglog.h"
@@ -89,7 +90,9 @@ public:
     // boundary that observes STOP. Returns retired CPU opcodes (1..3*loops).
     Int32 RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch);
     // Span may start at any of the three opcodes and end at any boundary.
-    Int32 RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch);
+    // Optional precomputed master span from the scheduler (same boundaries).
+    Int32 RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch,
+                        Int32 knownMasterSpan = -1);
     void  RunMasterCycles(Int32 nMasterClocks); // converte clocks mestres SNES para clocks GSU
 
     Bool  IsRunning() const { return m_bGo; }
@@ -120,6 +123,9 @@ public:
         const Uint16 offset = (Uint16)(m_R[15] - m_CBR);
         return offset < 512 && (m_CacheValid & (1u << (offset >> 4)));
     }
+    // Caller has already checked SampleNextCacheHit().
+    Uint8 SampleNextCachedByte() const { return m_Cache[(Uint16)(m_R[15] - m_CBR)]; }
+    Uint32 WindowInstructions() const { return m_DiagRetiredBase + m_Runaway; }
     Bool SampleRomPending() const { return m_RomDelay > 0; }
     Bool SampleRamPending() const { return m_RamDelay > 0; }
 #endif
@@ -129,7 +135,16 @@ private:
     Uint16 m_R[16];          // R0-R15 (R15 = PC)
 
     // flags do SFR
-    Bool   m_bZ, m_bCY, m_bS, m_bOV;   // bits 1-4
+    // Low 16 bits encode zero, sign bit encodes S independently.
+    // Normal word/byte ALU results need only one sign-extended store.
+    Int32  m_ZS;
+    Bool   m_bCY, m_bOV;
+    Bool   FlagZ() const { return (Uint16)m_ZS == 0; }
+    Bool   FlagS() const { return m_ZS < 0; }
+    void   WriteZS(Bool z, Bool sign)
+    {
+        m_ZS = (sign ? (-2147483647 - 1) : 0) | (z ? 0 : 1);
+    }
     Bool   m_bGo;                      // bit 5 (rodando)
     Bool   m_bRomRead;                 // bit 6 (lendo ROM via R14)
     Bool   m_bAlt1, m_bAlt2;           // bits 8-9 (prefixos)
@@ -211,6 +226,11 @@ private:
     // Derived host bindings, rebuilt only when cartridge memory changes.
     // Not part of emulated state; no serialized pointers.
     Uint8 *m_pRamFast;
+#if SNDBG_LOG
+    // Accumulates completed jobs, with a window-relative bias. Updated
+    // only on GO start and report; not in the instruction/slice hotpath.
+    Uint32 m_DiagRetiredBase;
+#endif
 
     // ---- helpers internos ----
     Uint8  SfrLow()  const;

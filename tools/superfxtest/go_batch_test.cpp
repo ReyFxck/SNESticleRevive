@@ -88,9 +88,13 @@ int main()
             a.RunMasterCycles(periods[(first + expected) % 3]);
             ++expected;
         }
+        Int32 spanMaster = 0;
+        for (Int32 i = 0; i < count; ++i)
+            spanMaster += periods[(first + i) % 3];
         const Int32 actual = (n & 3) == 0 ?
             b.RunGoPollBatch(loops, periods[0], periods[1], periods[2]) :
-            b.RunGoPollSpan(count, first, periods[0], periods[1], periods[2]);
+            b.RunGoPollSpan(count, first, periods[0], periods[1], periods[2],
+                            n & 4 ? spanMaster : -1);
         if (actual != expected ||
             memcmp(&a, &b, offsetof(SNGSU, m_pRom)) ||
             memcmp(ram, other, sizeof(ram)))

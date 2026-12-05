@@ -100,12 +100,17 @@ static Uint64 g_DbgGSUSyncTicks[2] = {}, g_DbgGSUBatchTicks = 0;
 static Uint32 g_DbgGSUSampleCounter = 0, g_DbgGSUSampleCount = 0;
 static Uint32 g_DbgGSUSampleCache = 0, g_DbgGSUSampleRom = 0, g_DbgGSUSampleRam = 0;
 static Uint32 g_DbgGSUSampleOps[256] = {};
+static Uint32 g_DbgGSUPairOps[2][256] = {};
 static inline void SampleGSUSlice(const SNGSU &gsu)
 {
     if ((++g_DbgGSUSampleCounter & 31u) != 0) return;
     ++g_DbgGSUSampleCount;
-    ++g_DbgGSUSampleOps[gsu.GetPipeline()];
-    g_DbgGSUSampleCache += gsu.SampleNextCacheHit();
+    const Uint8 op = gsu.GetPipeline();
+    ++g_DbgGSUSampleOps[op];
+    const Bool cacheHit = gsu.SampleNextCacheHit();
+    g_DbgGSUSampleCache += cacheHit;
+    if (cacheHit && (op == 0xD1 || op == 0x3C))
+        ++g_DbgGSUPairOps[op == 0x3C][gsu.SampleNextCachedByte()];
     g_DbgGSUSampleRom += gsu.SampleRomPending();
     g_DbgGSUSampleRam += gsu.SampleRamPending();
 }
@@ -359,6 +364,7 @@ static void SnesDbgResetWindow(void)
     g_DbgGSUSampleCounter = g_DbgGSUSampleCount = 0;
     g_DbgGSUSampleCache = g_DbgGSUSampleRom = g_DbgGSUSampleRam = 0;
     memset(g_DbgGSUSampleOps, 0, sizeof(g_DbgGSUSampleOps));
+    memset(g_DbgGSUPairOps, 0, sizeof(g_DbgGSUPairOps));
 	g_TmgWinSumGSU = 0;
 	g_TmgWinSumMDMA = 0;
 	g_TmgWinSumHDMA = 0;
@@ -2439,8 +2445,11 @@ Bool SnesSystem::TryExecuteGSUPoll()
                 const Int32 loops = period == 68 ? span / 68 :
                                     period == 70 ? span / 70 : span / period;
                 const Int32 rest = span - loops * period;
-                const Int32 count = loops * 3 + (rest >= loadCycles + aluCycles ? 2 :
-                                                rest >= loadCycles ? 1 : 0) - first;
+                const Int32 tailMax = rest >= loadCycles + aluCycles ? 2 :
+                                      rest >= loadCycles ? 1 : 0;
+                const Int32 maxElapsed = loops * period + (tailMax == 2 ? loadCycles + aluCycles :
+                                                           tailMax == 1 ? loadCycles : 0) - prefix;
+                const Int32 count = loops * 3 + tailMax - first;
                 // Leave a single small tail to the existing interpreter.
                 // This avoids extra batch arithmetic when no call is saved.
                 if (count >= 2)
@@ -2450,7 +2459,8 @@ Bool SnesSystem::TryExecuteGSUPoll()
                     SampleGSUSlice(m_GSU);
 #endif
                     const Int32 ops = m_GSU.RunGoPollSpan(count, first,
-                                                         loadCycles, aluCycles, branchCycles);
+                                                         loadCycles, aluCycles, branchCycles,
+                                                         maxElapsed);
 #if SNDBG_LOG
                     const Uint32 ticks = ProfCtrGetCycle() - start;
                     g_TmgCycGSU += ticks;
@@ -2458,8 +2468,13 @@ Bool SnesSystem::TryExecuteGSUPoll()
                     g_DbgGSUBatchTicks += ticks;
 #endif
                     const Int32 end = first + ops;
-                    const Int32 full = end / 3, tail = end % 3;
-                    const Int32 elapsed = full * period + (tail ? loadCycles : 0) +
+                    // A running GSU consumes the requested span. Reuse the
+                    // already calculated boundaries; invert only a short STOP.
+                    const Bool complete = ops == count;
+                    const Int32 full = complete ? loops : end / 3;
+                    const Int32 tail = complete ? tailMax : end % 3;
+                    const Int32 elapsed = complete ? maxElapsed :
+                                          full * period + (tail ? loadCycles : 0) +
                                           (tail == 2 ? aluCycles : 0) - prefix;
                     const Int32 loads = full + (tail ? 1 : 0) - (first != 0);
                     const Int32 alus = full + (tail == 2 ? 1 : 0) - (first == 2);
@@ -4017,6 +4032,28 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned)topOp[2], (unsigned)topCount[2], (unsigned)topOp[3], (unsigned)topCount[3],
                     (unsigned)topOp[4], (unsigned)topCount[4], (unsigned)topOp[5], (unsigned)topCount[5],
                     (unsigned)topOp[6], (unsigned)topCount[6], (unsigned)topOp[7], (unsigned)topCount[7]);
+                DLog("[snes-gsu-work] retired=%u",
+                    (unsigned)m_GSU.WindowInstructions());
+                for (Uint32 k = 0; k < 2; ++k)
+                {
+                    Uint32 opTop[4] = {}, countTop[4] = {};
+                    for (Uint32 i = 0; i < 4; ++i)
+                    {
+                        for (Uint32 op = 0; op < 256; ++op)
+                            if (g_DbgGSUPairOps[k][op] > countTop[i])
+                            {
+                                opTop[i] = op;
+                                countTop[i] = g_DbgGSUPairOps[k][op];
+                            }
+                        g_DbgGSUPairOps[k][opTop[i]] = 0;
+                    }
+                    DLog("[snes-gsu-next] entry=%02X cached-byte=%02X:%u,%02X:%u,%02X:%u,%02X:%u",
+                        k ? 0x3C : 0xD1,
+                        (unsigned)opTop[0], (unsigned)countTop[0],
+                        (unsigned)opTop[1], (unsigned)countTop[1],
+                        (unsigned)opTop[2], (unsigned)countTop[2],
+                        (unsigned)opTop[3], (unsigned)countTop[3]);
+                }
 
             }
 			SnesDbgResetWindow();

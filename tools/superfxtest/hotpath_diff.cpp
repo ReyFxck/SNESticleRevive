@@ -6,6 +6,7 @@
 #include "sngsu.h"
 #undef private
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cstddef>
 #include <new>
@@ -37,9 +38,35 @@ static void digest(const void *p, size_t size)
 
 static void state(const SNGSU &g, const Uint8 *ram, size_t n)
 {
-    // Hash all architectural, timing, cache and diagnostic fields, excluding
-    // backing pointers/size (whose addresses vary between processes).
-    digest(&g, offsetof(SNGSU, m_pRom));
+    // Canonical fields, independent of compiler padding and host-only layout.
+#define FIELD(f) digest(&g.f, sizeof(g.f))
+    FIELD(m_R);
+#if SNGSU_LAZY_ZS
+    const Bool z = g.FlagZ(), sign = g.FlagS();
+#else
+    const Bool z = g.m_bZ, sign = g.m_bS;
+#endif
+    digest(&z, sizeof(z)); FIELD(m_bCY); digest(&sign, sizeof(sign));
+    FIELD(m_bOV); FIELD(m_bGo);
+    FIELD(m_bRomRead); FIELD(m_bAlt1); FIELD(m_bAlt2);
+    FIELD(m_bIL); FIELD(m_bIH); FIELD(m_bB);
+    FIELD(m_bIrq); FIELD(m_Sreg); FIELD(m_Dreg);
+    FIELD(m_PBR); FIELD(m_ROMBR); FIELD(m_RAMBR);
+    FIELD(m_CFGR); FIELD(m_SCBR); FIELD(m_CLSR);
+    FIELD(m_SCMR); FIELD(m_VCR); FIELD(m_ConfigVCR);
+    FIELD(m_CBR); FIELD(m_RomBuffer); FIELD(m_RomBufValid);
+    FIELD(m_RomPendingBank); FIELD(m_RomPendingAddr); FIELD(m_RomDelay);
+    FIELD(m_RamBufValid); FIELD(m_RamPendingAddr); FIELD(m_RamPendingData);
+    FIELD(m_RamDelay); FIELD(m_PipelineFetchClocks); FIELD(m_LastStepClocks);
+    FIELD(m_nCycleBudget); FIELD(m_LastClockSelect); FIELD(m_MasterClockRemainder);
+    FIELD(m_Runaway); FIELD(m_WatchdogReported); FIELD(m_Pipeline);
+    FIELD(m_PCModified); FIELD(m_LastRamAddr); FIELD(m_Color);
+    FIELD(m_POR); FIELD(m_PixColor); FIELD(m_PixFlags);
+    FIELD(m_PixOffset); FIELD(m_Cache); FIELD(m_CacheValid);
+#if SNDBG_LOG
+    FIELD(m_Diag);
+#endif
+#undef FIELD
     digest(ram, n);
 }
 
@@ -80,7 +107,12 @@ static void compareFixture()
         g.m_bB = (prefix >> 2) & 1;
         g.m_Sreg = (Uint8)(next() & 15);
         g.m_Dreg = (Uint8)(next() & 15);
-        g.m_bZ = next() & 1; g.m_bS = next() & 1;
+        const Bool z = next() & 1, sign = next() & 1;
+#if SNGSU_LAZY_ZS
+        g.WriteZS(z, sign);
+#else
+        g.m_bZ = z; g.m_bS = sign;
+#endif
         g.m_bCY = next() & 1; g.m_bOV = next() & 1;
         g.m_ROMBR = (Uint8)(next() & 127);
         g.m_RAMBR = next() & 1;
@@ -207,6 +239,52 @@ static void compareOperandEdges()
            (unsigned long long)hash);
 }
 
+// Exhaust all word values and the exceptional flags set by HIB, LOB,
+// MERGE, and MMIO. In particular Z=S=1 is a legal status in this core.
+static void compareFlagEdges()
+{
+    Uint8 rom[512] = {}, ram[512] = {};
+    for (Uint32 input = 0; input < 65536; ++input)
+    {
+        for (Uint8 op : {Uint8(0xD1), Uint8(0xE1), Uint8(0xC0),
+                         Uint8(0x9E), Uint8(0x70)})
+        {
+            SNGSU g;
+            g.SetMemory(rom, sizeof(rom), ram, sizeof(ram));
+            g.Reset();
+            g.m_Pipeline = op;
+            g.m_bGo = TRUE;
+            g.m_R[0] = g.m_R[1] = (Uint16)input;
+            g.m_R[7] = (Uint16)input;
+            g.m_R[8] = (Uint16)(input << 8);
+            g.Run(1);
+            const Uint16 result = op == 0xD1 ? (Uint16)(input + 1) :
+                op == 0xE1 ? (Uint16)(input - 1) :
+                op == 0xC0 ? (Uint16)(input >> 8) :
+                op == 0x9E ? (Uint16)(input & 255) : (Uint16)input;
+            const Bool z = op == 0x70 ? (result & 0xF0F0) != 0 : result == 0;
+            const Bool sign = (result & (op == 0x70 ? 0x8080 :
+                                          (op == 0xC0 || op == 0x9E) ? 0x80 : 0x8000)) != 0;
+            const Uint8 status = g.ReadReg(0x3030);
+            if ((status & 0x0a) != ((z ? 2 : 0) | (sign ? 8 : 0)))
+            {
+                fprintf(stderr, "flag mismatch op=%02x input=%04x status=%02x\n",
+                        op, input, status);
+                abort();
+            }
+            digest(&status, sizeof(status));
+        }
+    }
+    for (Uint32 value = 0; value < 256; ++value)
+    {
+        SNGSU g;
+        g.WriteReg(0x3030, (Uint8)value);
+        if ((g.ReadReg(0x3030) & 0x3e) != (value & 0x3e)) abort();
+    }
+    printf("flags: 327680 instruction cases + 256 MMIO writes, %016llx\n",
+           (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -219,10 +297,16 @@ static void benchmark()
         0xb3, 0x14, 0x55, 0x05, 0xed, 0x01};
     const Uint8 pixels[] = {0x02, 0xb3, 0x4e, 0x4c, 0x4c, 0x4c,
         0x4c, 0x3d, 0x4c, 0x4c, 0x4c, 0x4c, 0x4c, 0xd2, 0x05, 0xf1, 0x01};
-    const Uint8 *programs[] = {mixed, operands, pixels};
-    const size_t sizes[] = {sizeof(mixed), sizeof(operands), sizeof(pixels)};
-    const char *names[] = {"mixed", "operands", "pixels"};
-    for (unsigned workload = 0; workload < 3; ++workload)
+    // LOOP targets the WITH opcode; the delay slot increments R1.
+    // ALT1 STB, ROL, INC, NOP and LOOP approximate the sampled entry mix.
+    const Uint8 stores[] = {0x02, 0x24, 0x04, 0x3d, 0x31, 0x3c, 0xd1,
+                            0x05, 0xf8, 0x01};
+    const Uint8 control[] = {0x02, 0x24, 0x04, 0xd8, 0x3d, 0x3c, 0x01,
+                             0x05, 0xf8, 0x01};
+    const Uint8 *programs[] = {mixed, operands, pixels, stores, control};
+    const size_t sizes[] = {sizeof(mixed), sizeof(operands), sizeof(pixels), sizeof(stores), sizeof(control)};
+    const char *names[] = {"mixed", "operands", "pixels", "stores", "control"};
+    for (unsigned workload = 0; workload < 5; ++workload)
     {
     memset(rom, 0, sizeof(rom));
     memcpy(rom, programs[workload], sizes[workload]);
@@ -236,6 +320,8 @@ static void benchmark()
         g.WriteReg(0x303a, 1);
         g.SetReg(3, 0x4567);
         g.SetReg(6, 0x100);
+        g.SetReg(12, 0xffff);
+        g.SetReg(13, 0x8001);
         g.WriteReg(0x301e, 0);
         g.WriteReg(0x301f, 0x80);
         const auto start = std::chrono::steady_clock::now();
@@ -256,6 +342,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); }
     benchmark();
 }
