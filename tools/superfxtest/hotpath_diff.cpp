@@ -403,6 +403,61 @@ static void compareEventEdges()
            (unsigned long long)hash);
 }
 
+// Complete taken loop chunks and exact tails at every budget. Compare
+// state with an older decoder; diagnostics are deliberately host-only.
+static void compareBlockEdges()
+{
+    Uint8 rom[1024], ram[512];
+    unsigned cases = 0;
+    for (unsigned speed : {0u, 1u})
+    for (Uint8 first : {Uint8(0x3c), Uint8(0xd1)})
+    for (Uint8 slot : {Uint8(0x01), Uint8(0xd1), Uint8(0xd0), Uint8(0xdc), Uint8(0xde)})
+    for (unsigned offset : {0u, 13u, 14u, 15u, 509u, 510u, 511u})
+    for (unsigned count : {0u, 1u, 2u, 3u, 7u, 65535u})
+    for (unsigned budget : {1u, 3u, 4u, 5u, 6u, 7u, 12u, 31u, 96u, 500u})
+    for (unsigned variant = 0; variant < 5; ++variant)
+    {
+        memset(rom, 1, sizeof(rom));
+        memset(ram, 0x5a, sizeof(ram));
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        g.SetMemory(rom, sizeof(rom), ram, sizeof(ram));
+        g.Reset();
+        g.m_CLSR = speed;
+        g.m_CBR = variant & 1 ? 0xfff0 : 0x8000;
+        g.m_R[13] = (Uint16)(g.m_CBR + offset);
+        g.m_R[15] = (Uint16)(g.m_R[13] + 1);
+        g.m_R[12] = count;
+        g.m_R[1] = 0xfffc; g.m_R[0] = 0x7ffc;
+        g.m_bAlt1 = g.m_bAlt2 = g.m_bB = TRUE;
+        g.m_Sreg = 2; g.m_Dreg = 3;
+        g.m_SCMR = 0x18;
+        g.m_Pipeline = first;
+        g.m_PipelineFetchClocks = 2 - speed;
+        memset(g.m_Cache, 1, sizeof(g.m_Cache));
+        g.m_Cache[offset] = first;
+        if (first == 0xd1 && offset < 511) g.m_Cache[offset + 1] = 0x3c;
+        const unsigned tail = offset + (first == 0xd1 ? 2 : 1);
+        if (tail < 512) g.m_Cache[tail] = slot;
+        g.m_CacheValid = ~0u;
+        g.m_bGo = TRUE;
+        if (variant == 2) { g.m_RamDelay = 3; g.m_RamBufValid = TRUE; g.m_RamPendingData = 0x11; }
+        if (variant == 3) g.m_CacheValid = 0;
+#if SNDBG_LOG
+        if (variant == 4) g.m_Runaway = 1999997;
+#endif
+        g.RunCycles(budget);
+        state(g, ram, sizeof(ram));
+        g.RunCycles(17);
+        state(g, ram, sizeof(ram));
+        g.Run(1);
+        state(g, ram, sizeof(ram));
+        ++cases;
+    }
+    printf("block edges: %u cases, %u snapshots, %016llx\n", cases, cases * 3,
+           (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -464,6 +519,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); }
     benchmark();
 }

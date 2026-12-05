@@ -7,6 +7,7 @@ CC=${CC:-cc}
 CXX=${CXX:-c++}
 SANITIZE=${ROMLAB_SANITIZE:-0}
 DIAGNOSTICS=${ROMLAB_DIAGNOSTICS:-0}
+GSU_BLOCKS=${ROMLAB_GSU_BLOCKS:-1}
 BG_CACHE=${ROMLAB_BG_CACHE:-1}
 BG_CACHE_OPT=${ROMLAB_BG_CACHE_OPT:-1}
 BG_CACHE_MODE2_NORMAL=${ROMLAB_BG_CACHE_MODE2_NORMAL:-1}
@@ -22,6 +23,10 @@ if [[ "$BG_CACHE" != 0 && "$BG_CACHE" != 1 ]]; then
 fi
 if [[ ! "$BG_CACHE_OPT" =~ ^[01]$ || ! "$BG_CACHE_MODE2_NORMAL" =~ ^[01]$ ]]; then
     echo "Mode 2 cache options must be 0 or 1" >&2; exit 2
+fi
+if [[ "$GSU_BLOCKS" != 0 && "$GSU_BLOCKS" != 1 ]]; then
+    echo "ROMLAB_GSU_BLOCKS must be 0 or 1" >&2
+    exit 1
 fi
 if [[ "$DIAGNOSTICS" != 0 && "$DIAGNOSTICS" != 1 && "$DIAGNOSTICS" != 2 ]]; then
     echo "ROMLAB_DIAGNOSTICS must be 0, 1 or 2" >&2
@@ -62,6 +67,7 @@ DEFS=(
     -DCODE_PLATFORM=1
     -DCODE_DEBUG=0
     -DCODE_PROFILE=0
+    -DSNGSU_CACHED_BLOCKS="$GSU_BLOCKS"
     -DSNDBG_LOG="$([[ "$DIAGNOSTICS" == 0 ]] && echo 0 || echo 1)"
     -DSNDBG_DEEP="$([[ "$DIAGNOSTICS" == 2 ]] && echo 1 || echo 0)"
     -DSNESTICLE_ROMLAB=1

@@ -30,6 +30,9 @@
 #ifndef _SNGSU_H
 #define _SNGSU_H
 #define SNGSU_LAZY_ZS 1
+#ifndef SNGSU_CACHED_BLOCKS
+#define SNGSU_CACHED_BLOCKS 1
+#endif
 
 #include "types.h"
 #include "sndbglog.h"
@@ -52,6 +55,27 @@ struct SNGSUDiagT
     Uint32 Branches;
     Uint32 BranchesTaken;
     Uint32 Jumps;
+};
+#endif
+
+#if SNDBG_DEEP
+// Inclusive host-cycle samples. Calls are exact; ticks cover only samples.
+enum SNGSUProfileStage
+{
+    GSU_PROF_ALU, GSU_PROF_FLOW, GSU_PROF_RAM_OP, GSU_PROF_ROM_OP,
+    GSU_PROF_PIXEL_OP, GSU_PROF_OTHER_OP, GSU_PROF_CACHE_SLOW,
+    GSU_PROF_EVENT, GSU_PROF_PIXEL_FLUSH, GSU_PROF_WORD_STORE,
+    GSU_PROF_BLOCK, GSU_PROF_COUNT
+};
+struct SNGSUProfileBucket
+{
+    Uint32 calls, samples;
+    Uint64 ticks;
+};
+struct SNGSUProfile
+{
+    SNGSUProfileBucket stage[GSU_PROF_COUNT];
+    Uint32 opcode[256];
 };
 #endif
 
@@ -125,6 +149,13 @@ public:
     }
     // Caller has already checked SampleNextCacheHit().
     Uint8 SampleNextCachedByte() const { return m_Cache[(Uint16)(m_R[15] - m_CBR)]; }
+#if SNDBG_DEEP
+    const SNGSUProfile &GetProfile() const { return m_Profile; }
+#endif
+    // Read-only diagnostics for the next cache line and loop target.
+    Uint16 SampleLoopDistance() const { return (Uint16)(m_R[15] - m_R[13]); }
+    Uint32 BlockInstructions() const { return m_BlockInstructions; }
+    Uint32 BlockRuns() const { return m_BlockRuns; }
     Uint32 WindowInstructions() const { return m_DiagRetiredBase + m_Runaway; }
     Bool SampleRomPending() const { return m_RomDelay > 0; }
     Bool SampleRamPending() const { return m_RamDelay > 0; }
@@ -230,6 +261,10 @@ private:
     // Accumulates completed jobs, with a window-relative bias. Updated
     // only on GO start and report; not in the instruction/slice hotpath.
     Uint32 m_DiagRetiredBase;
+    Uint32 m_BlockInstructions, m_BlockRuns;
+#if SNDBG_DEEP
+    SNGSUProfile m_Profile;
+#endif
 #endif
 
     // ---- helpers internos ----
@@ -277,6 +312,7 @@ private:
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
     Int32  RunActiveCycles(Int32 remaining);
+    Int32  RunCachedLoop(Int32 remaining);
     Bool   TryPairFetch(Int32 &remaining, Uint16 pc);
     Bool   Step(Int32 &remaining);           // executes one or more clock-bounded opcodes; false only on STOP
 };

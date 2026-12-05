@@ -26,6 +26,53 @@
 #include <string.h>
 
 extern "C" void DLog(const char *fmt, ...);
+#if SNDBG_DEEP
+#include "../../common/debug/profctr.h"
+
+// Stagger one sample per 128 calls within each stage. No Count reads in
+// diag0/1, and no per-opcode timer reads for the other 127 calls in diag2.
+class GSUProfileScope
+{
+    SNGSUProfileBucket &m;
+    Uint32 start;
+    bool sampled;
+public:
+    explicit GSUProfileScope(SNGSUProfileBucket &b) : m(b), start(0)
+    {
+        const Uint32 count = ++m.calls;
+        sampled = (count & 127u) == ((count >> 7) & 127u);
+        if (sampled) start = ProfCtrGetCycle();
+    }
+    ~GSUProfileScope()
+    {
+        if (sampled)
+        {
+            m.ticks += (Uint32)(ProfCtrGetCycle() - start);
+            ++m.samples;
+        }
+    }
+};
+static inline SNGSUProfileStage GSUOpStage(Uint8 op)
+{
+    if (op == 0x4c) return GSU_PROF_PIXEL_OP;
+    if ((op >= 0x30 && op <= 0x3b) || (op >= 0x40 && op <= 0x4b) ||
+        op == 0x90 || (op >= 0xa0 && op <= 0xaf) || op >= 0xf0)
+        return GSU_PROF_RAM_OP; // may include alternate immediate forms
+    if (op == 0xef || op == 0xdf || op == 0xde) return GSU_PROF_ROM_OP;
+    if ((op >= 0x05 && op <= 0x0f) || op == 0x3c ||
+        (op >= 0x98 && op <= 0x9d) || op == 0x00)
+        return GSU_PROF_FLOW;
+    if ((op >= 0x50 && op <= 0x8f) || (op >= 0xc0 && op <= 0xee) ||
+        op == 0x03 || op == 0x04 || op == 0x95 || op == 0x96 ||
+        op == 0x97 || op == 0x4d || op == 0x4f || op == 0x9e || op == 0x9f)
+        return GSU_PROF_ALU;
+    return GSU_PROF_OTHER_OP;
+}
+#define GSU_PROFILE(id) GSUProfileScope profileScope(m_Profile.stage[id])
+#else
+#define GSU_PROFILE(stage) ((void)0)
+#endif
+
 
 SNGSU::SNGSU()
 {
@@ -78,6 +125,10 @@ void SNGSU::Reset()
 #if SNDBG_LOG
     memset(&m_Diag, 0, sizeof(m_Diag));
     m_DiagRetiredBase = 0;
+    m_BlockInstructions = m_BlockRuns = 0;
+#if SNDBG_DEEP
+    memset(&m_Profile, 0, sizeof(m_Profile));
+#endif
 #endif
     m_Pipeline = 0x01;                 // o primeiro byte executado e' um NOP
     m_PipelineFetchClocks = (m_CLSR & 1) ? 1 : 2;
@@ -198,6 +249,7 @@ inline void SNGSU::AdvanceClocks(Int32 nClocks)
 
 void SNGSU::AdvancePendingClocks(Int32 nClocks)
 {
+    GSU_PROFILE(GSU_PROF_EVENT);
     if (m_RomDelay > 0)
     {
         const Int32 remaining = m_RomDelay - nClocks;
@@ -267,6 +319,10 @@ void SNGSU::ClearDiagWindow()
     // seu tamanho corrente para que o maximo continue significativo.
     Uint32 current = m_Diag.CurrentJobInstructions;
     m_DiagRetiredBase = 0u - m_Runaway;
+    m_BlockInstructions = m_BlockRuns = 0;
+#if SNDBG_DEEP
+    memset(&m_Profile, 0, sizeof(m_Profile));
+#endif
     memset(&m_Diag, 0, sizeof(m_Diag));
     m_Diag.CurrentJobInstructions = current;
     m_Diag.MaxJobInstructions = current;
@@ -335,6 +391,7 @@ Uint16 SNGSU::RamReadWord(Uint16 uAddr)
 
 void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
 {
+    GSU_PROFILE(GSU_PROF_WORD_STORE);
     const Uint32 addr = RamLinear((Uint16)(uAddr & ~1));
     const Int32 latency = (m_CLSR & 1) ? 5 : 6;
     if (uAddr & 1) v = (Uint16)((v >> 8) | (v << 8));
@@ -367,6 +424,7 @@ inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
 
 Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
 {
+    GSU_PROFILE(GSU_PROF_CACHE_SLOW);
     const Int32 nMemClocks = (m_CLSR & 1) ? 5 : 6;
     if (offset >= 512)
     {
@@ -688,6 +746,7 @@ Uint32 SNGSU::PixelRowAddr(Uint8 x, Uint8 y, Int32 bpp) const
 // Descarrega um dos dois caches de pixels para a RAM (bitplanes do SNES).
 void SNGSU::PixFlush(Int32 nCache)
 {
+    GSU_PROFILE(GSU_PROF_PIXEL_FLUSH);
     nCache &= 1;
     Uint8 flags = m_PixFlags[nCache];
     if (flags == 0) return;
@@ -971,6 +1030,9 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
         else
             AdvancePendingClocks(fetch);
     }
+#if SNDBG_DEEP
+    ++m_Profile.opcode[m_Pipeline];
+#endif
     m_Pipeline = m_Cache[offset];
     m_PipelineFetchClocks = (m_CLSR & 1) ? 1 : 2;
     m_R[15] = pc;
@@ -989,6 +1051,10 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
 
 SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
 {
+#if SNDBG_DEEP
+    ++m_Profile.opcode[m_Pipeline];
+    GSU_PROFILE(GSUOpStage(m_Pipeline));
+#endif
     const Int32 fetch = m_PipelineFetchClocks;
     m_LastStepClocks = fetch > 0 ? fetch : 0;
 #if SNDBG_DEEP
@@ -1501,10 +1567,99 @@ void SNGSU::RunMasterCycles(Int32 nMasterClocks)
     }
 }
 
+// Register-resident, cached-loop backend. Only collapse complete, taken
+// iterations whose three (or two) fetched bytes are already cached.
+// Nothing is generated at runtime: we revalidate bytes on every entry,
+// retire exact guest clocks, and retain Step for every other instruction.
+Int32 SNGSU::RunCachedLoop(Int32 remaining)
+{
+#if SNGSU_CACHED_BLOCKS
+    const Uint32 clock = 2u - (m_CLSR & 1u);
+    if (remaining < (Int32)(clock * 4) ||
+        m_PipelineFetchClocks != (Int32)clock || (m_RomDelay | m_RamDelay))
+        return remaining;
+    const Uint8 first = m_Pipeline;
+    const Uint16 pc = m_R[15];
+    const Uint16 target = m_R[13];
+    if (target != (Uint16)(pc - 1)) return remaining;
+    const Uint32 off = (Uint16)(target - m_CBR);
+    const Bool hasInc = first >= 0xD0 && first <= 0xDB;
+    if (!hasInc && first != 0x3C) return remaining;
+    const Uint32 width = hasInc ? 3 : 2;
+    // A single bit test covers every fetch, including the return target.
+    // Cache line edges are handled by the reference interpreter.
+    if (off >= 512 || (off & 15) + width > 16 ||
+        !(m_CacheValid & (1u << (off >> 4))) || m_Cache[off] != first)
+        return remaining;
+    if (hasInc && m_Cache[off + 1] != 0x3C) return remaining;
+    const Uint8 slot = m_Cache[off + width - 1];
+    const Bool slotInc = slot >= 0xD0 && slot <= 0xDB;
+    if (slot != 0x01 && !slotInc) return remaining;
+    const Uint32 cost = clock * width;
+    // R12=0 wraps to FFFF. Leave the final non-taken iteration to Step.
+    const Uint32 taken = (Uint16)(m_R[12] - 1);
+    Uint32 iterations = hasInc ? ((clock == 1) ? (Uint32)remaining / 3u : (Uint32)remaining / 6u)
+                               : (Uint32)remaining >> ((clock == 1) ? 1 : 2);
+    if (iterations > taken) iterations = taken;
+#if SNDBG_LOG
+    // The ordinary decoder must observe the watchdog opcode boundary.
+    if (m_Runaway <= 2000000u)
+    {
+        const Uint32 budget = 2000000u - m_Runaway;
+        const Uint32 limit = hasInc ? budget / 3u : budget >> 1;
+        if (iterations > limit) iterations = limit;
+    }
+    // Preserve unsigned retirement wrap semantics in the reference path.
+    if (iterations * width > 0xffffffffu - m_Runaway) return remaining;
+#endif
+    if (iterations < 2) return remaining;
+    GSU_PROFILE(GSU_PROF_BLOCK);
+    // The compiler keeps these scalar values in EE integer registers.
+    // At this boundary no guest read/write or IRQ can observe a partial
+    // loop. R12, PC, cache, prefix and the final Z/S remain exact.
+    const Uint32 bodyReg = first & 15;
+    const Uint32 slotReg = slot & 15;
+    if (hasInc) m_R[bodyReg] = (Uint16)(m_R[bodyReg] + iterations);
+    if (slotInc) m_R[slotReg] = (Uint16)(m_R[slotReg] + iterations);
+    m_R[12] = (Uint16)(m_R[12] - iterations);
+    SetZSfromWord(slotInc ? m_R[slotReg] : m_R[12]);
+    ResetPrefix();
+    m_LastStepClocks = clock;
+    const Uint32 retired = iterations * width;
+#if SNDBG_LOG
+    m_Runaway += retired;
+    m_BlockInstructions += retired;
+    ++m_BlockRuns;
+#endif
+#if SNDBG_DEEP
+    m_Diag.Instructions += retired;
+    m_Diag.CurrentJobInstructions += retired;
+    if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
+        m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+    m_Diag.CacheHits += retired;
+    if (hasInc) m_Profile.opcode[first] += iterations;
+    m_Profile.opcode[0x3c] += iterations;
+    m_Profile.opcode[slot] += iterations;
+    m_Diag.Branches += iterations;
+    m_Diag.BranchesTaken += iterations;
+#endif
+    return remaining - (Int32)(iterations * cost);
+#else
+    return remaining;
+#endif
+}
+
 // One interpreter loop, shared by normal slices and GO polling batches.
 Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
     if (m_bGo)
+    {
+#if SNGSU_CACHED_BLOCKS
+        // Check only at slice entry, not for every decoded opcode.
+        if ((m_Pipeline == 0xD1 || m_Pipeline == 0x3C) &&
+            m_R[13] == (Uint16)(m_R[15] - 1))
+            remaining = RunCachedLoop(remaining);
+#endif
         while (remaining > 0)
         {
             const Bool running = Step(remaining);
@@ -1512,6 +1667,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
             remaining -= m_LastStepClocks;
             if (!running) break;
         }
+    }
     return remaining;
 }
 

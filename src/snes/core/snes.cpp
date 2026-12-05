@@ -101,9 +101,15 @@ static Uint32 g_DbgGSUSampleCounter = 0, g_DbgGSUSampleCount = 0;
 static Uint32 g_DbgGSUSampleCache = 0, g_DbgGSUSampleRom = 0, g_DbgGSUSampleRam = 0;
 static Uint32 g_DbgGSUSampleOps[256] = {};
 static Uint32 g_DbgGSUPairOps[2][256] = {};
-static inline void SampleGSUSlice(const SNGSU &gsu)
+static Uint32 g_GSUSliceSamples[4] = {};
+static Uint64 g_GSUSliceSampleTicks[4] = {};
+static Uint64 g_GSUSliceSampleInstructions[4] = {};
+static Uint32 g_GSULoopDistance[4] = {};
+// 0: no pending/cache hit; 1: RAM pending; 2: ROM pending; 3: cache miss.
+// An entry bucket does not claim to classify all instructions in a span.
+static inline Int32 SampleGSUSlice(const SNGSU &gsu)
 {
-    if ((++g_DbgGSUSampleCounter & 31u) != 0) return;
+    if ((++g_DbgGSUSampleCounter & 31u) != 0) return -1;
     ++g_DbgGSUSampleCount;
     const Uint8 op = gsu.GetPipeline();
     ++g_DbgGSUSampleOps[op];
@@ -113,6 +119,15 @@ static inline void SampleGSUSlice(const SNGSU &gsu)
         ++g_DbgGSUPairOps[op == 0x3C][gsu.SampleNextCachedByte()];
     g_DbgGSUSampleRom += gsu.SampleRomPending();
     g_DbgGSUSampleRam += gsu.SampleRamPending();
+    if (op == 0xD1 || op == 0x3C)
+    {
+        const Uint16 dist = gsu.SampleLoopDistance();
+        ++g_GSULoopDistance[dist == 1 ? 0 : dist <= 8 ? 1 : dist <= 32 ? 2 : 3];
+    }
+    const Int32 group = !cacheHit ? 3 : gsu.SampleRomPending() ? 2 :
+                        gsu.SampleRamPending() ? 1 : 0;
+    ++g_GSUSliceSamples[group];
+    return group;
 }
 static Uint64 g_TmgWinSumGSU  = 0;
 static Uint64 g_TmgWinSumMDMA = 0;
@@ -365,6 +380,10 @@ static void SnesDbgResetWindow(void)
     g_DbgGSUSampleCache = g_DbgGSUSampleRom = g_DbgGSUSampleRam = 0;
     memset(g_DbgGSUSampleOps, 0, sizeof(g_DbgGSUSampleOps));
     memset(g_DbgGSUPairOps, 0, sizeof(g_DbgGSUPairOps));
+    memset(g_GSUSliceSamples, 0, sizeof(g_GSUSliceSamples));
+    memset(g_GSUSliceSampleTicks, 0, sizeof(g_GSUSliceSampleTicks));
+    memset(g_GSUSliceSampleInstructions, 0, sizeof(g_GSUSliceSampleInstructions));
+    memset(g_GSULoopDistance, 0, sizeof(g_GSULoopDistance));
 	g_TmgWinSumGSU = 0;
 	g_TmgWinSumMDMA = 0;
 	g_TmgWinSumHDMA = 0;
@@ -656,7 +675,8 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
 #endif
 #if SNDBG_LOG
     Bool wasRunning = m_GSU.IsRunning();
-    if (wasRunning) SampleGSUSlice(m_GSU);
+    const Int32 sampleGroup = wasRunning ? SampleGSUSlice(m_GSU) : -1;
+    const Uint32 sampleBefore = sampleGroup >= 0 ? m_GSU.WindowInstructions() : 0;
 #endif
     m_GSU.RunMasterCycles(nClock - m_nGSULineClock);
 #if SNDBG_LOG
@@ -665,6 +685,10 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
     const Uint32 active = wasRunning ? 1u : 0u;
     ++g_DbgGSUSyncCalls[active];
     g_DbgGSUSyncTicks[active] += ticks;
+    if (sampleGroup >= 0) {
+        g_GSUSliceSampleTicks[sampleGroup] += ticks;
+        g_GSUSliceSampleInstructions[sampleGroup] += (Uint32)(m_GSU.WindowInstructions() - sampleBefore);
+    }
 #endif
     m_nGSULineClock = nClock;
 #if SNDBG_LOG
@@ -2465,7 +2489,8 @@ Bool SnesSystem::TryExecuteGSUPoll()
                 {
 #if SNDBG_LOG
                     const Uint32 start = ProfCtrGetCycle();
-                    SampleGSUSlice(m_GSU);
+                    const Int32 sampleGroup = SampleGSUSlice(m_GSU);
+                    const Uint32 sampleBefore = sampleGroup >= 0 ? m_GSU.WindowInstructions() : 0;
 #endif
                     const Int32 ops = m_GSU.RunGoPollSpan(count, first,
                                                          loadCycles, aluCycles, branchCycles,
@@ -2475,6 +2500,10 @@ Bool SnesSystem::TryExecuteGSUPoll()
                     g_TmgCycGSU += ticks;
                     ++g_DbgGSUBatchCalls;
                     g_DbgGSUBatchTicks += ticks;
+                    if (sampleGroup >= 0) {
+                        g_GSUSliceSampleTicks[sampleGroup] += ticks;
+                        g_GSUSliceSampleInstructions[sampleGroup] += (Uint32)(m_GSU.WindowInstructions() - sampleBefore);
+                    }
 #endif
                     const Int32 end = first + ops;
                     // A running GSU consumes the requested span. Reuse the
@@ -4043,6 +4072,50 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned)topOp[6], (unsigned)topCount[6], (unsigned)topOp[7], (unsigned)topCount[7]);
                 DLog("[snes-gsu-work] retired=%u",
                     (unsigned)m_GSU.WindowInstructions());
+                DLog("[snes-gsu-block] enabled=%u runs=%u retired=%u loop-distance(1/2-8/9-32/other)=%u/%u/%u/%u",
+                    (unsigned)SNGSU_CACHED_BLOCKS, (unsigned)m_GSU.BlockRuns(),
+                    (unsigned)m_GSU.BlockInstructions(), (unsigned)g_GSULoopDistance[0],
+                    (unsigned)g_GSULoopDistance[1], (unsigned)g_GSULoopDistance[2],
+                    (unsigned)g_GSULoopDistance[3]);
+                DLog("[snes-gsu-slice-cost] cache/ram/rom/miss samples=%u/%u/%u/%u ticks=%llu/%llu/%llu/%llu retired=%llu/%llu/%llu/%llu",
+                    (unsigned)g_GSUSliceSamples[0], (unsigned)g_GSUSliceSamples[1],
+                    (unsigned)g_GSUSliceSamples[2], (unsigned)g_GSUSliceSamples[3],
+                    (unsigned long long)g_GSUSliceSampleTicks[0], (unsigned long long)g_GSUSliceSampleTicks[1],
+                    (unsigned long long)g_GSUSliceSampleTicks[2], (unsigned long long)g_GSUSliceSampleTicks[3],
+                    (unsigned long long)g_GSUSliceSampleInstructions[0], (unsigned long long)g_GSUSliceSampleInstructions[1],
+                    (unsigned long long)g_GSUSliceSampleInstructions[2], (unsigned long long)g_GSUSliceSampleInstructions[3]);
+#if SNDBG_DEEP
+                const SNGSUProfile &profile = m_GSU.GetProfile();
+                static const char *const stageNames[GSU_PROF_COUNT] = {
+                    "alu", "flow", "ram-form", "rom-form", "pixel", "other",
+                    "cache-slow", "event", "pixel-flush", "word-store", "block"
+                };
+                for (unsigned stage = 0; stage < GSU_PROF_COUNT; ++stage)
+                {
+                    const SNGSUProfileBucket &b = profile.stage[stage];
+                    DLog("[snes-gsu-stage] name=%s calls=%u samples=%u ticks=%llu",
+                         stageNames[stage], (unsigned)b.calls, (unsigned)b.samples,
+                         (unsigned long long)b.ticks);
+                }
+                // Exact opcode counts, including pairs and collapsed loops.
+                Uint32 histogram[256];
+                memcpy(histogram, profile.opcode, sizeof(histogram));
+                Uint32 total = 0;
+                for (unsigned op = 0; op < 256; ++op) total += histogram[op];
+                DLog("[snes-gsu-opcode-total] retired=%u", (unsigned)total);
+                for (unsigned row = 0; row < 4; ++row)
+                {
+                    unsigned op[4] = {}, count[4] = {};
+                    for (unsigned k = 0; k < 4; ++k)
+                    {
+                        for (unsigned j = 0; j < 256; ++j)
+                            if (histogram[j] > count[k]) { op[k] = j; count[k] = histogram[j]; }
+                        histogram[op[k]] = 0;
+                    }
+                    DLog("[snes-gsu-opcode-top] %02X:%u,%02X:%u,%02X:%u,%02X:%u",
+                         op[0], count[0], op[1], count[1], op[2], count[2], op[3], count[3]);
+                }
+#endif
                 for (Uint32 k = 0; k < 2; ++k)
                 {
                     Uint32 opTop[4] = {}, countTop[4] = {};

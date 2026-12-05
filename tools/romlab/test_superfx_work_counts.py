@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from test_superfx_batched_events import make_event_rom
 from test_superfx_ram_pages import fixture as shared_ram_fixture
+from test_superfx_pipeline_pairs import pair_rom
 
 
 def main():
@@ -21,6 +22,8 @@ def main():
         total = 0
         fixtures = [(f"CLSR={speed}", make_event_rom(speed, 0, False, False))
                     for speed in (0, 1)]
+        for speed in (0, 1):
+            fixtures.append((f"cached-loop CLSR={speed}", pair_rom(speed, False, False)))
         for title in (b"STAR FOX SYNTH TEST", b"SUPERFX SYNTH TEST"):
             data, _, _ = shared_ram_fixture(title)
             fixtures.append((title.decode(), data))
@@ -38,8 +41,20 @@ def main():
                 assert counts and sum(counts) > 0
                 assert len(re.findall(r"\[snes-gsu-next\]", log)) == 2 * len(counts)
                 deep_counts = list(map(int, re.findall(r"\[snes-gsu\] ins=(\d+)", log)))
+                block = [(int(enabled), int(runs), int(retired)) for enabled, runs, retired in re.findall(
+                    r"\[snes-gsu-block\] enabled=(\d+) runs=(\d+) retired=(\d+)", log)]
+                assert len(block) == len(counts)
+                assert all(0 <= retired <= count and (runs > 0) == (retired > 0)
+                           for (_, runs, retired), count in zip(block, counts))
+                if name.startswith("cached-loop") and block[0][0]:
+                    assert sum(row[2] for row in block) > 100, block
                 if exe == a.deep:
                     assert deep_counts == counts, (deep_counts, counts)
+                    opcode_counts = list(map(int, re.findall(r"\[snes-gsu-opcode-total\] retired=(\d+)", log)))
+                    assert opcode_counts == counts, (opcode_counts, counts)
+                    stages = re.findall(r"\[snes-gsu-stage\] name=([\w-]+) calls=(\d+) samples=(\d+) ticks=(\d+)", log)
+                    assert len(stages) == 11 * len(counts), len(stages)
+                    assert all(int(samples) <= int(calls) for _, calls, samples, _ in stages)
                 results.append(counts)
             assert results[0] == results[1], (name, results)
             total += sum(results[0])
