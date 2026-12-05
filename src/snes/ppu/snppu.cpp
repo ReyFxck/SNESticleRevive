@@ -343,12 +343,24 @@ void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nBytes)
 					pData += 2;
 				}
 			}
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            // The checked prefix is unchanged. Copy the remaining words
+            // as bytes, preserving the exact changed-range invalidation.
+            // DMA supplies separate CPU memory or its staging buffer.
+            if (iWord < nChunk)
+            {
+                const Uint32 bytes = (Uint32)(nChunk - iWord) * 2u;
+                memcpy(m_VRAM + uPhysical + iWord, pData, bytes);
+                pData += bytes;
+            }
+#else
 			for (; iWord < nChunk; iWord++)
 			{
 				m_VRAM[uPhysical + iWord] =
 					(Uint16)pData[0] | ((Uint16)pData[1] << 8);
 				pData += 2;
 			}
+#endif
 
 			m_Regs.vmaddr.w = (Uint16)(m_Regs.vmaddr.w + nChunk);
 			nWordsLeft -= nChunk;

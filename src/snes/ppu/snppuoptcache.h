@@ -87,8 +87,9 @@ struct SnesPPUOptLineEntry
     Uint32 epoch, mapPages, chrPages;
     Uint16 blocks[33];
     Uint8 count, misses, cooldown, observed, maskClass, backoff;
-    Uint8 pixels[264] _ALIGN(16);
-    SNMaskT opaque, priority;
+    // The compositor consumes this exact plane layout. Cache hits can
+    // borrow a row directly rather than copying 264 bytes and two masks.
+    SNMaskT planes[SNPPU_BGPLANE_NUM] _ALIGN(16);
 
     Bool SameKey(const SnesPPUOptLineKey &k) const
     {

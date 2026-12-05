@@ -196,6 +196,7 @@ Uint32 g_DbgDMAStarts = 0;
 Uint32 g_DbgDMAReadBytes = 0;
 Uint32 g_DbgDMAOAMBytes = 0;
 Uint32 g_DbgDMAVRAMBytes = 0;
+Uint32 g_DbgMDMAZeroCopyBytes = 0;
 Uint32 g_DbgDMACGRAMBytes = 0;
 Uint32 g_DbgDMAOtherBytes = 0;
 Uint32 g_DbgDMAWraps = 0;
@@ -394,6 +395,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgDMAReadBytes = 0;
 	g_DbgDMAOAMBytes = 0;
 	g_DbgDMAVRAMBytes = 0;
+	g_DbgMDMAZeroCopyBytes = 0;
 	g_DbgDMACGRAMBytes = 0;
 	g_DbgDMAOtherBytes = 0;
 	g_DbgDMAWraps = 0;
@@ -1369,6 +1371,30 @@ void SNCPU_TRAPFUNC SnesSystem::WriteMem(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	#endif
 }
 
+// SNCPUReadMem reads every trapped byte of a buffered MDMA burst at
+// the same guest clock. For canonical Super FX SRAM, resolve the mapping
+// and drain the shared bus once, then borrow only the contiguous span.
+const Uint8 *SnesSystem::BorrowCartVRAMSource(SNCpuT *cpu, Uint32 addr, Uint32 bytes)
+{
+    SnesSystem *snes = (SnesSystem *)cpu->pUserData;
+    if (!snes || !snes->m_bSuperFX || !bytes ||
+        cpu->Bank[addr >> SNCPU_BANK_SHIFT].pReadTrapFunc != ReadSRAM)
+        return NULL;
+    const Uint32 size = snes->m_uSramSize;
+    if (!size || (size & (size - 1u))) return NULL;
+    const Uint32 bank = (addr >> 16) & 0x7f;
+    const Uint32 low = addr & 0xffff;
+    const Uint32 off = ((bank <= 0x3f && low >= 0x6000 && low <= 0x7fff)
+                        ? low & 0x1fff : addr) & (size - 1u);
+    // Caller guarantees the CPU page and 16-bit bank boundaries.
+    if (bytes > size - off) return NULL;
+    snes->SyncGSU();
+    if (snes->m_GSU.IsRunning() && !snes->m_GSU.SnesCanAccessRam())
+        return NULL;
+    snes->m_GSU.SyncSharedRam();
+    return snes->GetSRAM() + off;
+}
+
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSRAM(SNCpuT *pCpu, Uint32 uAddr)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
@@ -1772,6 +1798,7 @@ SnesSystem::SnesSystem()
 	m_DMAC.SetCPU(&m_Cpu);
 	m_DMAC.SetPPU(&m_PPU);
     m_DMAC.SetCanonicalPPUWrite(Write2000);
+    m_DMAC.SetCartVRAMSource(BorrowCartVRAMSource);
 	m_DMAC.SetSDD1(&m_SDD1);
 	m_DMAC.SetSA1(&m_SA1);
 
@@ -2199,11 +2226,6 @@ Bool SnesSystem::TryExecuteGSUPoll()
 #if SNES_DEBUG
     return FALSE;
 #endif
-    if (m_Cpu.Regs.rE || !(m_Cpu.Regs.rP & SNCPU_FLAG_M) ||
-        m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_bLineIRQReschedule ||
-        ((m_Cpu.Regs.rP & SNCPU_FLAG_X) &&
-         ((m_Cpu.Regs.rX.w | m_Cpu.Regs.rY.w) & 0xFF00)))
-        return FALSE;
     const Uint32 pc = m_Cpu.Regs.rPC;
     if ((pc & 0xFE0000u) != 0x7E0000u || pc > 0xFFFFFFu)
         return FALSE;
@@ -2219,6 +2241,11 @@ Bool SnesSystem::TryExecuteGSUPoll()
     case 0xD0: phase = 5; break;
     default: return FALSE;
     }
+    if (m_Cpu.Regs.rE || !(m_Cpu.Regs.rP & SNCPU_FLAG_M) ||
+        m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_bLineIRQReschedule ||
+        ((m_Cpu.Regs.rP & SNCPU_FLAG_X) &&
+         ((m_Cpu.Regs.rX.w | m_Cpu.Regs.rY.w) & 0xFF00)))
+        return FALSE;
     if (pageOffset < phase || pageOffset - phase > SNCPU_BANK_SIZE - 7 ||
         (pc & 0xFFFFu) < phase || (pc & 0xFFFFu) - phase > 0xFFF8u)
         return FALSE;
@@ -2263,7 +2290,12 @@ Bool SnesSystem::TryExecuteGSUPoll()
 #if SNDBG_LOG
                 const Uint32 start = ProfCtrGetCycle();
 #endif
-                const Int32 ops = m_GSU.RunGoPollBatch(available / period,
+                // WRAM runs at 8 clocks and the normal I/O pages at 6/8.
+                // Constant divisors let the EE avoid a variable integer DIV.
+                const Int32 loops = period == 68 ? available / 68 :
+                                    period == 70 ? available / 70 :
+                                    available / period;
+                const Int32 ops = m_GSU.RunGoPollBatch(loops,
                                                        loadCycles, aluCycles, branchCycles);
 #if SNDBG_LOG
                 g_TmgCycGSU += ProfCtrGetCycle() - start;
@@ -3642,6 +3674,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgDMAModes[2], (unsigned)g_DbgDMAModes[3],
 				(unsigned)g_DbgDMAModes[4], (unsigned)g_DbgDMAModes[5],
 				(unsigned)g_DbgDMAModes[6], (unsigned)g_DbgDMAModes[7]);
+            DLog("[snes-dma-copy] direct-vram-bytes=%u",
+                 (unsigned)g_DbgMDMAZeroCopyBytes);
 			DLog("[snes-hdma] bytes scroll/cgram/window-color/other=%u/%u/%u/%u",
 				(unsigned)g_DbgHDMAScrollBytes,
 				(unsigned)g_DbgHDMACGRAMBytes,

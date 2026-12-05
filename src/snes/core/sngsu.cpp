@@ -383,8 +383,13 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
     Uint8 *dst = m_Cache + (line << 4);
     if ((ram || m_PBR < 0x60) && src && size >= 16)
     {
-        off = (size & mask) ? off % size : off & mask;
-        if (off <= size - 16)
+        if (!(size & mask))
+        {
+            // Logical base and mirror are 16-byte aligned: no wrap inside
+            // a line. Avoid the remainder and physical bounds check.
+            memcpy(dst, src + (off & mask), 16);
+        }
+        else if ((off %= size) <= size - 16)
             memcpy(dst, src + off, 16);
         else
             for (Uint32 i = 0; i < 16; i++)
@@ -698,11 +703,26 @@ void SNGSU::PixFlush(Int32 nCache)
             m_LastStepClocks += latency * (bpp - 1);
             Uint8 *ram = m_pRam;
             const Uint32 mask = m_uRamMask;
-            for (Int32 b = 0; b < bpp - 1; ++b)
+            if (bpp == 4)
             {
-                ram[(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1))) & mask] = (Uint8)(planes >> 56);
+                // 4bpp polygon rows are common on Super FX. Three writes
+                // drain now, the fourth remains pending exactly as before.
+                ram[rowAddr & mask] = (Uint8)(planes >> 56);
+                ram[(rowAddr + 1) & mask] = (Uint8)(planes >> 48);
+                ram[(rowAddr + 16) & mask] = (Uint8)(planes >> 40);
+                planes <<= 24;
+            }
+            else if (bpp == 2)
+            {
+                ram[rowAddr & mask] = (Uint8)(planes >> 56);
                 planes <<= 8;
             }
+            else
+                for (Int32 b = 0; b < bpp - 1; ++b)
+                {
+                    ram[(rowAddr + (Uint32)((b >> 1) * 16 + (b & 1))) & mask] = (Uint8)(planes >> 56);
+                    planes <<= 8;
+                }
 #if SNDBG_DEEP
             m_Diag.RamWrites += bpp - 1;
 #endif
@@ -741,14 +761,35 @@ void SNGSU::PixFlush(Int32 nCache)
         Uint8 *ram = m_pRam;
         const Uint32 mask = m_uRamMask;
         const Uint8 keep = (Uint8)~coverage;
-        for (Int32 b = 0; b < bpp - 1; ++b)
+        if (bpp == 4)
+        {
+            // Sequential RMWs deliberately retain alias ordering even when
+            // tiny Game Pak RAM mirrors multiple planes onto one byte.
+            Uint32 index = addr & mask;
+            ram[index] = (Uint8)((ram[index] & keep) | ((Uint8)(planes >> 56) & coverage));
+            index = (addr + 1) & mask;
+            ram[index] = (Uint8)((ram[index] & keep) | ((Uint8)(planes >> 48) & coverage));
+            index = (addr + 16) & mask;
+            ram[index] = (Uint8)((ram[index] & keep) | ((Uint8)(planes >> 40) & coverage));
+            addr += 17;
+            planes <<= 24;
+        }
+        else if (bpp == 2)
         {
             const Uint32 index = addr & mask;
-            ram[index] = (Uint8)((ram[index] & keep) |
-                         ((Uint8)(planes >> 56) & coverage));
-            addr += 1 + (b & 1) * 14;
+            ram[index] = (Uint8)((ram[index] & keep) | ((Uint8)(planes >> 56) & coverage));
+            ++addr;
             planes <<= 8;
         }
+        else
+            for (Int32 b = 0; b < bpp - 1; ++b)
+            {
+                const Uint32 index = addr & mask;
+                ram[index] = (Uint8)((ram[index] & keep) |
+                             ((Uint8)(planes >> 56) & coverage));
+                addr += 1 + (b & 1) * 14;
+                planes <<= 8;
+            }
         byte = (Uint8)((ram[addr & mask] & keep) |
                        ((Uint8)(planes >> 56) & coverage));
 #if SNDBG_DEEP
@@ -1147,13 +1188,17 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     case 0xD0: case 0xD1: case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xD7:
     case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: // INC Rn
     {
-        Uint16 res = (Uint16)(m_R[n] + 1); SetZSfromWord(res); WriteRegister(n, res);
+        Uint16 res = (Uint16)(m_R[n] + 1); SetZSfromWord(res);
+        m_R[n] = res;
+        if (n == 14) UpdateRomBuffer();
     }
         break;
     case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: case 0xE6: case 0xE7:
     case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0xEC: case 0xED: case 0xEE: // DEC Rn
     {
-        Uint16 res = (Uint16)(m_R[n] - 1); SetZSfromWord(res); WriteRegister(n, res);
+        Uint16 res = (Uint16)(m_R[n] - 1); SetZSfromWord(res);
+        m_R[n] = res;
+        if (n == 14) UpdateRomBuffer();
     }
         break;
     case 0xA0: case 0xA1: case 0xA2: case 0xA3: case 0xA4: case 0xA5: case 0xA6: case 0xA7:

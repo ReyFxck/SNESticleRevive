@@ -986,7 +986,7 @@ void SNCPUSetExecuteFunc(SNCpuExecuteFuncT pFunc)
 	}
 }
 
-Bool SNCPUExecute(SNCpuT *pCpu)
+static inline __attribute__((always_inline)) Bool SNCPUExecuteBody(SNCpuT *pCpu)
 {
     pCpu->nAbortCycles = 0;
 
@@ -1009,6 +1009,11 @@ Bool SNCPUExecute(SNCpuT *pCpu)
     }
 }
 
+Bool SNCPUExecute(SNCpuT *pCpu)
+{
+    return SNCPUExecuteBody(pCpu);
+}
+
 Bool SNCPUExecuteOne(SNCpuT *pCpu)
 {
     if (pCpu->Cycles > 0)
@@ -1022,7 +1027,7 @@ Bool SNCPUExecuteOne(SNCpuT *pCpu)
         pCpu->Counter[2]-= delta;
         pCpu->Counter[3]-= delta;
 
-        SNCPUExecute(pCpu);
+        SNCPUExecuteBody(pCpu);
         pCpu->Cycles    += delta;
         pCpu->Counter[0]+= delta;
         pCpu->Counter[1]+= delta;

@@ -1294,6 +1294,73 @@ static bool CheckBGScrollRendering()
     return true;
 }
 
+/* Exact mapped-source versus trapped-source DMA: the latter always takes
+   the old staging-buffer route. Test page/bank wraps, odd tails and
+   split budgets; compare every intermediate channel/PPU/CPU state. */
+static Uint8 ReadDMATestSource(SNCpuT *cpu, Uint32 addr)
+{
+    return ((const Uint8 *)cpu->pUserData)[(Uint16)addr];
+}
+static bool CheckMappedVRAMDMA()
+{
+    unsigned cases=0;
+    std::vector<Uint8> source(65536);
+    for (unsigned i=0;i<source.size();++i) source[i]=(Uint8)(i*73u+(i>>8)*19u+7);
+    for (unsigned from : {0x0100u,0x0101u,0x1ffdu,0x1fffu,0xfffdu,0xffffu})
+    for (unsigned count : {1u,2u,3u,31u,64u,257u,518u})
+    for (unsigned vmain : {0u,0x80u,0x84u,0x81u})
+    for (unsigned budget : {48u,1364u,8192u})
+    {
+        SNCpuT cpus[2]; SnesPPU ppus[2]; SnesDMAC dmas[2];
+        auto renders=std::make_unique<SnesPPURender[]>(2);
+        for (unsigned side=0;side<2;++side)
+        {
+            SNCPUNew(&cpus[side]); cpus[side].pUserData=source.data();
+            if (!side) SNCPUSetBank(&cpus[side],0x7e0000,0x10000,source.data(),TRUE);
+            else SNCPUSetTrap(&cpus[side],0x7e0000,0x10000,ReadDMATestSource,NULL);
+            cpus[side].uOpenBus=0x99;
+            renders[side].SetPPU(&ppus[side]);
+            ppus[side].SetPPURender(&renders[side]);
+            ppus[side].Reset();
+            ppus[side].Write8(0x2100,0x80);
+            ppus[side].Write8(0x2115,(Uint8)vmain);
+            ppus[side].Write8(0x2116,0xfa);
+            ppus[side].Write8(0x2117,0x7f);
+            dmas[side].SetCPU(&cpus[side]); dmas[side].SetPPU(&ppus[side]);
+            dmas[side].SetVideoLine(0);
+            dmas[side].Write8(0,0,1); dmas[side].Write8(0,1,0x18);
+            dmas[side].Write8(0,2,(Uint8)from); dmas[side].Write8(0,3,(Uint8)(from>>8));
+            dmas[side].Write8(0,4,0x7e);
+            dmas[side].Write8(0,5,(Uint8)count); dmas[side].Write8(0,6,(Uint8)(count>>8));
+            dmas[side].SetMDMAEnable(1);
+        }
+        unsigned slices=0;
+        do
+        {
+            for (unsigned side=0;side<2;++side)
+            {
+                SNCPUAddCycles(&cpus[side],budget);
+                dmas[side].ProcessMDMA();
+            }
+            bool same=cpus[0].Cycles==cpus[1].Cycles &&
+                cpus[0].uOpenBus==cpus[1].uOpenBus &&
+                dmas[0].GetMDMAEnable()==dmas[1].GetMDMAEnable() &&
+                !memcmp(ppus[0].GetRegs(),ppus[1].GetRegs(),sizeof(SnesPPURegsT)) &&
+                !memcmp(ppus[0].GetVramPtr(0),ppus[1].GetVramPtr(0),65536);
+            for (unsigned reg=0;reg<7;++reg)
+                same= same && dmas[0].Read8(0,reg)==dmas[1].Read8(0,reg);
+            if (!same || ++slices>1024)
+            {
+                fprintf(stderr,"Mapped VRAM DMA mismatch src=%04x count=%u vmain=%02x budget=%u slice=%u\n",from,count,vmain,budget,slices);
+                return false;
+            }
+        } while(dmas[0].GetMDMAEnable());
+        ++cases;
+    }
+    printf("Mapped VRAM DMA: PASS (%u mapped/trapped cases)\n",cases);
+    return true;
+}
+
 /* Exercise actual Mode 2 decoding on repeated screen lines, with OPT
    register transitions and mutations in BG3, tilemap and character RAM. */
 static bool CheckOptLineRendering()
@@ -1335,9 +1402,12 @@ static bool CheckOptLineRendering()
                 r->bg1vofs.w=(Uint16)(7+f/4); r->bg2vofs.w=(Uint16)(511-f/4);
                 r->bg3hofs.w=(Uint16)((f/16)*8);
                 r->bg3vofs.w=(Uint16)((f/24)*8);
-                r->bgmode=(f%24==16)?0x42:2; // offset source tile size
-                if(f%24==18) r->bgmode=0x12; // 16x16 target: fallback
-                if(f%24==19) r->bgmode=0x22;
+                Uint8 bgmode=(f%24==16)?0x42:2; // offset source tile size
+                if(f%24==18) bgmode=0x12; // 16x16 target: fallback
+                if(f%24==19) bgmode=0x22;
+                if(f%24==21) bgmode=1;
+                if(f%24==22) bgmode=5;
+                ppu.Write8(0x2105,bgmode);
                 r->tm = (f%12==9)?1:3;
                 r->ts = (f%12==10)?2:3;
                 r->cgwsel = (f%12==11)?0x12:2;
@@ -1581,6 +1651,7 @@ static int SelfTestCommand()
     if (!CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
+    if (!CheckMappedVRAMDMA()) return 1;
     if (!CheckOptLineRendering()) return 1;
     if (!CheckBGScrollRendering())
         return 1;

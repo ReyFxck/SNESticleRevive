@@ -72,6 +72,7 @@ SnesDMAC::SnesDMAC()
 	m_pCPU = NULL;
 	m_pPPU = NULL;
     m_pCanonicalPPUWrite = NULL;
+    m_pCartVRAMSource = NULL;
 	m_pSDD1 = NULL;
 	m_pSA1 = NULL;
 }
@@ -601,7 +602,7 @@ void SnesDMAC::ProcessMDMAChRead(Uint32 uChan)
 		m_MDMAEnable &= ~(1 << uChan);
 }
 
-void SnesDMAC::TransferData(SnesDMAChT *pChan, Uint8 *pData, Int32 nBytes)
+void SnesDMAC::TransferData(SnesDMAChT *pChan, const Uint8 *pData, Int32 nBytes)
 {
 	Int32 nOriginalBytes = nBytes;
 	Uint8 uLastBus = nBytes > 0 ? pData[nBytes - 1] : m_pCPU->uOpenBus;
@@ -868,6 +869,39 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
 				}
 				continue;
 			}
+
+            // A mapped contiguous source has no read trap. When the B-bus
+            // destination is the VRAM data pair, neither port mutates CPU
+            // memory or its mapping. Borrow the source for this burst;
+            // preserve source bus latch, count and the scheduler's chunk.
+            // Shared Game Pak RAM must be resolved by its owner after
+            // synchronizing the GSU and draining the write buffer.
+            if (!bExactBus && !bSA1CC1 && ((pChan->dmapx >> 3) & 3) == 0 &&
+                uMode == 1 && pChan->bbadx == 0x18 &&
+                m_pPPU->CanAccessVRAM(m_uVideoLine))
+            {
+                const Uint32 addr = (uBank << 16) | uLow;
+                const Uint8 *src = NULL;
+                if ((Uint32)nBytes <= SNCPU_BANK_SIZE - (addr & (SNCPU_BANK_SIZE - 1)) &&
+                    (Uint32)nBytes <= 0x10000u - uLow)
+                {
+                    const Uint8 *mem = m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
+                    if (mem) src = mem + addr;
+                    else if (m_pCartVRAMSource)
+                        src = m_pCartVRAMSource(m_pCPU, addr, (Uint32)nBytes);
+                }
+                if (src)
+                {
+                    m_pCPU->uOpenBus = src[nBytes - 1];
+                    pChan->a1tx = (Uint16)(uLow + nBytes);
+                    TransferData(pChan, src, nBytes);
+#if SNDBG_LOG
+                    g_DbgMDMAZeroCopyBytes += (Uint32)nBytes;
+#endif
+                    pChan->dasx -= nBytes;
+                    continue;
+                }
+            }
 
 		    PROF_ENTER("DMAREADMEM");
 		    switch ((pChan->dmapx>>3) & 3)

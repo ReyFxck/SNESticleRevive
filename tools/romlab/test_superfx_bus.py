@@ -10,7 +10,7 @@ import tempfile
 import zlib
 
 
-def make_rom(title):
+def make_rom(title, dma=False):
     rom = bytearray([0xff]) * 0x8000
     rom[0x7fbd] = 5  # 32 KiB Game Pak RAM
     header = 0x7fc0
@@ -36,9 +36,9 @@ def make_rom(title):
     reg(0x303a, 0x18)  # RON and RAN
     reg(0x3034, 0)
     reg(0x301e, 0)
-    reg(0x301f, 0x84)  # start GSU at $8400
+    reg(0x301f, 0x88 if dma else 0x84)  # GSU entry point
     load(0x008004)  # snooze byte $04, not ROM
-    wram.extend((0x85, 0x80))
+    wram.extend((0x85, 0xf0))
     save(0x55, 0x700120)  # must not overwrite when RAN is owned by GSU
     wram.extend((0xad, 0x30, 0x30, 0x29, 0x20, 0xd0, 0xf9))  # poll GO
     # STOP IRQ must be visible, then cleared by reading SFR high.
@@ -47,7 +47,7 @@ def make_rom(title):
         wram.extend((0x29, 0x80))
         store(dst)
     reg(0x303a, 0)
-    wram.extend((0xa5, 0x80))
+    wram.extend((0xa5, 0xf0))
     store(0x700110)
     load(0x700120)
     store(0x700111)
@@ -59,17 +59,28 @@ def make_rom(title):
         save(0x5a, 0x006234)  # GSU1/2 low 8 KiB alias
         load(0x700234)
         store(0x700114)
+    if dma:
+        # After STOP, borrow SRAM from the cartridge bus for a VRAM upload.
+        reg(0x2100, 0x80)
+        reg(0x2115, 0x80)
+        reg(0x2116, 0x20)
+        reg(0x2117, 0)
+        for addr, value in enumerate((1, 0x18, 0, 1, 0x70, 4, 0), 0x4300):
+            reg(addr, value)
+        reg(0x420b, 1)
     wram.append(0xdb)  # STP
 
+    assert len(wram) < 0xf0  # direct-page scratch must not overwrite code
     bootstrap = bytearray([0x78])  # SEI, 8-bit accumulator
     for i, value in enumerate(wram):
         bootstrap.extend((0xa9, value, 0x8f, i, 0, 0x7e))
     bootstrap.extend((0x5c, 0, 0, 0x7e))
-    assert len(bootstrap) < 0x400
+    entry = 0x800 if dma else 0x400
+    assert len(bootstrap) < entry
     rom[:len(bootstrap)] = bootstrap
     # Long enough job to cover the CPU's denied accesses, then STB and STOP.
     gsu = bytes([0x01] * 128 + [0xf1, 0, 1, 0xf5, 0xaa, 0, 0xb5, 0x3d, 0x31, 0])
-    rom[0x400:0x400 + len(gsu)] = gsu
+    rom[entry:entry + len(gsu)] = gsu
     expected = bytearray(0x8000)
     expected[0x100] = 0xaa
     expected[0x110:0x114] = bytes([4, 0x77, 0xaa, rom[4]])
@@ -89,18 +100,23 @@ def main():
         zero = root / "zero.srm"
         zero.write_bytes(bytes(0x8000))
         for title in (b"STAR FOX SYNTH TEST", b"SUPERFX SYNTH TEST"):
-            rom, checksum = make_rom(title)
-            path, trace = root / "fixture.sfc", root / "trace.jsonl"
-            path.write_bytes(rom)
-            subprocess.run([str(args.romlab.resolve()), "run", "--rom", str(path),
-                            "--sram", str(zero), "--frames", "2", "--trace", str(trace)],
-                           check=True, stdout=subprocess.DEVNULL)
-            frames = [json.loads(line) for line in trace.read_text().splitlines()]
-            frames = [f for f in frames if f["type"] == "frame"]
-            assert frames, "empty trace"
-            for f in frames:
-                assert int(f["sram"], 16) == checksum, (title, hex(checksum), f["sram"], f["cpu_pc"])
-            print(f"{title.decode()}: PASS (SRAM {checksum:08X})")
+            for dma in (False, True):
+                rom, checksum = make_rom(title, dma)
+                path, trace = root / "fixture.sfc", root / "trace.jsonl"
+                path.write_bytes(rom)
+                subprocess.run([str(args.romlab.resolve()), "run", "--rom", str(path),
+                                "--sram", str(zero), "--frames", "2", "--trace", str(trace)],
+                               check=True, stdout=subprocess.DEVNULL)
+                frames = [json.loads(line) for line in trace.read_text().splitlines()]
+                frames = [f for f in frames if f["type"] == "frame"]
+                assert frames, "empty trace"
+                for f in frames:
+                    assert int(f["sram"], 16) == checksum, (title, hex(checksum), f["sram"], f["cpu_pc"])
+                    if dma:
+                        expected_vram = bytearray(0x10000)
+                        expected_vram[0x40] = 0xaa
+                        assert int(f["vram"], 16) == zlib.crc32(expected_vram), (title, f["vram"])
+                print(f"{title.decode()} DMA={dma}: PASS (SRAM {checksum:08X})")
 
 
 if __name__ == "__main__":

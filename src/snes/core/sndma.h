@@ -48,6 +48,10 @@ public:
        write mappings and instrumentation keep their original behavior. */
     void                        SetCanonicalPPUWrite(void (*trap)(struct SNCpu_t *, Uint32, Uint8))
     { m_pCanonicalPPUWrite = trap; }
+    // A cartridge owner may expose a synchronized, contiguous read-only
+    // span for a VRAM upload. NULL retains the ordinary trapped bus path.
+    void SetCartVRAMSource(const Uint8 *(*source)(struct SNCpu_t *, Uint32, Uint32))
+    { m_pCartVRAMSource = source; }
 	void                        SetSDD1(SNSDD1 *pSDD1) {m_pSDD1 = pSDD1;}
 	void                        SetSA1(SNSA1 *pSA1) {m_pSA1 = pSA1;}
 	void                        SetVideoLine(Uint32 uLine) {m_uVideoLine = uLine;}
@@ -98,10 +102,11 @@ private:
 	SNCpu_t	*                   m_pCPU;
 	SnesPPU	*                   m_pPPU;
     void (*m_pCanonicalPPUWrite)(struct SNCpu_t *, Uint32, Uint8);
+    const Uint8 *(*m_pCartVRAMSource)(struct SNCpu_t *, Uint32, Uint32);
 	SNSDD1  *                   m_pSDD1;
 	SNSA1   *                   m_pSA1;
 
-	void                        TransferData(SnesDMAChT *pChan, Uint8 *pData, Int32 nBytes);
+	void                        TransferData(SnesDMAChT *pChan, const Uint8 *pData, Int32 nBytes);
 	void                        ProcessMDMAChRead(Uint32 uChan);
 	void                        ProcessMDMAChFast(Uint32 uChan);
 	void                        ProcessHDMACh(Uint32 uChan, Uint32 uLine);
