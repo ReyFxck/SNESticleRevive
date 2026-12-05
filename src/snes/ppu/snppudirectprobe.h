@@ -1,5 +1,6 @@
 #ifndef SNPPUDIRECTPROBE_H
 #define SNPPUDIRECTPROBE_H
+#define SNPPU_BOUND_FIXED_CACHE 1
 #include "types.h"
 #include <string.h>
 
@@ -178,12 +179,33 @@ static inline Uint32 SnesPPUProbePackedMath(Uint32 a, Uint32 b, bool half)
 struct SnesPPUProbeFixedCache
 {
     Uint32 effect;
+    // Renderer-owned palette: invalidation is done once per changed
+    // index, instead of loading and comparing a 64-bit RGB/effect key
+    // for every pixel. Generic callers retain self-validating tags.
+    Uint32 boundEpoch, boundEffect;
+    Uint32 boundSource[256], boundTag[512], boundPixel[512];
+    void BindPaletteEntry(unsigned i, Uint32 source) {
+        if (boundSource[i] == source) return;
+        boundSource[i] = source;
+        boundTag[i] = boundTag[i+256] = 0;
+    }
+    void PrepareBound() {
+        if (boundEffect == effect) return;
+        boundEffect = effect;
+        if (++boundEpoch == 0) {
+            memset(boundTag, 0, sizeof(boundTag));
+            boundEpoch = 1;
+        }
+    }
     Uint64 key[512];
     Uint32 pixel[512];
     Uint64 dimKey[256];
     Uint32 dimPixel[256];
     void Reset() {
-        effect = 0xffffffffu;
+        effect = boundEffect = 0xffffffffu;
+        boundEpoch = 1;
+        memset(boundSource, 0, sizeof(boundSource));
+        memset(boundTag, 0, sizeof(boundTag));
         for (unsigned i=0;i<512;++i) key[i]=~(Uint64)0;
         for (unsigned i=0;i<256;++i) dimKey[i]=~(Uint64)0;
     }
@@ -197,19 +219,23 @@ struct SnesPPUProbeFixedCache
     }
 };
 
-template<bool Subtract, bool FullIntensity, bool Carrier16>
+template<bool Subtract, bool FullIntensity, bool Carrier16, bool Bound = false>
 static inline Uint32 SnesPPUProbeFixedPixel(SnesPPUProbeFixedCache *cache,
-    unsigned index, Uint32 source, Uint32 fixedColor, bool half,
+    unsigned index, const Uint32 *packed, Uint32 fixedColor, bool half,
     unsigned brightness)
 {
     unsigned slot = (index & 255u) | (half ? 256u : 0u);
+    if (Bound && cache->boundTag[slot] == cache->boundEpoch)
+        return cache->boundPixel[slot];
+    const Uint32 source = packed[index];
     const Uint64 tag = (Uint64)source | ((Uint64)(cache ? cache->effect : 0) << 32);
-    if (cache && cache->key[slot] == tag) return cache->pixel[slot];
+    if (!Bound && cache && cache->key[slot] == tag) return cache->pixel[slot];
     Uint32 rgba = SnesPPUProbeUnpack(
         SnesPPUProbePackedMath<Subtract>(source, fixedColor, half));
     if (!FullIntensity) rgba = SnesPPUProbeScale(rgba, brightness);
     Uint32 result = SnesPPUProbeCarrier(rgba, Carrier16);
-    if (cache) { cache->key[slot] = tag; cache->pixel[slot] = result; }
+    if (Bound) { cache->boundTag[slot] = cache->boundEpoch; cache->boundPixel[slot] = result; }
+    else if (cache) { cache->key[slot] = tag; cache->pixel[slot] = result; }
     return result;
 }
 
@@ -252,7 +278,7 @@ static inline void SnesPPUProbeFill8(Uint32 *out, Uint32 color)
 /* Process eight pixels per mask byte. Unaffected groups use the native
    palette directly, and full-intensity math avoids all multiplication.
    Fixed-sub is specialized so no subscreen read is performed. */
-template<bool FixedSub, bool Subtract, bool FullIntensity, bool Carrier16>
+template<bool FixedSub, bool Subtract, bool FullIntensity, bool Carrier16, bool Bound = false>
 static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
@@ -321,15 +347,15 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                 for (unsigned j=0;j<8;++j)
                 {
                     unsigned index = main[x+j];
-                    out[x+j] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16>(
-                        cache,index,packed[index],fixedColor,false,brightness);
+                    out[x+j] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16,Bound>(
+                        cache,index,packed,fixedColor,false,brightness);
                 }
             else
                 for (unsigned j=0;j<8;++j)
                 {
                     unsigned index = main[x+j];
-                    out[x+j] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16>(
-                        cache,index,packed[index],fixedColor,true,brightness);
+                    out[x+j] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16,Bound>(
+                        cache,index,packed,fixedColor,true,brightness);
                 }
             continue;
         }
@@ -363,8 +389,8 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             if (FixedSub && (m & bit) && (b & bit))
             {
                 unsigned index = main[x];
-                out[x] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16>(
-                    cache,index,packed[index],fixedColor,(h & bit) != 0,brightness);
+                out[x] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16,Bound>(
+                    cache,index,packed,fixedColor,(h & bit) != 0,brightness);
                 continue;
             }
             Uint32 a = (m & bit) ? packed[main[x]] : 0;
@@ -379,7 +405,7 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
     }
 }
 
-template<bool FixedSub, bool Subtract, bool Carrier16>
+template<bool FixedSub, bool Subtract, bool Carrier16, bool Bound = false>
 static inline void SnesPPUProbeComposeFastBrightness(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
@@ -388,13 +414,13 @@ static inline void SnesPPUProbeComposeFastBrightness(Uint32 *out,
 {
     const unsigned brightness = intensity * 128u / 15u;
     if (intensity == 15)
-        SnesPPUProbeComposeFastImpl<FixedSub,Subtract,true,Carrier16>(
+        SnesPPUProbeComposeFastImpl<FixedSub,Subtract,true,Carrier16,Bound>(
             out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache);
     else
-        SnesPPUProbeComposeFastImpl<FixedSub,Subtract,false,Carrier16>(
+        SnesPPUProbeComposeFastImpl<FixedSub,Subtract,false,Carrier16,Bound>(
             out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache);
 }
-template<bool Carrier16>
+template<bool Carrier16, bool Bound = false>
 static inline void SnesPPUProbeComposeFast(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
@@ -415,11 +441,14 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
                     cache,main[x],packed[main[x]],brightness);
         return;
     }
-    if (fixedSub && cache) cache->Prepare(fixedColor, intensity, subtract, Carrier16);
+    if (fixedSub && cache) {
+        cache->Prepare(fixedColor, intensity, subtract, Carrier16);
+        if (Bound) cache->PrepareBound();
+    }
     fixedColor = SnesPPUProbePack(fixedColor);
     if (fixedSub) {
-        if (subtract) SnesPPUProbeComposeFastBrightness<true,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
-        else SnesPPUProbeComposeFastBrightness<true,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
+        if (subtract) SnesPPUProbeComposeFastBrightness<true,true,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
+        else SnesPPUProbeComposeFastBrightness<true,false,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
     } else {
         if (subtract) SnesPPUProbeComposeFastBrightness<false,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
         else SnesPPUProbeComposeFastBrightness<false,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);

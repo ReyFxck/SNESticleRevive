@@ -71,7 +71,7 @@
 
 #if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
 Bool g_RomLabOptCache = TRUE;
-Uint32 g_RomLabOptHits = 0, g_RomLabOptStores = 0, g_RomLabNormalMode2Hits = 0;
+Uint32 g_RomLabOptHits = 0, g_RomLabOptStores = 0, g_RomLabNormalMode2Hits = 0, g_RomLabOptMapHits = 0;
 #endif
 
 static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque, SNMaskT *pBG2);
@@ -149,6 +149,7 @@ static Uint8
 static SnesPPUVramStampT _SnesPPU_BGLineVram;
 #if SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
 static SnesPPUOptLineEntry _SnesPPU_OptLines[2][256] _ALIGN(64);
+static SnesPPUOptMapEntry _SnesPPU_OptMaps[2][256] _ALIGN(64);
 static SnesPPUOptPageMemo _SnesPPU_OptPageMemo;
 static SnesPPUOptDependencyMemo _SnesPPU_OptDependencyMemo[2];
 #endif
@@ -441,6 +442,7 @@ void SnesPPUInvalidateChrCache(Uint32 uWordAddress, Uint32 nWords)
 		memset(_SnesPPU_BGLineCache, 0, sizeof(_SnesPPU_BGLineCache));
 #if SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
         memset(_SnesPPU_OptLines, 0, sizeof(_SnesPPU_OptLines));
+        memset(_SnesPPU_OptMaps, 0, sizeof(_SnesPPU_OptMaps));
         memset(&_SnesPPU_OptPageMemo, 0, sizeof(_SnesPPU_OptPageMemo));
         memset(_SnesPPU_OptDependencyMemo, 0, sizeof(_SnesPPU_OptDependencyMemo));
 #endif
@@ -2599,6 +2601,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 		Uint32 uOffsetOR = 0;
 #if SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
         SnesPPUOptLineEntry *optStore[2] = {NULL, NULL};
+        SnesRenderTileT *optTiles[2] = {NULL, NULL};
 #endif
 
         if (((pRegs->bgmode&7)==2 || (pRegs->bgmode&7)==4 || (pRegs->bgmode&7)==6) &&
@@ -2672,6 +2675,32 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 #endif
                         continue;
                     }
+                    if (offsetActive)
+                    {
+                        SnesPPUOptMapEntry &map = _SnesPPU_OptMaps[iBG][index];
+                        optTiles[iBG] = map.tiles;
+                        if (map.Matches(key, _SnesPPU_BGLineVram))
+                        {
+                            uBGFlags[iBG] = SNPPU_BGFLAGS_FETCHCHR |
+                                SNPPU_BGFLAGS_FETCHPAL | SNPPU_BGFLAGS_OFFSET;
+#if SNDBG_LOG
+                            ++g_DbgOptMapHits;
+#endif
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+                            ++g_RomLabOptMapHits;
+#endif
+                            // Pixel data may be stale; only tile metadata is reused.
+                        }
+                        else
+                        {
+                            uBGFlags[iBG] = FetchBGOffset(&BGInfo[iBG],
+                                map.tiles, 33, iLine, pOffset,
+                                0x2000 << iBG, FALSE);
+                            map.Store(key, BGInfo[iBG], BGInfo[2],
+                                _SnesPPU_BGLineVram);
+                        }
+                        pRenderInfo->uBGVramAddr[iBG] = 0xFFFFFFFFu;
+                    }
                     if (entry.ShouldStore(key))
                     {
                         optStore[iBG] = &entry;
@@ -2685,6 +2714,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 #if SNDBG_LOG
                     else ++g_DbgMode2Cache[offsetActive ? 1 : 0][2];
 #endif
+                    if (offsetActive) continue;
                 }
 #if SNDBG_LOG
                 else if (uBGMode == 2 && iBG < 2) ++g_DbgMode2Cache[offsetActive ? 1 : 0][3];
@@ -2745,6 +2775,9 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 				Int32 nFetchTiles = 33;
 				Int32 iFetchTile = 0;
 				SnesRenderTileT *pFetchTiles = pRenderInfo->Tiles[iBG];
+#if SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
+                if (iBG < 2 && optTiles[iBG]) pFetchTiles = optTiles[iBG];
+#endif
 
 #if SNPPU_BG_CACHE && SNPPURENDER_CHR64
 				SnesPPUBGLineCacheEntryT *pLineCache = NULL;
@@ -3021,7 +3054,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
                     if (entry.maskClass & SNPPU_BG_MASKCLASS_OPAQUE_ANY)
                         SnesPPUBGLineCacheCopyPixels((Uint8 *)entry.planes, (Uint8 *)pRenderInfo->BGPlanes[iBG]);
                     pRenderInfo->BGMaskClass[iBG] = entry.maskClass;
-                    _SnesPPU_OptDependencyMemo[iBG].Set(entry, BGInfo[iBG], BGInfo[2], pRenderInfo->Tiles[iBG],
+                    _SnesPPU_OptDependencyMemo[iBG].Set(entry, BGInfo[iBG], BGInfo[2], pFetchTiles,
                         (uBGFlags[iBG] & SNPPU_BGFLAGS_OFFSET) != 0, _SnesPPU_BGLineVram.uEpoch);
                     entry.epoch = _SnesPPU_BGLineVram.uEpoch;
 #if SNDBG_LOG

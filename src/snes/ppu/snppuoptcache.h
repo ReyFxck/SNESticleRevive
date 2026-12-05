@@ -81,6 +81,34 @@ struct SnesPPUOptPageMemo
     }
 };
 
+/* Keep tile-map descriptors separate from decoded pixel rows: an upload
+   changes CHR data without changing the map or the offset source. This
+   cache is only used for eligible Mode 2 OPT lines, with exact keys and
+   both map page sets. It is invalidated independently of CHR writes. */
+struct SnesPPUOptMapEntry
+{
+    SnesPPUOptLineKey key;
+    Uint32 epoch, pages;
+    SnesRenderTileT tiles[33];
+
+    Bool Matches(const SnesPPUOptLineKey &k, const SnesPPUVramStampT &vram)
+    {
+        if (!epoch || key.scroll != k.scroll ||
+            key.offsetScroll != k.offsetScroll || key.layout != k.layout ||
+            !SnesPPUOptPagesUnchanged(vram, pages, epoch)) return FALSE;
+        epoch = vram.uEpoch;
+        return TRUE;
+    }
+
+    void Store(const SnesPPUOptLineKey &k, const SnesBGInfoT &bg,
+        const SnesBGInfoT &offset, const SnesPPUVramStampT &vram)
+    {
+        key = k;
+        epoch = vram.uEpoch;
+        pages = SnesPPUOptMapPages(bg) | SnesPPUOptMapPages(offset);
+    }
+};
+
 struct SnesPPUOptLineEntry
 {
     SnesPPUOptLineKey key;

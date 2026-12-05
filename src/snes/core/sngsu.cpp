@@ -189,7 +189,8 @@ inline void SNGSU::AdvanceClocks(Int32 nClocks)
 {
     if (nClocks <= 0) return;
     m_LastStepClocks += nClocks;
-    if (m_RomDelay > 0 || m_RamDelay > 0)
+    // Both event delays are nonnegative (zero means no pending event).
+    if ((m_RomDelay | m_RamDelay) != 0)
         AdvancePendingClocks(nClocks);
 }
 
@@ -430,7 +431,7 @@ inline Uint16 SNGSU::PipeWord()
         const Uint8 lo = m_Pipeline;
         const Int32 clocks = (m_CLSR & 1) ? 1 : 2;
         const Int32 first = m_PipelineFetchClocks;
-        if (m_RomDelay > 0 || m_RamDelay > 0)
+        if ((m_RomDelay | m_RamDelay) != 0)
         {
             AdvanceClocks(first);
             AdvanceClocks(clocks);
@@ -895,7 +896,16 @@ Uint16 SNGSU::Rpix()
     {
         const Uint8 *ram = m_pRam;
         const Uint32 mask = m_uRamMask;
-        for (Int32 b = 0; b < bpp; b += 2)
+        // The first pair is always present, and 2/4bpp are common.
+        // Keep individual mirror masks so even size-one RAM is exact.
+        color = (Uint16)(((ram[rowAddr & mask] >> shift) & 1) |
+                         (((ram[(rowAddr + 1) & mask] >> shift) & 1) << 1));
+        if (bpp > 2)
+        {
+            color |= (Uint16)(((ram[(rowAddr + 16) & mask] >> shift) & 1) << 2);
+            color |= (Uint16)(((ram[(rowAddr + 17) & mask] >> shift) & 1) << 3);
+        }
+        for (Int32 b = 4; b < bpp; b += 2)
         {
             const Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16);
             const Uint32 lo = (ram[addr & mask] >> shift) & 1;
@@ -969,7 +979,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     // Pipeline de um byte do GSU: executa o byte que ja estava prebuscado e
     // busca o byte apontado por R15. Uma escrita posterior em R15 conserva
     // esse byte como delay slot e muda somente a proxima origem de fetch.
-    if (fetch > 0 && (m_RomDelay > 0 || m_RamDelay > 0))
+    if (fetch > 0 && ((m_RomDelay | m_RamDelay) != 0))
         AdvancePendingClocks(fetch);
     Uint8 op = m_Pipeline;
     m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
@@ -985,7 +995,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step()
     case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: // TO Rn / MOVE
     {
         if (!m_bB) { m_Dreg = n; goto retire_pc; }
-        else       { WriteRegister(n, m_R[m_Sreg]); } // MOVE (B): Rn = Rsreg
+        else       { WriteRegister(n, sr); } // MOVE (B): Rn = Rsreg
     }
         break;
     case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:

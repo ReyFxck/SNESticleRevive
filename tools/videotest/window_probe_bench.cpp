@@ -12,19 +12,37 @@ int main(){
     for(unsigned j=0;j<256;++j) packed[j]=SnesPPUProbePack(SnesPPUProbePalette(palette,j));
     SnesPPUProbeBuildLut(lut,palette,true);
     SnesPPUProbeFixedCache cache;
-    for(unsigned scenario=0;scenario<4;++scenario){
+    for(unsigned scenario=0;scenario<7;++scenario){
         cache.Reset();
+#if defined(SNPPU_BOUND_FIXED_CACHE)
+        for(unsigned j=0;j<256;++j) cache.BindPaletteEntry(j,packed[j]);
+#endif
         for(unsigned j=0;j<256;++j){main[j]=next();sub[j]=next();}
         for(unsigned j=0;j<32;++j){
             if(scenario==0){on[j]=j<7?0:j<12?255:j<18?0xa5:255;math[j]=j<18?0:255;half[j]=0;}
             if(scenario==1){on[j]=j<20?0:255;math[j]=255;half[j]=j%3?0:255;}
             if(scenario==2){on[j]=next();math[j]=next();half[j]=next();}
-            if(scenario==3){on[j]=255;math[j]=255;half[j]=j%2?255:0;}
+            if(scenario>=3){on[j]=255;math[j]=255;half[j]=j%2?255:0;}
         }
         auto start=std::chrono::steady_clock::now();
         for(unsigned n=0;n<120000;++n){
             main[n&255]=(Uint8)(n>>4);
-            SnesPPUProbeComposeFast<true>(out,main,sub,lut,packed,on,math,half,0x123456,scenario!=2,scenario==1,15,&cache);
+            Uint32 color=0x123456;
+            if(scenario==4) color=(n*127u)&0xffffffu;
+            if(scenario==5 && (n&31)==0) {
+                unsigned j=(n>>5)&255;
+                packed[j]=SnesPPUProbePack((n*127u)&0xffffffu);
+#if defined(SNPPU_BOUND_FIXED_CACHE)
+                cache.BindPaletteEntry(j,packed[j]);
+#endif
+            }
+            if(scenario==6) color=((n>>4)*127u)&0xffffffu;
+#if defined(SNPPU_BOUND_FIXED_CACHE)
+            SnesPPUProbeComposeFast<true,true>(out
+#else
+            SnesPPUProbeComposeFast<true>(out
+#endif
+            ,main,sub,lut,packed,on,math,half,color,scenario!=2,scenario==1,15,&cache);
             digest=digest*33u+out[n&255];
         }
         printf("%u %.6f %08x\n",scenario,std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count(),digest);

@@ -231,6 +231,7 @@ Uint32 g_DbgBGChrCacheBypasses = 0;
 Uint32 g_DbgBGChrCacheInvalidations = 0;
 Uint32 g_DbgBGLineCacheHits = 0;
 Uint32 g_DbgMode2Cache[2][4] = {};
+Uint32 g_DbgOptMapHits = 0;
 Uint32 g_DbgBGLineCacheMisses = 0;
 Uint32 g_DbgBGLineCacheScrolls = 0;
 Uint32 g_DbgBGLineCacheBypasses = 0;
@@ -430,6 +431,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgBGChrCacheInvalidations = 0;
 	g_DbgBGLineCacheHits = 0;
 	memset(g_DbgMode2Cache, 0, sizeof(g_DbgMode2Cache));
+    g_DbgOptMapHits = 0;
 	g_DbgBGLineCacheMisses = 0;
 	g_DbgBGLineCacheScrolls = 0;
 	g_DbgBGLineCacheBypasses = 0;
@@ -3583,6 +3585,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_DbgMode2Cache[0][2], (unsigned)g_DbgMode2Cache[0][3],
                 (unsigned)g_DbgMode2Cache[1][0], (unsigned)g_DbgMode2Cache[1][1],
                 (unsigned)g_DbgMode2Cache[1][2], (unsigned)g_DbgMode2Cache[1][3]);
+            DLog("[snes-opt-map] reused=%u", (unsigned)g_DbgOptMapHits);
 			DLog("[snes-bg-line-maskfast] enabled=%u blank/pri0/prisame/mixed=%u/%u/%u/%u",
 				(unsigned)SNPPU_BG_CACHE_MASKCLASS,
 				(unsigned)g_DbgBGLineMaskFastBlank,

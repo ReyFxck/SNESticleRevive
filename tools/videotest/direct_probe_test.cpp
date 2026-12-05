@@ -197,6 +197,45 @@ int main()
         else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,on,math,half,fixed,subMode,subtract,brightness,&cache);
         for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
     }
+    // Trusted renderer-owned palette: rebuild, per-index CGRAM changes,
+    // independent half masks, frame-to-frame effect reuse and epoch wrap.
+    SnesPPUProbeFixedCache bound;
+    bound.Reset();
+    for(unsigned trial=0;trial<4096;++trial) {
+        const unsigned carrier=(trial/53)&1, subtract=(trial/17)&1;
+        const unsigned intensity=(trial/7)&15;
+        const Uint32 fixedColor=((trial/11)*0x010203u)&0xffffffu;
+        if (trial==2048) {
+            bound.boundEpoch=0xffffffffu;
+            bound.boundEffect=0xffffffffu;
+        }
+        for(unsigned j=0;j<256;++j) {
+            seed=seed*1664525u+1013904223u;
+            if ((trial&31)==0 || j==(trial&255)) palette[j]=(seed&0xffffffu)|(j?0x80000000u:0u);
+            index[j]=(Uint8)(seed>>24);
+            sub[j]=(Uint8)(seed>>16);
+        }
+        for(unsigned j=0;j<256;++j) {
+            packed[j]=SnesPPUProbePack(SnesPPUProbePalette(palette,j));
+            bound.BindPaletteEntry(j,packed[j]);
+        }
+        for(unsigned j=0;j<32;++j) {
+            seed=seed*1664525u+1013904223u;
+            on[j]=j%4==0?0:j%4==1?(Uint8)seed:255;
+            math[j]=j%4==1?(Uint8)(seed>>8):255;
+            half[j]=j%4==1?(Uint8)(seed>>16):j%4==2?0:255;
+        }
+        SnesPPUProbeBuildLut(lut,palette,carrier!=0);
+        SnesPPUProbeCompose(reference,index,sub,palette,on,math,half,
+            fixedColor,true,subtract,intensity,carrier);
+        for(unsigned repetition=0;repetition<2;++repetition) {
+            if(carrier) SnesPPUProbeComposeFast<true,true>(out+1,index,sub,lut,packed,on,math,half,fixedColor,true,subtract,intensity,&bound);
+            else SnesPPUProbeComposeFast<false,true>(out+1,index,sub,lut,packed,on,math,half,fixedColor,true,subtract,intensity,&bound);
+            for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+            assert(out[0]==0x12345678 && out[257]==0x87654321);
+        }
+    }
+    std::puts("bound fixed palette cache: 8192 lines, HDMA/CGRAM and epoch wrap PASS");
     std::puts("window special cases: 24576 exact lines PASS");
     std::puts("dim cache: 2048 lines with CGRAM/brightness/carrier changes PASS");
     std::puts("fixed color cache: 1024 lines, palette mutations and effect transitions PASS");

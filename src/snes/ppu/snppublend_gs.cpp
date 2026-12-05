@@ -147,6 +147,7 @@ void SNPPUBlendGS::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint
             unsigned i = (uAddr & ~0x18u) | ((uAddr & 0x10u) >> 1) | ((uAddr & 8u) << 1);
             m_ProbeLut[i] = SnesPPUProbeCarrier(uData, SNES_CARRIER_NATIVE_HIRES);
             m_ProbePacked[i] = SnesPPUProbePack(uData);
+            m_ProbeFixedCache.BindPaletteEntry(i, m_ProbePacked[i]);
         }
 	}
 }
@@ -387,13 +388,14 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
             Uint32 rgba = SnesPPUProbePalette(pInfo->Pal->Color32, i);
             m_ProbeLut[i] = SnesPPUProbeCarrier(rgba, SNES_CARRIER_NATIVE_HIRES);
             m_ProbePacked[i] = SnesPPUProbePack(rgba);
+            m_ProbeFixedCache.BindPaletteEntry(i, m_ProbePacked[i]);
         }
         m_bProbeLutReady = TRUE;
     }
     if (bDirectMain)
         SnesPPUProbeFastDirect(pStage, pInfo->uMain8, m_ProbeLut);
     else
-        SnesPPUProbeComposeFast<SNES_CARRIER_NATIVE_HIRES>(
+        SnesPPUProbeComposeFast<SNES_CARRIER_NATIVE_HIRES,true>(
             pStage, pInfo->uMain8, pInfo->uSub8, m_ProbeLut,
             m_ProbePacked,
             pColorMask ? pColorMask[0].uMask8 : NULL,

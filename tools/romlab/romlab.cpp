@@ -55,7 +55,7 @@ extern Uint64 g_RomLabSCPUPollSkipped;
 extern Uint64 g_RomLabSCPUPollExecuted;
 
 extern Bool g_RomLabOptCache;
-extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits;
+extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits, g_RomLabOptMapHits;
 
 namespace {
 
@@ -1367,7 +1367,7 @@ static bool CheckOptLineRendering()
 {
     size_t checked = 0;
     uint64_t times[2]={};
-    g_RomLabOptHits = g_RomLabOptStores = g_RomLabNormalMode2Hits = 0;
+    g_RomLabOptHits = g_RomLabOptStores = g_RomLabNormalMode2Hits = g_RomLabOptMapHits = 0;
     for (unsigned maps : {0u, 3u})
     {
         std::vector<uint8_t> expected;
@@ -1470,7 +1470,8 @@ static bool CheckOptLineRendering()
         checked, times[0]/1e6, times[1]/1e6);
     printf("Mode 2 cache host probes: %u OPT hits, %u normal hits, %u stores\n",g_RomLabOptHits-g_RomLabNormalMode2Hits,g_RomLabNormalMode2Hits,g_RomLabOptStores);
 #if SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT
-    if (g_RomLabNormalMode2Hits == g_RomLabOptHits) return false;
+    printf("Mode 2 OPT map reuse: %u hits\n",g_RomLabOptMapHits);
+    if (!g_RomLabOptMapHits || g_RomLabNormalMode2Hits == g_RomLabOptHits) return false;
     if (SNPPU_BG_CACHE_MODE2_NORMAL && !g_RomLabNormalMode2Hits) return false;
 #endif
     return true;
