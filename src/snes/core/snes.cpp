@@ -93,7 +93,22 @@ static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted =
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
 static Uint32 g_DbgGSURomMapped = 0, g_DbgGSURomRevoked = 0;
+static Uint32 g_DbgGSURamMapped = 0, g_DbgGSURamRevoked = 0;
 static Uint64 g_DbgGSUSyncTicks[2] = {}, g_DbgGSUBatchTicks = 0;
+// Entry sampling (not retired-opcode counts), one every 32 advancing
+// active slices. No instrumentation in the instruction interpreter.
+static Uint32 g_DbgGSUSampleCounter = 0, g_DbgGSUSampleCount = 0;
+static Uint32 g_DbgGSUSampleCache = 0, g_DbgGSUSampleRom = 0, g_DbgGSUSampleRam = 0;
+static Uint32 g_DbgGSUSampleOps[256] = {};
+static inline void SampleGSUSlice(const SNGSU &gsu)
+{
+    if ((++g_DbgGSUSampleCounter & 31u) != 0) return;
+    ++g_DbgGSUSampleCount;
+    ++g_DbgGSUSampleOps[gsu.GetPipeline()];
+    g_DbgGSUSampleCache += gsu.SampleNextCacheHit();
+    g_DbgGSUSampleRom += gsu.SampleRomPending();
+    g_DbgGSUSampleRam += gsu.SampleRamPending();
+}
 static Uint64 g_TmgWinSumGSU  = 0;
 static Uint64 g_TmgWinSumMDMA = 0;
 static Uint64 g_TmgWinSumHDMA = 0;
@@ -339,7 +354,11 @@ static void SnesDbgResetWindow(void)
     memset(g_DbgGSUSyncTicks, 0, sizeof(g_DbgGSUSyncTicks));
     g_DbgGSUBatchCalls = 0;
     g_DbgGSURomMapped = g_DbgGSURomRevoked = 0;
+    g_DbgGSURamMapped = g_DbgGSURamRevoked = 0;
     g_DbgGSUBatchTicks = 0;
+    g_DbgGSUSampleCounter = g_DbgGSUSampleCount = 0;
+    g_DbgGSUSampleCache = g_DbgGSUSampleRom = g_DbgGSUSampleRam = 0;
+    memset(g_DbgGSUSampleOps, 0, sizeof(g_DbgGSUSampleOps));
 	g_TmgWinSumGSU = 0;
 	g_TmgWinSumMDMA = 0;
 	g_TmgWinSumHDMA = 0;
@@ -631,6 +650,7 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
 #endif
 #if SNDBG_LOG
     Bool wasRunning = m_GSU.IsRunning();
+    if (wasRunning) SampleGSUSlice(m_GSU);
 #endif
     m_GSU.RunMasterCycles(nClock - m_nGSULineClock);
 #if SNDBG_LOG
@@ -972,10 +992,13 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		pSnes->m_GSU.WriteReg((Uint16)uAddr, uData);
 		if (!wasRunning && pSnes->m_GSU.IsRunning()) {
             pSnes->RevokeGSUIdleRomPages();
+            pSnes->RevokeGSUIdleRamPages();
 #if SNDBG_LOG
             pSnes->TraceGSUJob("start");
 #endif
             SNCPUAbort(pCpu);
+        } else if (pSnes->m_GSU.IrqPending() && pSnes->m_nGSUIdleRamPages) {
+            pSnes->RevokeGSUIdleRamPages();
         }
 		pSnes->RefreshSCPUIRQ();
 		return;
@@ -1407,6 +1430,8 @@ const Uint8 *SnesSystem::BorrowCartVRAMSource(SNCpuT *cpu, Uint32 addr, Uint32 b
     if (snes->m_GSU.IsRunning() && !snes->m_GSU.SnesCanAccessRam())
         return NULL;
     snes->m_GSU.SyncSharedRam();
+    // A DMA-only page can also be admitted after its first safe borrow.
+    snes->AdmitGSUIdleRamPage(addr, off);
     return snes->GetSRAM() + off;
 }
 
@@ -1437,7 +1462,9 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSRAM(SNCpuT *pCpu, Uint32 uAddr)
 		uOffset = uLow & 0x1FFF; // 8 KiB low-window mirror of Game Pak RAM
 	else
 		uOffset = uAddr & (pSnes->m_uSramSize - 1);
-	return pSRAM[uOffset & (pSnes->m_uSramSize - 1)];
+	uOffset &= pSnes->m_uSramSize - 1;
+    pSnes->AdmitGSUIdleRamPage(uAddr, uOffset);
+    return pSRAM[uOffset];
 }
 
 /*
@@ -1541,6 +1568,53 @@ void SnesSystem::RevokeGSUIdleRomPages()
     m_nGSUIdleRomPages = 0;
 }
 
+void SnesSystem::AdmitGSUIdleRamPage(Uint32 addr, Uint32 offset)
+{
+#if !SNES_DEBUG
+    // Caller already synchronized GSU and drained its shared write buffer.
+    // IRQ-pending accesses retain the original sync/IRQ path.
+    if (m_GSU.IsRunning() || m_GSU.IrqPending() ||
+        m_nGSUIdleRamPages >= sizeof(m_GSUIdleRamPages) / sizeof(Uint16))
+        return;
+    const Uint32 size = m_uSramSize;
+    if (size < SNCPU_BANK_SIZE || (size & (size - 1u)) ||
+        size > sizeof(m_SRam))
+        return;
+    const Uint32 page = (addr & 0xffffffu) >> SNCPU_BANK_SHIFT;
+    SNCpuBankT &entry = m_Cpu.Bank[page];
+    if (entry.pMem || entry.bRAM || entry.pReadTrapFunc != ReadSRAM ||
+        entry.pWriteTrapFunc != WriteSRAM)
+        return;
+    // Both full-bank and low-window aliases preserve the page offset.
+    if ((offset & SNCPU_BANK_MASK) != (addr & SNCPU_BANK_MASK)) return;
+    entry.pMem = m_SRam + (offset & ~SNCPU_BANK_MASK) - (page << SNCPU_BANK_SHIFT);
+    entry.bRAM = TRUE;
+    m_GSUIdleRamPages[m_nGSUIdleRamPages++] = (Uint16)page;
+#if SNDBG_LOG
+    ++g_DbgGSURamMapped;
+#endif
+#else
+    (void)addr; (void)offset;
+#endif
+}
+
+void SnesSystem::RevokeGSUIdleRamPages()
+{
+#if SNDBG_LOG
+    g_DbgGSURamRevoked += m_nGSUIdleRamPages;
+#endif
+    for (Uint32 i = 0; i < m_nGSUIdleRamPages; ++i)
+    {
+        SNCpuBankT &entry = m_Cpu.Bank[m_GSUIdleRamPages[i]];
+        if (entry.pReadTrapFunc == ReadSRAM && entry.pWriteTrapFunc == WriteSRAM)
+        {
+            entry.bRAM = FALSE;
+            entry.pMem = NULL;
+        }
+    }
+    m_nGSUIdleRamPages = 0;
+}
+
 #if SNDBG_LOG
 Uint8 SnesSystem::PeekGSUCode(Uint32 addr)
 {
@@ -1626,7 +1700,9 @@ void SNCPU_TRAPFUNC SnesSystem::WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		uOffset = uLow & 0x1FFF; // 8 KiB low-window mirror of Game Pak RAM
 	else
 		uOffset = uAddr & (pSnes->m_uSramSize - 1);
-	pSRAM[uOffset & (pSnes->m_uSramSize - 1)] = uData;
+	uOffset &= pSnes->m_uSramSize - 1;
+    pSRAM[uOffset] = uData;
+    pSnes->AdmitGSUIdleRamPage(uAddr, uOffset);
 }
 
 #ifdef SNES_DSP1
@@ -1731,12 +1807,15 @@ void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	Bool wasRunning = pSnes->m_GSU.IsRunning();
 	pSnes->m_GSU.WriteReg((Uint16)(uAddr & 0xFFFF), uData);
 	if (!wasRunning && pSnes->m_GSU.IsRunning()) {
-            pSnes->RevokeGSUIdleRomPages();
+        pSnes->RevokeGSUIdleRomPages();
+        pSnes->RevokeGSUIdleRamPages();
 #if SNDBG_LOG
 		pSnes->TraceGSUJob("start");
 #endif
 		SNCPUAbort(pCpu);
-	}
+    } else if (pSnes->m_GSU.IrqPending() && pSnes->m_nGSUIdleRamPages) {
+        pSnes->RevokeGSUIdleRamPages();
+    }
 	pSnes->RefreshSCPUIRQ();
 }
 
@@ -1828,7 +1907,7 @@ SnesSystem::SnesSystem()
 	m_nLineIRQClock = 0;
 	m_nGSULineClock = 0;
 	m_nGSULineLimit = SNES_CYCLESPERLINE;
-    m_nGSUIdleRomPages = 0;
+    m_nGSUIdleRomPages = m_nGSUIdleRamPages = 0;
 #if SNDBG_LOG
 	m_uGSUJobTrace = m_uGSUBusTrace = m_uGSUIRQTrace = 0;
 #endif
@@ -2028,7 +2107,7 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 	}
 	else
 	{
-        m_nGSUIdleRomPages = 0;
+        m_nGSUIdleRomPages = m_nGSUIdleRamPages = 0;
 		// reset mapping
 		SNCPUSetBank(&m_Cpu, 0, SNCPU_MEM_SIZE, NULL, TRUE);
 		SNCPUSetTrap(&m_Cpu, 0, SNCPU_MEM_SIZE, NULL, NULL);
@@ -2368,6 +2447,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
                 {
 #if SNDBG_LOG
                     const Uint32 start = ProfCtrGetCycle();
+                    SampleGSUSlice(m_GSU);
 #endif
                     const Int32 ops = m_GSU.RunGoPollSpan(count, first,
                                                          loadCycles, aluCycles, branchCycles);
@@ -3907,12 +3987,37 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 DLog("[snes-gsu-rom-map] admitted/revoked/live=%u/%u/%u",
                     (unsigned)g_DbgGSURomMapped, (unsigned)g_DbgGSURomRevoked,
                     (unsigned)m_nGSUIdleRomPages);
+                DLog("[snes-gsu-ram-map] admitted/revoked/live=%u/%u/%u",
+                    (unsigned)g_DbgGSURamMapped, (unsigned)g_DbgGSURamRevoked,
+                    (unsigned)m_nGSUIdleRamPages);
                 DLog("[snes-gsu-sync] active/idle/batch calls=%u/%u/%u ticks=%llu/%llu/%llu",
                     (unsigned)g_DbgGSUSyncCalls[1], (unsigned)g_DbgGSUSyncCalls[0],
                     (unsigned)g_DbgGSUBatchCalls,
                     (unsigned long long)g_DbgGSUSyncTicks[1],
                     (unsigned long long)g_DbgGSUSyncTicks[0],
                     (unsigned long long)g_DbgGSUBatchTicks);
+                // Report the eight most frequent sampled entry opcodes.
+                // Clear selected counters here; the diagnostic window is
+                // reset immediately after this report.
+                Uint32 topOp[8] = {}, topCount[8] = {};
+                for (Uint32 k = 0; k < 8; ++k)
+                {
+                    for (Uint32 op = 0; op < 256; ++op)
+                        if (g_DbgGSUSampleOps[op] > topCount[k])
+                        {
+                            topOp[k] = op;
+                            topCount[k] = g_DbgGSUSampleOps[op];
+                        }
+                    g_DbgGSUSampleOps[topOp[k]] = 0;
+                }
+                DLog("[snes-gsu-entry-sample] n=%u next-cache=%u rom-pending=%u ram-pending=%u top=%02X:%u,%02X:%u,%02X:%u,%02X:%u,%02X:%u,%02X:%u,%02X:%u,%02X:%u",
+                    (unsigned)g_DbgGSUSampleCount, (unsigned)g_DbgGSUSampleCache,
+                    (unsigned)g_DbgGSUSampleRom, (unsigned)g_DbgGSUSampleRam,
+                    (unsigned)topOp[0], (unsigned)topCount[0], (unsigned)topOp[1], (unsigned)topCount[1],
+                    (unsigned)topOp[2], (unsigned)topCount[2], (unsigned)topOp[3], (unsigned)topCount[3],
+                    (unsigned)topOp[4], (unsigned)topCount[4], (unsigned)topOp[5], (unsigned)topCount[5],
+                    (unsigned)topOp[6], (unsigned)topCount[6], (unsigned)topOp[7], (unsigned)topCount[7]);
+
             }
 			SnesDbgResetWindow();
 			m_GSU.ClearDiagWindow();

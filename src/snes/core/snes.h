@@ -105,6 +105,11 @@ private:
     Uint16 m_GSUIdleRomPages[64];
     Uint32 m_nGSUIdleRomPages;
     void RevokeGSUIdleRomPages();
+    // RAM pages can be borrowed only after the timed write buffer drains.
+    Uint16 m_GSUIdleRamPages[64];
+    Uint32 m_nGSUIdleRamPages;
+    void AdmitGSUIdleRamPage(Uint32 addr, Uint32 offset);
+    void RevokeGSUIdleRamPages();
 #if SNDBG_LOG
     Uint32 m_uGSUJobTrace;
     Uint32 m_uGSUBusTrace;

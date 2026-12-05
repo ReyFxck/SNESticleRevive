@@ -74,6 +74,7 @@ int main()
         SNGSU &b = *new(storageB) SNGSU();
         memcpy(&b, &a, sizeof(a));
         b.m_pRam = other;
+        b.m_pRamFast = a.m_pRamFast ? other : NULL;
         // Include odd clock boundaries to verify the half-cycle carry.
         const Int32 periods[3] = {24 + (Int32)(rnd() % 9),
                                   12 + (Int32)(rnd() % 9),

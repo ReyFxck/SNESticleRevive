@@ -40,7 +40,7 @@ public:
 	}
 };
 
-static uint64_t Exercise(Uint32 rate, bool extended = false)
+static uint64_t Exercise(Uint32 rate, bool extended = false, bool fixedPitch = false)
 {
 	Capture capture;
 	capture.rate = rate;
@@ -100,6 +100,17 @@ static uint64_t Exercise(Uint32 rate, bool extended = false)
 			if (step == 6) dsp.Write8(SNSPCDSP_REG_KON, 0xFF);
 			if (extended)
 			{
+                // Alternate fractional steps with exact integer phase steps
+                // (including zero pitch) at the native output rate. This
+                // covers fixed coefficients at nonzero fractional phases.
+                if (fixedPitch && step >= 2)
+                    for (Uint32 voice = 0; voice < 8; ++voice)
+                    {
+                        const Uint32 pitch = (step & 1) ?
+                            ((voice + mask) & 3) * 0x1000 : (0x101 + voice * 0x471);
+                        dsp.Write8(voice * 16 + SNSPCDSP_REG_PITCHLO, (Uint8)pitch);
+                        dsp.Write8(voice * 16 + SNSPCDSP_REG_PITCHHI, (Uint8)(pitch >> 8));
+                    }
 				/* Switch from one tap to all taps, then back. A one-tap fast
 				   path must still retain the complete history. */
 				for (Uint32 tap = 1; tap < 8; tap++)
@@ -409,5 +420,17 @@ int main()
 			(unsigned)rates[i], (unsigned long long)result);
 		if (result != extendedExpected[i]) failures++;
 	}
+    // Reference obtained by running the same fixture on the unoptimized mixer.
+    static const uint64_t fixedExpected[] = {
+        UINT64_C(0xFCC5B277C9D49D2C), UINT64_C(0x0EEFD252824F72B6),
+        UINT64_C(0x78A180226BD26E77), UINT64_C(0x2B877549177DCC13)
+    };
+    for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); ++i)
+    {
+        const uint64_t result = Exercise(rates[i], true, true);
+        if (result != fixedExpected[i]) failures++;
+        std::printf("mixer_feedback_fixed_pitch: rate=%u hash=%016llX\n",
+            (unsigned)rates[i], (unsigned long long)result);
+    }
 	return failures ? 1 : 0;
 }

@@ -125,7 +125,7 @@ def main():
                     if previous is not None:
                         assert state == previous, (title, irregular)
                         if args.require_map:
-                            matches = re.findall(r"admitted/revoked/live=(\d+)/(\d+)/(\d+)", logs)
+                            matches = re.findall(r"\[snes-gsu-rom-map\] admitted/revoked/live=(\d+)/(\d+)/(\d+)", logs)
                             assert matches, logs
                             if not irregular:
                                 assert any(int(a) > 0 and int(b) > 0 for a,b,c in matches), matches

@@ -114,6 +114,14 @@ public:
 #if SNDBG_LOG
     const SNGSUDiagT &GetDiag() const { return m_Diag; }
     void ClearDiagWindow();
+    // Diagnostic-only observation of the *next* fetch, not a cache access.
+    Bool SampleNextCacheHit() const
+    {
+        const Uint16 offset = (Uint16)(m_R[15] - m_CBR);
+        return offset < 512 && (m_CacheValid & (1u << (offset >> 4)));
+    }
+    Bool SampleRomPending() const { return m_RomDelay > 0; }
+    Bool SampleRamPending() const { return m_RamDelay > 0; }
 #endif
 
 private:
@@ -200,6 +208,9 @@ private:
     // memoria do cartucho (nao e' nossa)
     Uint8 *m_pRom;  Uint32 m_uRomSize;  Uint32 m_uRomMask;
     Uint8 *m_pRam;  Uint32 m_uRamSize;  Uint32 m_uRamMask;
+    // Derived host bindings, rebuilt only when cartridge memory changes.
+    // Not part of emulated state; no serialized pointers.
+    Uint8 *m_pRamFast;
 
     // ---- helpers internos ----
     Uint8  SfrLow()  const;

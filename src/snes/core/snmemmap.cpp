@@ -727,7 +727,7 @@ void SnesSystem::RemapSA1ROM(Uint32 uWhich, Uint8 uMap)
 
 void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 {
-    m_nGSUIdleRomPages = 0; // full map rebuild discards all borrowed pages
+    m_nGSUIdleRomPages = m_nGSUIdleRamPages = 0; // full map rebuild discards all borrowed pages
 	// set default traps
 	SNCPUSetTrap(&m_Cpu,     0, SNCPU_MEM_SIZE, ReadMem, WriteMem);
 	SNCPUSetMemSpeed(&m_Cpu, 0, SNCPU_MEM_SIZE, SNCPU_CYCLE_SLOW);

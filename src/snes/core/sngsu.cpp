@@ -31,6 +31,7 @@ SNGSU::SNGSU()
 {
     m_pRom = NULL; m_uRomSize = 0; m_uRomMask = 0;
     m_pRam = NULL; m_uRamSize = 0; m_uRamMask = 0;
+    m_pRamFast = NULL;
     m_ConfigVCR = 0x04;
     Reset();
 }
@@ -39,6 +40,7 @@ void SNGSU::SetMemory(Uint8 *pRom, Uint32 uRomSize, Uint8 *pRam, Uint32 uRamSize
 {
     m_pRom = pRom; m_uRomSize = uRomSize; m_uRomMask = uRomSize ? uRomSize - 1 : 0;
     m_pRam = pRam; m_uRamSize = uRamSize; m_uRamMask = uRamSize ? uRamSize - 1 : 0;
+    m_pRamFast = pRam && uRamSize && !(uRamSize & m_uRamMask) ? pRam : NULL;
     UpdateRomBuffer();
 }
 
@@ -272,22 +274,26 @@ void SNGSU::ClearDiagWindow()
 
 inline Uint8 SNGSU::RamReadByte(Uint32 uAddr) const
 {
+    if (m_pRamFast) return m_pRamFast[uAddr & m_uRamMask];
     if (!m_pRam || !m_uRamSize) return 0xFF;
-    if ((m_uRamSize & m_uRamMask) == 0)
-        return m_pRam[uAddr & m_uRamMask];
     return m_pRam[uAddr % m_uRamSize];
 }
 
 inline void SNGSU::RamWriteByte(Uint32 uAddr, Uint8 v)
 {
+    if (m_pRamFast)
+    {
+        m_pRamFast[uAddr & m_uRamMask] = v;
+#if SNDBG_DEEP
+        ++m_Diag.RamWrites;
+#endif
+        return;
+    }
     if (!m_pRam || !m_uRamSize) return;
 #if SNDBG_DEEP
-    m_Diag.RamWrites++;
+    ++m_Diag.RamWrites;
 #endif
-    if ((m_uRamSize & m_uRamMask) == 0)
-        m_pRam[uAddr & m_uRamMask] = v;
-    else
-        m_pRam[uAddr % m_uRamSize] = v;
+    m_pRam[uAddr % m_uRamSize] = v;
 }
 
 // RAMBR(0x70/0x71):addr -> offset linear na Game Pak RAM
@@ -304,9 +310,9 @@ inline Uint16 SNGSU::RamReadWordReady(Uint16 uAddr)
     Uint8 b0, b1;
     // A single size/mirroring check for both bytes. Preserve the
     // size-one mirror and irregular homebrew RAM fallback.
-    if (m_pRam && m_uRamSize >= 2 && !(m_uRamSize & m_uRamMask))
+    if (m_pRamFast && m_uRamMask)
     {
-        const Uint8 *p = m_pRam + (linear & m_uRamMask);
+        const Uint8 *p = m_pRamFast + (linear & m_uRamMask);
         b0 = p[0]; b1 = p[1]; // aligned guest address, never crosses mirror
     }
     else
@@ -698,11 +704,10 @@ void SNGSU::PixFlush(Int32 nCache)
         // Common cartridge RAM case: no pending ROM event can observe
         // an intermediate commit, so charge all drained planes at once.
         // Mirroring still applies to every byte, including size-one RAM.
-        if (m_RomDelay <= 0 && m_pRam && m_uRamSize &&
-            !(m_uRamSize & m_uRamMask))
+        if (m_RomDelay <= 0 && m_pRamFast)
         {
             m_LastStepClocks += latency * (bpp - 1);
-            Uint8 *ram = m_pRam;
+            Uint8 *ram = m_pRamFast;
             const Uint32 mask = m_uRamMask;
             if (bpp == 4)
             {
@@ -752,14 +757,13 @@ void SNGSU::PixFlush(Int32 nCache)
     SyncRamBuffer();
     Uint32 addr = rowAddr;
     Uint8 byte;
-    if (m_RomDelay <= 0 && m_pRam && m_uRamSize &&
-        !(m_uRamSize & m_uRamMask))
+    if (m_RomDelay <= 0 && m_pRamFast)
     {
         // With the earlier RAM write drained and no ROM event pending,
         // the partial-row RMW has no observer until the final buffered
         // byte. Retain read-after-write ordering even for mirrored RAM.
         m_LastStepClocks += latency * (bpp - 1);
-        Uint8 *ram = m_pRam;
+        Uint8 *ram = m_pRamFast;
         const Uint32 mask = m_uRamMask;
         const Uint8 keep = (Uint8)~coverage;
         if (bpp == 4)
@@ -892,9 +896,9 @@ Uint16 SNGSU::Rpix()
     SyncRamBuffer();
     AdvanceClocks(bpp * ((m_CLSR & 1) ? 5 : 6));
     const Uint32 shift = 7 - (x & 7);
-    if (m_pRam && m_uRamSize && !(m_uRamSize & m_uRamMask))
+    if (m_pRamFast)
     {
-        const Uint8 *ram = m_pRam;
+        const Uint8 *ram = m_pRamFast;
         const Uint32 mask = m_uRamMask;
         // The first pair is always present, and 2/4bpp are common.
         // Keep individual mirror masks so even size-one RAM is exact.

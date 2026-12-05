@@ -632,37 +632,64 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Int32 nSamples,
 	iPhaseInc = bNativeRate ? uPitch : uPitch * SNSPCDSP_SAMPLERATE / nSampleRate;
 	iPhaseInc <<= 4;
 
-	while (nSamples > 0)
-	{
-		Int16 *pSample;
-
-		if (iPhase >= (14 << 16))
-		{
-			/* Fetch two samples early. BlockData[0][14..15] is physically
-			   adjacent to BlockData[1][0..15], so the Gaussian window can safely
-			   address pSample[-1..2] across a BRR block boundary. */
-			FetchBlock(iChannel);
-			iPhase -= (16<<16);
-		}
-
-		pSample = &pBlockData[iPhase>>16];
-		*pOut++ = SNSpcDspInterpolateGaussian(pSample, (Uint16)iPhase);
-
-		// next sample. PMON uses the previous voice's output from the same
-		// sample time. Channels without PMON retain the old constant-step path.
-		Int32 iStepPhaseInc = iPhaseInc;
-		if (pPitchMod)
-		{
-			Uint32 uModPitch =
-				SNSpcDspApplyPitchMod(uPitch, *pPitchMod++);
-			iStepPhaseInc =
-				(Int32)(bNativeRate ? uModPitch : uModPitch * SNSPCDSP_SAMPLERATE / nSampleRate);
-			iStepPhaseInc <<= 4;
-		}
-		iPhase += iStepPhaseInc;
-
-		nSamples--;
-	}
+    // Unmodulated voices are common. Resolve pitch once per block and
+    // avoid testing PMON for every sample. Integer phase steps keep the
+    // same Gaussian coefficient quartet, even across BRR block refills.
+    if (!pPitchMod && !(iPhaseInc & 0xffff))
+    {
+        const Uint32 frac = ((Uint32)iPhase >> 8) & 0xffu;
+        const Int32 c0 = _SNSpcDspGaussian[255 - frac];
+        const Int32 c1 = _SNSpcDspGaussian[511 - frac];
+        const Int32 c2 = _SNSpcDspGaussian[256 + frac];
+        const Int32 c3 = _SNSpcDspGaussian[frac];
+        while (nSamples-- > 0)
+        {
+            if (iPhase >= (14 << 16))
+            {
+                FetchBlock(iChannel);
+                iPhase -= (16 << 16);
+            }
+            const Int16 *sample = &pBlockData[iPhase >> 16];
+            Int32 value = (c0 * sample[-1]) >> 11;
+            value += (c1 * sample[0]) >> 11;
+            value += (c2 * sample[1]) >> 11;
+            value = (Int16)value;
+            value += (c3 * sample[2]) >> 11;
+            *pOut++ = (Int16)(SNSpcDspClamp16(value) & ~1);
+            iPhase += iPhaseInc;
+        }
+    }
+    else if (!pPitchMod)
+    {
+        while (nSamples-- > 0)
+        {
+            if (iPhase >= (14 << 16))
+            {
+                FetchBlock(iChannel);
+                iPhase -= (16 << 16);
+            }
+            *pOut++ = SNSpcDspInterpolateGaussian(&pBlockData[iPhase >> 16],
+                                                     (Uint16)iPhase);
+            iPhase += iPhaseInc;
+        }
+    }
+    else
+    {
+        // PMON is sample-dependent and must retain the original ordering.
+        while (nSamples-- > 0)
+        {
+            if (iPhase >= (14 << 16))
+            {
+                FetchBlock(iChannel);
+                iPhase -= (16 << 16);
+            }
+            *pOut++ = SNSpcDspInterpolateGaussian(&pBlockData[iPhase >> 16],
+                                                     (Uint16)iPhase);
+            const Uint32 modPitch = SNSpcDspApplyPitchMod(uPitch, *pPitchMod++);
+            iPhase += (Int32)((bNativeRate ? modPitch :
+                       modPitch * SNSPCDSP_SAMPLERATE / nSampleRate) << 4);
+        }
+    }
 
 	// voice ended?
 	if (!pChannel->HasBlock())
