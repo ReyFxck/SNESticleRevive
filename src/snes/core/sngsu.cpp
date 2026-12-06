@@ -25,7 +25,14 @@
 #include "sngsustore.h"
 #if SNGSU_JIT_ACTIVE
 #include "sngsujit.h"
-static Uint16 jitHint[65536];
+// Packed hot-site token: 13-bit slot+1, 8-bit opcode, 8-bit budget,
+// and three readiness bits. Interpreter can reject unsuitable exits
+// before returning to the native dispatcher.
+static Uint32 jitHint[65536];
+static inline bool JitHintMatches(Uint32 h,Uint8 op,Int32 remaining) {
+    return remaining>0 && h && ((h>>13)&255)==op && ((h>>21)&255)<=(Uint32)remaining;
+}
+static Uint8 jitCooldown[65536];
 static Uint8 jitSelfState;
 #if SNDBG_LOG && !SNGSU_JIT_TEST
 #include "../../common/debug/profctr.h"
@@ -168,6 +175,7 @@ void SNGSU::Reset()
     m_JitRuns = m_JitRetired = m_JitCompiles = m_JitMisses = m_JitRejected = m_JitWords = 0;
     m_JitProbes = m_JitSamples = m_JitHitSamples = m_JitCompileTicks = 0;
     m_JitSampleTicks = m_JitHitTicks = 0;
+    m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -413,6 +421,7 @@ void SNGSU::ClearDiagWindow()
     m_JitRuns = m_JitRetired = m_JitCompiles = m_JitMisses = m_JitRejected = m_JitWords = 0;
     m_JitProbes = m_JitSamples = m_JitHitSamples = m_JitCompileTicks = 0;
     m_JitSampleTicks = m_JitHitTicks = 0;
+    m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -1724,7 +1733,8 @@ retire_flow:
 #if SNGSU_JIT_ACTIVE
     // Only at control-flow boundaries, and only when a compiled entry is
     // known for this PC. Cold sites keep the existing interpreter loop.
-    if(remaining-m_LastStepClocks>=8 && jitHint[(Uint16)(m_R[15]+1)]) {
+    if(remaining-m_LastStepClocks>=8 &&
+       JitHintMatches(jitHint[(Uint16)(m_R[15]+1)],m_Pipeline,remaining-m_LastStepClocks)) {
         ++m_R[15];
         return TRUE;
     }
@@ -2707,7 +2717,7 @@ Int32 SNGSU::RunRegisterSpan(Int32 remaining)
 #if SNGSU_JIT_ACTIVE
 namespace {
 using namespace GsuJit;
-enum { JitSets=1024, JitWays=4, JitArenaWords=192*1024, JitWarm=12 };
+enum { JitSets=1024, JitWays=4, JitArenaWords=192*1024, JitWarm=4 };
 struct JitKey {
     Uint32 prefix, sig;
     Uint16 pc, budget, initial;
@@ -2717,9 +2727,11 @@ struct alignas(64) JitEntry {
     JitKey key;
     Prefix end;
     Uint16 cost,last,words;
-    Uint8 status,count,bytes,next,seen,requirements;
+    Uint8 status,count,bytes,next,seen,requirements,repeat;
+    Uint16 cacheOff;
+    Uint32 lineMask,hotPrefix;
     Uint32 codeOffset;
-    Uint8 guest[MaxBytes];
+    alignas(4) Uint8 guest[MaxBytes];
 };
 // Shared, bounded, pointer-free translation cache. Generated code is
 // relocatable between SNGSU instances; validity is tied to live guest bytes,
@@ -2742,6 +2754,33 @@ static inline bool Usable(const JitEntry &c,const JitKey &key,const Uint8 *bytes
         c.bytes<=key.available && (c.requirements&key.ready)==c.requirements &&
         memcmp(c.guest,bytes,c.bytes)==0;
 }
+// Fast validation uses only the bytes this leaf will actually fetch, not
+// a speculative 32-byte signature. No access crosses the guest mapping.
+static SNGSU_ALWAYS_INLINE bool SameBytes(const Uint8 *a,const Uint8 *b,unsigned n) {
+    while(n>=4) {
+        Uint32 x,y;memcpy(&x,a,4);memcpy(&y,b,4);
+        if(x!=y)return false;
+        a+=4;b+=4;n-=4;
+    }
+    while(n--)if(*a++!=*b++)return false;
+    return true;
+}
+static bool Repeatable(const Plan &p,const JitKey &key,unsigned clock)
+{
+    if(p.flow!=0x3c || p.next!=key.op || p.usesRam || p.usesRom ||
+        key.initial!=key.fetch || key.fetch!=clock)return false;
+    const Uint32 end=p.end.s|(p.end.d<<4)|(p.end.a1<<8)|(p.end.a2<<9)|(p.end.b<<10);
+    if(end!=key.prefix)return false;
+    // R12 must change exactly once (terminal LOOP) and R13 stay constant.
+    // Conservative rejection is preferable to a repeated incorrect loop.
+    for(unsigned i=0;i+1<p.count;++i) {
+        const Op &o=p.ops[i];
+        const unsigned n=o.op&15,hi=o.op>>4;
+        if(o.d==12 || o.d==13 ||
+           ((n==12 || n==13) && (hi==1 || hi==0xa || hi==0xf || hi==0xd || hi==0xe)))return false;
+    }
+    return true;
+}
 // Runtime smoke test for native executable memory, cache coherence and
 // the EE leaf ABI. No guest state or user memory is touched.
 static __attribute__((noinline)) bool NativeSelfTest()
@@ -2759,24 +2798,26 @@ static __attribute__((noinline)) bool NativeSelfTest()
     const Uint8 program1[]={0xff,0xff,0xd0,0x3e,0x51,0x98,1};
     const Uint8 program2[]={0x3e,0x51,0x31,1};
     const Uint8 program3[]={0xff,0,0x81,0x0b,4,1};
-    for(unsigned test=0;test<3;++test) {
+    const Uint8 program4[]={0xd1,0xd2,0x3c,1};
+    for(unsigned test=0;test<4;++test) {
         State state={};
         alignas(4) Uint8 ram[4]={0x34,0x12,0,0};
         state.mask=3;state.reg[1]=test==2?2:1;state.reg[8]=0x3456;
-        const Uint8 *bytes=test==0?program1:test==1?program2:program3;
-        const unsigned len=test==0?sizeof(program1):test==1?sizeof(program2):sizeof(program3);
+        const Uint8 *bytes=test==0?program1:test==1?program2:test==2?program3:program4;
+        const unsigned len=test==0?sizeof(program1):test==1?sizeof(program2):test==2?sizeof(program3):sizeof(program4);
+        state.reg[12]=3;state.reg[13]=0x100;
         Plan p;
-        if(!Decode(p,test==1?0x41:0xf0,bytes,len,0x100,{0,0,0,0,0},
+        if(!Decode(p,test==3?1:test==1?0x41:0xf0,bytes,len,0x100,{0,0,0,0,0},
                    2,2,64,2,false,true,true,true,MaxOps))return false;
         Compiler a(layout);
-        if(!a.finish(p,6))return false;
+        if(!a.finish(p,6,test==3))return false;
         memcpy(selfCode,a.code,a.size*4);
 #if SNGSU_JIT_TEST
-        ExecuteWords(selfCode,a.size,&state,sizeof(state),ram,sizeof(ram));
+        ExecuteWords(selfCode,a.size,&state,sizeof(state),ram,sizeof(ram),test==3?3:1);
 #else
         SyncDCache(selfCode,selfCode+a.size);FlushCache(2);
-        typedef void (*Leaf)(void *,Uint8 *);
-        reinterpret_cast<Leaf>(selfCode)(&state,ram);
+        typedef void (*Leaf)(void *,Uint8 *,unsigned);
+        reinterpret_cast<Leaf>(selfCode)(&state,ram,test==3?3:1);
 #endif
         if(test==0) {
             if(state.reg[0]!=1 || state.reg[15]!=0x3456 || state.zs!=1 ||
@@ -2785,8 +2826,11 @@ static __attribute__((noinline)) bool NativeSelfTest()
             if(state.reg[0]!=0x3413 || state.last!=1 || ram[0]!=0x34 ||
                ram[1]!=0x12 || state.delay!=6 || !state.valid ||
                state.addr!=1 || state.data!=0x13)return false;
-        } else {
+        } else if(test==2) {
             if(state.reg[0]!=0xfffe || state.zs!=-2 || state.reg[15]!=0x109)return false;
+        } else {
+            if(state.reg[1]!=4 || state.reg[2]!=3 || state.reg[12]!=0 ||
+               state.reg[15]!=0x104 || state.zs!=0)return false;
         }
     }
     return true;
@@ -2803,7 +2847,8 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
             return false;
         }
         Compiler assembler(layout);
-        if(!assembler.finish(plan,clock+4)) {
+        const bool repeat=Repeatable(plan,key,clock);
+        if(!assembler.finish(plan,clock+4,repeat)) {
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
@@ -2816,6 +2861,9 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         }
         e->codeOffset=jitUsed;jitUsed+=aligned;
         Uint32 *const code=jitArena+e->codeOffset;
+        e->repeat=repeat;
+        e->hotPrefix=(key.prefix&15)|(((key.prefix>>4)&15)<<8)|
+            (((key.prefix>>8)&1)<<16)|(((key.prefix>>9)&1)<<24);
         e->end=plan.end;e->cost=plan.cost;e->last=plan.last;
         e->requirements=(plan.usesRam?1:0)|(plan.usesRom?2:0)|(plan.writesRam?4:0);e->count=plan.count;e->bytes=plan.bytes;e->next=plan.next;e->words=assembler.size;
         memcpy(e->guest,bytes,e->bytes);
@@ -2838,10 +2886,112 @@ static void ResetNativeCache()
     memset(jitCache,0,sizeof(jitCache));
     memset(jitVictim,0,sizeof(jitVictim));
     memset(jitHint,0,sizeof(jitHint));
+    memset(jitCooldown,0,sizeof(jitCooldown));
     jitUsed=0;
 }
 #endif
-Int32 SNGSU::RunNativeBlock(Int32 remaining, Uint32 &retired)
+SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 remaining,Uint32 &retired)
+{
+    const JitEntry &e=*static_cast<const JitEntry *>(entry);
+    unsigned iterations=1;
+    if(e.repeat && !(m_RomDelay|m_RamDelay) && m_R[13]==e.key.pc) {
+        iterations=(unsigned)remaining/e.cost;
+        const unsigned count=m_R[12]?m_R[12]:65536u;
+        if(iterations>count)iterations=count;
+    }
+#if SNDBG_LOG
+    if(retired<=2000000u && iterations*e.count>2000000u-retired)
+        iterations=(2000000u-retired)/e.count;
+    if(iterations*e.count>0xffffffffu-retired)
+        iterations=(0xffffffffu-retired)/e.count;
+    if(!iterations)return remaining;
+#endif
+#if SNGSU_JIT_TEST
+    ExecuteWords(jitArena+e.codeOffset,e.words,this,sizeof(*this),m_pRamFast,m_uRamSize,iterations);
+#else
+    typedef void (*NativeLeaf)(SNGSU *,Uint8 *,unsigned);
+    reinterpret_cast<NativeLeaf>(jitArena+e.codeOffset)(this,m_pRamFast,iterations);
+#endif
+    const unsigned consumed=e.cost*iterations;
+    if(!(e.requirements&4))AdvanceFetchEvents(consumed);
+    m_Pipeline=e.next;m_PipelineFetchClocks=e.key.fetch;m_LastStepClocks=e.last;
+    m_Sreg=e.end.s;m_Dreg=e.end.d;m_bAlt1=e.end.a1;m_bAlt2=e.end.a2;m_bB=e.end.b;
+#if SNDBG_LOG
+    retired+=e.count*iterations;m_JitRetired+=e.count*iterations;++m_JitRuns;
+    if(e.cacheOff==0xffff)m_OutsideFetches+=e.bytes;
+    if(iterations>1){++m_JitRepeatRuns;m_JitRepeatOps+=(iterations-1)*e.count;}
+#endif
+    return remaining-consumed;
+}
+
+SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining,Uint32 &retired)
+{
+    const Uint16 pc=m_R[15];
+    const Uint32 token=jitHint[pc];
+    const unsigned hint=token&8191u;
+    if(JitHintMatches(token,m_Pipeline,remaining) && jitSelfState==1) {
+        const JitEntry &e=jitCache[(hint-1)/JitWays][(hint-1)&(JitWays-1)];
+        Uint32 prefix;memcpy(&prefix,&m_Sreg,4);
+        const unsigned clock=2-(m_CLSR&1);
+        const Uint16 off=(Uint16)(pc-m_CBR);
+        if(e.status==2 && e.key.pc==pc && e.cost<=remaining &&
+           e.key.op==m_Pipeline && e.key.initial==m_PipelineFetchClocks &&
+           e.hotPrefix==prefix && ((e.key.prefix>>10)&1)==m_bB &&
+           e.key.fast==((m_CFGR&0x20)!=0)) {
+            const Uint8 *bytes=nullptr;
+            if(off<512) {
+                if(off==e.cacheOff && e.key.fetch==clock &&
+                   (m_CacheValid&e.lineMask)==e.lineMask && !(m_RomDelay && m_RamDelay))
+                    bytes=m_Cache+off;
+            } else if(e.cacheOff==0xffff && e.key.fetch==clock+4 &&
+                      !(m_RomDelay|m_RamDelay) && m_CodeFast.base) {
+                const unsigned index=pc&m_CodeFast.mask;
+                if(e.bytes<=m_CodeFast.mask+1-index && e.bytes<=65536u-pc && e.bytes<=65536u-off)
+                    bytes=m_CodeFast.base+index;
+            }
+            if(bytes && (!(e.requirements&1) || (m_pRamFast && m_uRamMask &&
+                   !(reinterpret_cast<uintptr_t>(m_pRamFast)&1) && !m_RamDelay)) &&
+               (!(e.requirements&2) || (!m_RomDelay && m_RomBufValid)) &&
+               (!(e.requirements&4) || !m_RomDelay) &&
+               SameBytes(e.guest,bytes,e.bytes)) {
+                const Int32 next=ExecuteNativeBlock(&e,remaining,retired);
+#if SNDBG_LOG
+                if(next!=remaining)++m_JitHotHits;
+#endif
+                return next;
+            }
+        }
+    }
+#if !SNGSU_JIT_FORCE
+    // Negative admissions may be extremely frequent. Retry periodically per
+    // guest PC, never on every failed lookup. Hot leaves bypass this gate.
+    if(jitCooldown[pc]){
+        --jitCooldown[pc];
+#if SNDBG_LOG
+        ++m_JitThrottled;
+#endif
+        return remaining;
+    }
+    jitCooldown[pc]=3;
+    if(m_Pipeline==0 || m_Pipeline==0x4c || m_Pipeline==2) {
+        jitCooldown[pc]=15;
+#if SNDBG_LOG
+        ++m_JitThrottled;
+#endif
+        return remaining;
+    }
+#endif
+#if SNDBG_LOG
+    ++m_JitColdProbes;
+#endif
+    return FindNativeBlock(remaining,retired);
+}
+
+Int32 SNGSU::RunNativeBlock(Int32 remaining,Uint32 &retired) {
+    return TryNativeBlock(remaining,retired);
+}
+
+__attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &retired)
 {
     using namespace GsuJit;
     if(remaining<4 || !Eligible(m_Pipeline) || m_PipelineFetchClocks<=0 ||
@@ -2902,7 +3052,7 @@ Int32 SNGSU::RunNativeBlock(Int32 remaining, Uint32 &retired)
     }
 #endif
     JitEntry *e=nullptr;
-    unsigned hint=jitHint[pc];
+    unsigned hint=jitHint[pc]&8191u;
     if(hint) {
         --hint;
         JitEntry &fast=jitCache[hint/JitWays][hint&(JitWays-1)];
@@ -2920,6 +3070,9 @@ Int32 SNGSU::RunNativeBlock(Int32 remaining, Uint32 &retired)
             }
         }
         if(!e && rejected) {
+#if !SNGSU_JIT_FORCE
+            jitCooldown[pc]=31; // known unprofitable or unsupported variant
+#endif
 #if SNDBG_LOG
             ++m_JitRejected;
 #endif
@@ -2946,7 +3099,12 @@ Int32 SNGSU::RunNativeBlock(Int32 remaining, Uint32 &retired)
 #if SNGSU_JIT_FORCE
         if(!e)e=&jitCache[set][jitVictim[set]++&(JitWays-1)];
 #endif
-        if(!e)return remaining;
+        if(!e) {
+#if !SNGSU_JIT_FORCE
+            jitCooldown[pc]=31; // all ways already hold compiled leaves
+#endif
+            return remaining;
+        }
         e->key=key;e->status=1;e->seen=1;
 #if !SNGSU_JIT_FORCE
         return remaining;
@@ -2968,6 +3126,9 @@ Int32 SNGSU::RunNativeBlock(Int32 remaining, Uint32 &retired)
         m_JitCompileTicks+=(Uint32)(ProfCtrGetCycle()-compileStart);
 #endif
         if(!compiled) {
+#if !SNGSU_JIT_FORCE
+            jitCooldown[pc]=31;
+#endif
 #if SNDBG_LOG
             ++m_JitRejected;
 #endif
@@ -2978,26 +3139,14 @@ Int32 SNGSU::RunNativeBlock(Int32 remaining, Uint32 &retired)
 #endif
     }
     if(e->cost>remaining)return remaining;
-    jitHint[pc]=(Uint16)(set*JitWays+(e-jitCache[set])+1);
-#if SNDBG_LOG
-    // Keep the original watchdog boundary on the interpreter path.
-    if(retired<=2000000u && e->count>2000000u-retired)return remaining;
-    if(e->count>0xffffffffu-retired)return remaining;
-#endif
-#if SNGSU_JIT_TEST
-    ExecuteWords(jitArena+e->codeOffset,e->words,this,sizeof(*this),m_pRamFast,m_uRamSize);
-#else
-    typedef void (*NativeLeaf)(SNGSU *, Uint8 *);
-    reinterpret_cast<NativeLeaf>(jitArena+e->codeOffset)(this,m_pRamFast);
-#endif
-    if(!(e->requirements&4))AdvanceFetchEvents(e->cost);
-    m_Pipeline=e->next;m_PipelineFetchClocks=fetch;m_LastStepClocks=e->last;
-    m_Sreg=e->end.s;m_Dreg=e->end.d;m_bAlt1=e->end.a1;m_bAlt2=e->end.a2;m_bB=e->end.b;
-#if SNDBG_LOG
-    retired+=e->count;m_JitRetired+=e->count;++m_JitRuns;
-    if(off>=512)m_OutsideFetches+=e->bytes;
-#endif
-    return remaining-e->cost;
+    jitHint[pc]=(Uint32)(set*JitWays+(e-jitCache[set])+1)|
+        ((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|((Uint32)e->requirements<<29);
+    e->cacheOff=off<512?off:0xffff;
+    if(off<512) {
+        const unsigned first=off>>4,last=(off+e->bytes-1)>>4;
+        e->lineMask=((~0u>> (31-last)) & (~0u<<first));
+    }
+    return ExecuteNativeBlock(e,remaining,retired);
 }
 #endif
 
@@ -3047,7 +3196,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
             const Uint32 t=sampled?ProfCtrGetCycle():0;
 #endif
 #endif
-            const Int32 next=RunNativeBlock(remaining,retired);
+            const Int32 next=TryNativeBlock(remaining,retired);
 #if SNDBG_LOG && !SNGSU_JIT_TEST
             if(sampled) {
                 const Uint32 ticks=ProfCtrGetCycle()-t;

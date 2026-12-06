@@ -159,11 +159,13 @@ struct Compiler : Asm {
     Layout l;
     int guest[8];
     unsigned age[8], seq=0, slots=8, latency=6;
+    Uint16 touched=0;
     bool dirty[8], carryLoaded=false, carryDirty=false;
     explicit Compiler(Layout v):l(v) {
         for(unsigned i=0;i<8;++i){guest[i]=-1;age[i]=0;dirty[i]=false;}
     }
     unsigned slot(unsigned n,bool loadOld) {
+        touched|=(Uint16)(1u<<n);
         unsigned k=0;
         for(unsigned i=0;i<slots;++i) {
             if(guest[i]==(int)n){age[i]=++seq;return i+8;}
@@ -342,10 +344,35 @@ struct Compiler : Asm {
         if(live&ZS)zeroSign(T,op==0x9e || op==0xc0);
         set(o.d,T);
     }
-    bool finish(const Plan &p,unsigned memLatency) {
+    bool finish(const Plan &p,unsigned memLatency,bool repeat=false) {
         latency=memLatency;
         if(p.usesRam){slots=7;mov(15,5);} // a1 = Game Pak RAM
+        // A repeated leaf reserves r15 as the iteration counter. If the
+        // entire live register set fits in the remaining host slots, pin
+        // it across the native back edge instead of reloading/spilling.
+        bool retained=false;
+        if(repeat) {
+            slots=7;mov(15,6);
+            Compiler scan(l);scan.slots=7;scan.latency=memLatency;
+            for(unsigned i=0;i<p.count && scan.ok;++i)scan.emit(p.ops[i]);
+            if(scan.ok && __builtin_popcount((unsigned)scan.touched)<=7) {
+                retained=true;
+                unsigned k=0;
+                for(unsigned n=0;n<16;++n)if(scan.touched&(1u<<n)) {
+                    guest[k]=n;age[k]=++seq;
+                    load(0x25,k+8,l.regs+n*2);++k;
+                }
+                // Flag carry can also survive the back edge in host C.
+                if(scan.carryLoaded){load(0x24,C,l.cy);carryLoaded=true;}
+            }
+        }
+        const unsigned loopStart=size;
         for(unsigned i=0;i<p.count && ok;++i)emit(p.ops[i]);
+        if(retained) {
+            i(9,15,15,-1);
+            const int displacement=(int)loopStart-(int)size-1;
+            i(5,0,15,displacement);put(0);
+        }
         for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
         if(carryDirty)store(0x28,C,l.cy);
         // All architectural registers/flags are committed before evaluating
@@ -374,6 +401,11 @@ struct Compiler : Asm {
         } else if(p.flow>=0x98 && p.flow<=0x9d)
             load(0x25,T,l.regs+(p.flow&15)*2);
         store(0x29,T,l.regs+15*2);
+        if(repeat && !retained) {
+            i(9,15,15,-1);
+            const int displacement=(int)loopStart-(int)size-1;
+            i(5,0,15,displacement);put(0); // bne r15,zero,body
+        }
         r(8,0,31,0);put(0); // jr ra / delay slot
         return ok;
     }
@@ -381,9 +413,9 @@ struct Compiler : Asm {
 // Executes the exact emitted words on non-MIPS hosts, not a second GSU
 // interpreter. Only enabled for differential tests; never in a PS2 ELF.
 #if SNGSU_JIT_TEST
-inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned size,Uint8 *ram=nullptr,unsigned ramSize=0)
+inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned size,Uint8 *ram=nullptr,unsigned ramSize=0,unsigned iterations=1)
 {
-    Uint32 r[32]={},lo=0; r[5]=0x10000000u;
+    Uint32 r[32]={},lo=0; r[5]=0x10000000u; r[6]=iterations;
     Uint8 *mem=(Uint8*)base;
     for(unsigned pc=0;pc<count;++pc) {
         Uint32 w=code[pc],op=w>>26,rs=(w>>21)&31,rt=(w>>16)&31,rd=(w>>11)&31,
@@ -408,6 +440,13 @@ inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned s
             case 0x2b:r[rd]=r[rs]<r[rt];break;
             default:abort();
             }
+        } else if(op==5) {
+            if(pc+1>=count || code[pc+1])abort();
+            if(r[rs]!=r[rt]) {
+                const Int32 target=(Int32)pc+1+si;
+                if(target<0 || (unsigned)target>=count)abort();
+                pc=(unsigned)target-1;
+            } else ++pc;
         } else if(op==9)r[rt]=r[rs]+(Uint32)si;
         else if(op==0xb)r[rt]=r[rs]<(Uint32)si;
         else if(op==0xc)r[rt]=r[rs]&imm;

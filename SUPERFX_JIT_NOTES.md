@@ -63,3 +63,43 @@ Use diag1 and send the emulog/EE reports. Look for:
 
 Compare the same scene, same settings, and same ROM against the reference
 build. No cartridge ROM, user save, or generated ELF is in this overlay.
+
+## Dispatcher revision — base 9274037
+
+The first on-device log confirmed the native self-test passed but the
+dispatcher cost outweighed its benefits (3.62 guest instructions per
+native invocation; roughly 4.12 ms/frame through the sampled lookup/execution
+path). This revision separates the hot path from the cold hash/compiler path.
+
+- Packed PC hint checks opcode and budget at interpreter control-flow exits.
+- Hot lookup validates actual fetched bytes, prefix, fetch timing, cache-line
+  validity, and memory readiness directly; no hash-table scan or speculative
+  byte window on a hit.
+- Per-PC negative admission cooldown avoids retrying full lookups on every
+  miss. Known rejections have a longer cooldown; valid hot hits bypass it.
+- Consecutive native leaves use the same inlined dispatcher; this is not
+  unchecked native cross-block patching.
+- Eligible cached LOOP blocks execute a native back edge with a bounded
+  iteration count. Up to seven guest registers can remain in EE registers
+  across iterations; otherwise the loop remains native but spills each
+  iteration. Refuse repetition if the body changes R12/R13 unexpectedly or
+  has pending memory events. Startup checks the new native-loop ABI.
+- New [snes-gsu-jit-dispatch] counters separate hot hits, cold lookups,
+  throttled probes, repeated-loop runs and extra retired instructions.
+- Additional hint/cooldown storage is 192 KiB; code arena remains bounded.
+
+Host replay against the original interpreter: all 9,900 checkpoints match.
+The previous and new host-model metrics (not EE wall-clock benchmarks):
+
+| Replay | Old native coverage | New native coverage | Old full probes | New cold probes |
+|--|--:|--:|--:|--:|
+| Boot/campaign | 21.89% | 29.31% | 27,739,863 | 2,556,759 |
+| Corneria neutral | 11.57% | 23.84% | 4,416,119 | 557,142 |
+| Corneria movement | 10.69% | 23.62% | 4,338,094 | 570,867 |
+
+The native loop is covered by dedicated synthetic tests (1,728 extra
+retirements with forced admission; 1,512 with normal admission) but was not
+used in these Star Fox replay windows. All legacy state differential tests
+(diag0/1/2), 65,536 randomized cases, ASan/UBSan, dispatch/wide/pipeline/poll
+full-core tests and exact work counts also passed. Native PS2 compilation
+and performance still require CI and on-device validation.

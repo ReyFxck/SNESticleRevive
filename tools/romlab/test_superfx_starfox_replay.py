@@ -60,6 +60,16 @@ def report_jit(log):
     total = sum(map(int, re.findall(r"\[snes-gsu-work\] retired=(\d+)", log)))
     assert 0 < retired <= total and runs > 0
     print(f"JIT: blocks={runs} retired={retired}/{total} ({100*retired/max(total,1):.2f}%) compiled={compiled} misses={misses} rejected={rejected} words={words}", flush=True)
+    paths = [list(map(int, x)) for x in re.findall(
+        r"\[snes-gsu-jit-dispatch\] hot=(\d+) cold=(\d+) throttled=(\d+) repeat-runs=(\d+) repeat-extra-ops=(\d+)", log)]
+    probes = sum(map(int, re.findall(r"\[snes-gsu-jit-cost\] probes=(\d+)", log)))
+    if paths:
+        hot, cold, throttled, repeats, extra = map(sum, zip(*paths))
+        assert hot <= runs and repeats <= runs and extra <= retired
+        assert hot + cold + throttled <= probes
+        print(f"JIT dispatch: probes={probes} hot={hot} cold={cold} throttled={throttled} repeat-runs={repeats} repeat-extra-ops={extra}", flush=True)
+    else:
+        print(f"JIT dispatch: probes={probes}", flush=True)
 
 
 def main():

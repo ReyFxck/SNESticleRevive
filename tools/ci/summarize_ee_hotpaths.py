@@ -7,7 +7,7 @@ from pathlib import Path
 
 FUNCTION = re.compile(r"^\s*[0-9a-f]+ <(.+)>:$")
 INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s+(\S+)\s*(.*)$")
-TARGET = re.compile(r"::(?:RunActiveCycles|RunNativeBlock|RunRegisterSpan|RunPositiveBudget|RunGoPollSpan|"
+TARGET = re.compile(r"::(?:RunActiveCycles|RunNativeBlock|FindNativeBlock|RunRegisterSpan|RunPositiveBudget|RunGoPollSpan|"
                     r"FetchPairSuccessor|AdvanceFetchEventsPending|PixFlush|PixMovePrimaryToSecondary|PipeWord|"
                     r"CodeReadSlow|RunExactStoreKernel|RunExactPlotKernel|Plot|Rpix|"
                     r"FetchLineBackgrounds|RenderLine8|SyncGSUTo)\(")

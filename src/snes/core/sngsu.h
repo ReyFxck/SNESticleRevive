@@ -247,6 +247,11 @@ public:
     Uint32 JitRejected() const { return m_JitRejected; }
     Uint32 JitWords() const { return m_JitWords; }
     Uint32 JitProbes() const { return m_JitProbes; }
+    Uint32 JitHotHits() const { return m_JitHotHits; }
+    Uint32 JitColdProbes() const { return m_JitColdProbes; }
+    Uint32 JitThrottled() const { return m_JitThrottled; }
+    Uint32 JitRepeatRuns() const { return m_JitRepeatRuns; }
+    Uint32 JitRepeatOps() const { return m_JitRepeatOps; }
     Uint32 JitSamples() const { return m_JitSamples; }
     Uint32 JitHitSamples() const { return m_JitHitSamples; }
     Uint32 JitCompileTicks() const { return m_JitCompileTicks; }
@@ -389,6 +394,7 @@ private:
     Uint32 m_RegisterSpanInstructions, m_RegisterSpanRuns;
     Uint32 m_JitRuns, m_JitRetired, m_JitCompiles, m_JitMisses, m_JitRejected, m_JitWords;
     Uint32 m_JitProbes, m_JitSamples, m_JitHitSamples, m_JitCompileTicks;
+    Uint32 m_JitHotHits,m_JitColdProbes,m_JitThrottled,m_JitRepeatRuns,m_JitRepeatOps;
     Uint64 m_JitSampleTicks, m_JitHitTicks;
     Uint32 m_OutsideFetches, m_LineFills;
 #if SNDBG_DEEP
@@ -453,6 +459,9 @@ private:
     Int32  RunRegisterSpan(Int32 remaining);
 #if SNGSU_JIT_ACTIVE
     Int32 RunNativeBlock(Int32 remaining, Uint32 &retired);
+    Int32 TryNativeBlock(Int32 remaining, Uint32 &retired);
+    Int32 FindNativeBlock(Int32 remaining, Uint32 &retired);
+    Int32 ExecuteNativeBlock(const void *entry,Int32 remaining,Uint32 &retired);
 #endif
     Int32  TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op);
     Int32  RunCachedLoop(Int32 remaining);

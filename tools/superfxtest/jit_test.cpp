@@ -59,6 +59,26 @@ static void warmAndModify()
     printf("JIT cache warm/reuse/modification: %u native blocks, %u retired; PASS\n",runs,ops);
 }
 
+static void repeatLoop()
+{
+    unsigned runs=0,ops=0,repeat=0;
+    for(unsigned trial=0;trial<96;++trial) {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0xab00;g.m_CacheValid=~0u;g.m_R[15]=0xab01;
+        g.m_R[13]=0xab01;g.m_R[12]=(trial&1)?3:0;
+        g.m_R[1]=0xfffe;g.m_R[2]=trial;
+        g.m_Pipeline=1;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
+        memset(g.m_Cache,1,sizeof(g.m_Cache));
+        const Uint8 body[]={0xd1,0xd2,0x3c,1,0};
+        memcpy(g.m_Cache+1,body,sizeof(body));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
+        repeat+=g.JitRepeatOps();
+    }
+    assert(repeat>100);
+    printf("JIT native LOOP: %u extra guest instructions through native back edge; PASS\n",repeat);
+}
+
 static void randomized()
 {
     Uint8 rom[1024],ram[1024];
@@ -120,6 +140,7 @@ static void randomized()
 int main()
 {
     warmAndModify();
+    repeatLoop();
 #if SNGSU_JIT_FORCE
     randomized();
 #endif

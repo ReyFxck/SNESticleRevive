@@ -4187,6 +4187,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned)m_GSU.JitProbes(),(unsigned)m_GSU.JitSamples(),(unsigned)m_GSU.JitHitSamples(),
                     (unsigned long long)m_GSU.JitSampleTicks(),(unsigned long long)m_GSU.JitHitTicks(),
                     (unsigned)m_GSU.JitCompileTicks());
+                DLog("[snes-gsu-jit-dispatch] hot=%u cold=%u throttled=%u repeat-runs=%u repeat-extra-ops=%u",
+                    (unsigned)m_GSU.JitHotHits(), (unsigned)m_GSU.JitColdProbes(),
+                    (unsigned)m_GSU.JitThrottled(), (unsigned)m_GSU.JitRepeatRuns(),
+                    (unsigned)m_GSU.JitRepeatOps());
                 Uint32 rawOp[4] = {}, rawCount[4] = {};
                 for (Uint32 k = 0; k < 4; ++k)
                 {
