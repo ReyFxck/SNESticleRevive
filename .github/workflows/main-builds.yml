@@ -124,10 +124,15 @@ jobs:
           restore-keys: |
             snesticle-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-
 
+      - name: Validate GSU native code emitter on host
+        if: matrix.variant == 'diag1'
+        run: bash tools/superfxtest/test_jit.sh
+
       - name: Build and validate packed ELF
         env:
           CI_BUILD_JOBS: ${{ vars.CI_BUILD_JOBS }}
           CI_GSU_OPT_LEVEL: ${{ vars.CI_GSU_OPT_LEVEL }}
+          CI_GSU_JIT: ${{ vars.CI_GSU_JIT }}
           CI_GSU_MMI_STORE: ${{ vars.CI_GSU_MMI_STORE }}
           CI_GSU_REGISTER_SPAN: ${{ vars.CI_GSU_REGISTER_SPAN }}
           CI_VU0_SHADOW: ${{ vars.CI_VU0_SHADOW }}

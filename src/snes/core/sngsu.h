@@ -41,6 +41,24 @@
 #include "types.h"
 #include "sndbglog.h"
 
+#ifndef SNGSU_JIT
+#define SNGSU_JIT 0
+#endif
+#ifndef SNGSU_JIT_FORCE
+#define SNGSU_JIT_FORCE 0
+#endif
+#ifndef SNGSU_JIT_TEST
+#define SNGSU_JIT_TEST 0
+#endif
+#if SNGSU_JIT_FORCE && !SNGSU_JIT_TEST
+#error SNGSU_JIT_FORCE is only for host tests
+#endif
+#if SNGSU_JIT && !SNDBG_DEEP && ((CODE_PLATFORM == CODE_PS2 && defined(__mips__)) || SNGSU_JIT_TEST)
+#define SNGSU_JIT_ACTIVE 1
+#else
+#define SNGSU_JIT_ACTIVE 0
+#endif
+
 #if SNDBG_LOG
 struct SNGSUDiagT
 {
@@ -222,6 +240,18 @@ public:
     Uint32 ExactStoreRuns() const { return m_ExactStoreRuns; }
     Uint32 PlotBlockInstructions() const { return m_PlotBlockInstructions; }
     Uint32 PlotBlockRuns() const { return m_PlotBlockRuns; }
+    Uint32 JitRuns() const { return m_JitRuns; }
+    Uint32 JitRetired() const { return m_JitRetired; }
+    Uint32 JitCompiles() const { return m_JitCompiles; }
+    Uint32 JitMisses() const { return m_JitMisses; }
+    Uint32 JitRejected() const { return m_JitRejected; }
+    Uint32 JitWords() const { return m_JitWords; }
+    Uint32 JitProbes() const { return m_JitProbes; }
+    Uint32 JitSamples() const { return m_JitSamples; }
+    Uint32 JitHitSamples() const { return m_JitHitSamples; }
+    Uint32 JitCompileTicks() const { return m_JitCompileTicks; }
+    Uint64 JitSampleTicks() const { return m_JitSampleTicks; }
+    Uint64 JitHitTicks() const { return m_JitHitTicks; }
     Uint32 RegisterSpanInstructions() const { return m_RegisterSpanInstructions; }
     Uint32 RegisterSpanRuns() const { return m_RegisterSpanRuns; }
     Uint32 FusedInstructions() const { return m_FusedInstructions; }
@@ -357,6 +387,9 @@ private:
     Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
     Uint32 m_FusedInstructions, m_FusedSlowFetches;
     Uint32 m_RegisterSpanInstructions, m_RegisterSpanRuns;
+    Uint32 m_JitRuns, m_JitRetired, m_JitCompiles, m_JitMisses, m_JitRejected, m_JitWords;
+    Uint32 m_JitProbes, m_JitSamples, m_JitHitSamples, m_JitCompileTicks;
+    Uint64 m_JitSampleTicks, m_JitHitTicks;
     Uint32 m_OutsideFetches, m_LineFills;
 #if SNDBG_DEEP
     SNGSUProfile m_Profile;
@@ -418,6 +451,9 @@ private:
     Int32  RunActiveCycles(Int32 remaining);
     void RunPositiveBudget(Int32 remaining);
     Int32  RunRegisterSpan(Int32 remaining);
+#if SNGSU_JIT_ACTIVE
+    Int32 RunNativeBlock(Int32 remaining, Uint32 &retired);
+#endif
     Int32  TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op);
     Int32  RunCachedLoop(Int32 remaining);
     Int32  RunExactCachedKernel(Int32 remaining, Uint32 off, Uint32 distance, Uint32 clock);

@@ -51,6 +51,17 @@ def check_motion_report(log, expected):
     assert direction_work == work, (direction_work, work)
 
 
+def report_jit(log):
+    stats = [list(map(int, x)) for x in re.findall(
+        r"\[snes-gsu-jit\] enabled=(\d+) runs=(\d+) retired=(\d+) compiled=(\d+) misses=(\d+) rejected=(\d+) emitted-words=(\d+)", log)]
+    if not stats or not any(x[0] for x in stats):
+        return
+    runs, retired, compiled, misses, rejected, words = [sum(x[i] for x in stats) for i in range(1, 7)]
+    total = sum(map(int, re.findall(r"\[snes-gsu-work\] retired=(\d+)", log)))
+    assert 0 < retired <= total and runs > 0
+    print(f"JIT: blocks={runs} retired={retired}/{total} ({100*retired/max(total,1):.2f}%) compiled={compiled} misses={misses} rejected={rejected} words={words}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
@@ -76,9 +87,10 @@ def main():
         state = root / "corneria.state"
         run(args.before, args.rom, "--input", boot, "--frames", 7500,
             "--trace", old, "--checkpoint", state)
-        run(args.after, args.rom, "--input", boot, "--frames", 7500, "--trace", new)
+        bootlog = run(args.after, args.rom, "--input", boot, "--frames", 7500, "--trace", new)
         compare(old, new, 7500)
         print("Boot/Campaign: 7500 matching checkpoints", flush=True)
+        report_jit(bootlog)
         for mode in ("neutral","move"):
             movie = root / f"{mode}.input"
             movie.write_text("0 NONE\n" + ("".join(
@@ -91,6 +103,7 @@ def main():
             check_motion_report(log, [60,1140] if mode == "move" else [1200,0])
             compare(old, new, 1200)
             print(f"Corneria {mode}: 1200 matching checkpoints", flush=True)
+            report_jit(log)
             if args.bench:
                 times = [[], []]
                 for i in range(7):

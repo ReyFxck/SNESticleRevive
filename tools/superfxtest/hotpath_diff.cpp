@@ -833,4 +833,5 @@ int main(int argc, char **)
 {
     if (argc == 1) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
+    return 0;
 }

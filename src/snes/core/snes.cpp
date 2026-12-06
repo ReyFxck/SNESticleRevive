@@ -4179,6 +4179,14 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 DLog("[snes-gsu-register-span] enabled=%u runs=%u retired=%u",
                      (unsigned)(SNGSU_REGISTER_SPAN && !SNDBG_DEEP), (unsigned)m_GSU.RegisterSpanRuns(),
                      (unsigned)m_GSU.RegisterSpanInstructions());
+                DLog("[snes-gsu-jit] enabled=%u runs=%u retired=%u compiled=%u misses=%u rejected=%u emitted-words=%u",
+                    (unsigned)SNGSU_JIT_ACTIVE, (unsigned)m_GSU.JitRuns(), (unsigned)m_GSU.JitRetired(),
+                    (unsigned)m_GSU.JitCompiles(), (unsigned)m_GSU.JitMisses(), (unsigned)m_GSU.JitRejected(),
+                    (unsigned)m_GSU.JitWords());
+                DLog("[snes-gsu-jit-cost] probes=%u samples/hits=%u/%u ticks/all-hits=%llu/%llu compile-ticks=%u",
+                    (unsigned)m_GSU.JitProbes(),(unsigned)m_GSU.JitSamples(),(unsigned)m_GSU.JitHitSamples(),
+                    (unsigned long long)m_GSU.JitSampleTicks(),(unsigned long long)m_GSU.JitHitTicks(),
+                    (unsigned)m_GSU.JitCompileTicks());
                 Uint32 rawOp[4] = {}, rawCount[4] = {};
                 for (Uint32 k = 0; k < 4; ++k)
                 {
