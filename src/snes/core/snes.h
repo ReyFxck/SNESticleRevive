@@ -64,6 +64,7 @@ public:
     void    SaveState(void *pState, Int32 nStateBytes);
     void    RestoreState(void *pState, Int32 nStateBytes);
     Int32   GetStateSize();
+    bool LoadDSP4Firmware(const Uint8 *data, Uint32 bytes);
 
     Int32   GetSRAMBytes();
     Uint8   *GetSRAMData();
@@ -88,8 +89,10 @@ private:
 #if SNES_DSP1
 	SNDSP1		m_DSP1;
 	SNDSP2		m_DSP2;
-	// DSP-4 (Top Gear 3000): HLE self-contained, sem firmware.
+	// DSP-4 (Top Gear 3000), NEC uPD7725 LLE with external firmware.
 	SNDSP4		m_DSP4;
+	Uint32 m_uDSP4Clock;
+	void SyncDSP4();
 #endif
 
 	SNOBC1		m_OBC1;

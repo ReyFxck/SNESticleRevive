@@ -242,6 +242,9 @@ jobs:
           bash tools/superfxtest/build.sh
           tools/superfxtest/gsu_test
 
+      - name: Verify NEC DSP-4 firmware core and address map
+        run: bash tools/dsp4test/test.sh
+
       - name: Verify integrated portable ROM Lab
         run: |
           bash tools/romlab/build.sh

@@ -93,9 +93,9 @@ Não é obrigatório, claro haha. 💚
 **SNES special chips (coprocessors):**
 - **DSP‑1 / DSP‑1B** — Pilotwings, Super Mario Kart, etc. (`sndsp1`) — clean‑room
 - **DSP‑2** — Dungeon Master (`sndsp2`) — clean‑room
-- **DSP‑4** — Top Gear 3000 (`sndsp4`) — the previous ZSNES-derived HLE has
-  been removed. The current tree keeps a small project-owned placeholder while
-  a GPLv3-compatible NEC DSP implementation is prepared.
+- **DSP‑4** — Top Gear 3000 (`sndsp4`) — experimental NEC uPD7725 LLE,
+  adapted from ISC-licensed ares; requires an external DSP-4 firmware dump
+  (see [DSP-4 setup and validation](docs/DSP4_LLE.md)).
 - **CX4** — Mega Man X2 / X3 (`sncx4`)
 - **OBC1** — Metal Combat (`snobc1`)
 - **S‑DD1** — Star Ocean, Street Fighter Alpha 2 (`snsdd1`)
@@ -848,8 +848,8 @@ Release notes are published directly on the [GitHub Releases](https://github.com
 
 - **Coprocessors**: added DSP‑1, DSP‑2, CX4, OBC1, S‑DD1 and S‑RTC, each
   written clean‑room and verified host‑side against public references.
-  The former ZSNES-derived DSP‑4 HLE has been removed; `sndsp4` is currently a
-  project-owned placeholder pending a new GPLv3-compatible NEC DSP core.
+  The former ZSNES-derived DSP‑4 HLE has been removed; `sndsp4` now has
+  an experimental NEC uPD7725 LLE backend with external firmware.
 - **NES (MesenCE) integration**: MesenCE is the sole NES backend, with the
   PS2 bridge handling render, input, audio, SRAM and variable-size save states.
   The former InfoNES/K6502 backend and its separate `nes_snd_emu` dependency

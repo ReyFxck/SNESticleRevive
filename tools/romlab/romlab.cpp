@@ -778,6 +778,55 @@ static std::vector<uint8_t> BuildSelfTestRom()
     return rom;
 }
 
+static bool CheckDSP4Bus()
+{
+    // The synthetic cart deliberately selects the real DSP-4 map. No
+    // game or chip firmware is checked into the test suite.
+    std::vector<uint8_t> image = BuildSelfTestRom();
+    SNRomInfoT *header = (SNRomInfoT *)&image[0x7FC0];
+    memset(header->Title, ' ', sizeof(header->Title));
+    memcpy(header->Title, "TOP GEAR 3000", 13);
+    header->RomType = 3;
+    CMemFileIO file;
+    file.Open(image.data(), (Uint32)image.size());
+    SnesRom rom;
+    if (rom.LoadRom(&file) != Emu::Rom::LOADERROR_NONE ||
+        !(rom.m_Flags & SNROM_FLAG_DSP4)) return false;
+    SnesSystem system;
+    system.SetSnesRom(&rom);
+    Uint8 fw[SNDSP4::FirmwareBytes] = {};
+    // LD DR=1234; JRQM self; LD DR=5678; JRQM self; LJMP 0.
+    const Uint32 ops[] = {0xc48d06, 0x97c004, 0xd59e06, 0x97c00c, 0xa00000};
+    for (unsigned n=0;n<sizeof(ops)/sizeof(ops[0]);++n)
+        for (unsigned b=0;b<3;++b) fw[n*3+b] = Uint8(ops[n]>>(8*b));
+    if (!system.LoadDSP4Firmware(fw,sizeof(fw))) return false;
+    system.Reset();
+    SNCpuT *cpu = system.GetCpu();
+    SNCPUConsumeCycles(cpu, 100);
+    if (SNCPURead8(cpu, 0x30c000)!=0x80 ||
+        SNCPURead8(cpu, 0xb08000)!=0x34 ||
+        SNCPURead8(cpu, 0xbfc000)!=0x90 ||
+        SNCPURead8(cpu, 0x3f9fff)!=0x12 ||
+        SNCPURead8(cpu, 0x30ffff)!=0x00) return false;
+    SNCPUConsumeCycles(cpu, 100);
+    if (SNCPURead8(cpu, 0xbfc000)!=0x80 ||
+        SNCPURead8(cpu, 0x3fa000)!=0x78 ||
+        SNCPURead8(cpu, 0xbfbfff)!=0x56) return false;
+    Emu::SysInputT input = {};
+    for (size_t i=1;i<EMUSYS_DEVICE_NUM;++i)
+        input.uPad[i]=EMUSYS_DEVICE_DISCONNECTED;
+    system.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
+    if (SNCPURead8(cpu, 0x30c000)!=0x80 ||
+        SNCPURead8(cpu, 0x308000)!=0x34) return false;
+    // Ejecting a cart must not leak its firmware or partial data register.
+    system.SetSnesRom(NULL);
+    system.SetSnesRom(&rom);
+    system.Reset();
+    if (SNCPURead8(cpu, 0x308000)!=0xff) return false;
+    puts("DSP-4 integrated mapper, bus, clock, unload: PASS");
+    return true;
+}
+
 static bool CheckExHiRomSramMirrors()
 {
     std::vector<uint8_t> image(0x600000, 0xFF);
@@ -1683,6 +1732,7 @@ static bool CheckActiveSCPUPollDifferential()
 
 static int SelfTestCommand()
 {
+    if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;

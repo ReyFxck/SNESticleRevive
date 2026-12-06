@@ -113,6 +113,36 @@ int _MainLoopReadBinaryData(Uint8 *pBuffer, Int32 nBufferBytes, const char *pRom
         return nBytes;
 }
 
+// Read the canonical little-endian firmware next to the game (including
+// an archive), using the same mapped IOP/SAF path as the ROM itself.
+static Bool _MainLoopLoadDSP4Firmware(const char *romPath)
+{
+    static Uint8 firmware[SNDSP4::FirmwareBytes + 64] _ALIGN(64);
+    char path[1024];
+    const char *end = strrchr(romPath, '/');
+    const char *colon = strrchr(romPath, ':');
+    if (!end || (colon && colon > end)) end = colon;
+    const size_t prefix = end ? (size_t)(end - romPath + 1) : 0;
+    if (prefix + sizeof("dsp4.program.rom") > sizeof(path)) return FALSE;
+    memcpy(path, romPath, prefix);
+    strcpy(path + prefix, "dsp4.rom");
+    if (_MainLoopReadBinaryData(firmware, SNDSP4::FirmwareBytes + 1, path)
+            == SNDSP4::FirmwareBytes &&
+        SNDSP4::IsKnownFirmware(firmware, SNDSP4::FirmwareBytes) &&
+        _pSnes->LoadDSP4Firmware(firmware, SNDSP4::FirmwareBytes))
+        return TRUE;
+    strcpy(path + prefix, "dsp4.program.rom");
+    if (_MainLoopReadBinaryData(firmware, SNDSP4::ProgramBytes + 1, path)
+            != SNDSP4::ProgramBytes)
+        return FALSE;
+    strcpy(path + prefix, "dsp4.data.rom");
+    if (_MainLoopReadBinaryData(firmware + SNDSP4::ProgramBytes,
+            SNDSP4::DataBytes + 1, path) != SNDSP4::DataBytes)
+        return FALSE;
+    return SNDSP4::IsKnownFirmware(firmware, SNDSP4::FirmwareBytes) &&
+        _pSnes->LoadDSP4Firmware(firmware, SNDSP4::FirmwareBytes) ? TRUE : FALSE;
+}
+
 int _MainLoopReadGZData(Uint8 *pBuffer, Int32 nBufferBytes, const char *pRomFile)
 {
         return MinizReadGZToBuffer(pRomFile, pBuffer, nBufferBytes);
@@ -538,6 +568,22 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
 	{
 		pSystem->SetRom(pRom);
 	}
+
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP4))
+    {
+        if (!_MainLoopLoadDSP4Firmware(pFileName))
+        {
+            _MainLoopSetLoadError("DSP-4: missing or invalid dsp4.rom (8192 bytes) next to game.");
+#if SNDBG_LOG
+            DLog("[dsp4-load] missing/invalid firmware for %s", pFileName);
+#endif
+            _pSnes->SetRom(NULL);
+            return FALSE;
+        }
+#if SNDBG_LOG
+        DLog("[dsp4-load] firmware accepted for %s", pFileName);
+#endif
+    }
 
     if (pSystem == _pNes && !_pNes->IsRomReady())
     {

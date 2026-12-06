@@ -9,8 +9,11 @@ Project-authored SNESticleRevive changes are distributed under the GNU General
 Public License, version 3 or (at your option) any later version. See LICENSE.
 
 The current source tree does not include the former ZSNES-derived DSP-4 HLE.
-DSP-4 is intentionally left behind a project-owned placeholder until a new
-GPLv3-compatible NEC DSP implementation is integrated.
+The current DSP-4 NEC uPD7725 executor is adapted from ares, revision
+99a40a48677075c4b6b120ef69c656fe48fbed98 (ISC license), by the SNESticle
+Revive contributors. Copyright (c) 2004-2025 ares team, Near et al.
+The full ISC notice is retained in src/snes/core/sndsp4.cpp.
+No original cartridge firmware is distributed.
 
 Super FX contribution
 ---------------------

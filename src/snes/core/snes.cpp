@@ -378,6 +378,8 @@ static Uint32 g_DbgCaptureSessionFrame = 0;
 // contagem de acessos ao DSP por janela (diagnostico de carga)
 static Uint32 g_TmgDspRd = 0;
 static Uint32 g_TmgDspWr = 0;
+static Uint64 g_TmgDSP4Ticks = 0;
+static Uint32 g_TmgDSP4Syncs = 0;
 
 #if SNDBG_DEEP
 // Bases por frame para detectar o instante em que os sprites colapsam sem
@@ -471,6 +473,8 @@ static void SnesDbgResetWindow(void)
 	g_TmgWinSumCPUSync = g_TmgWinSumHDMASync = 0;
 	g_TmgDspRd = 0;
 	g_TmgDspWr = 0;
+	g_TmgDSP4Ticks = 0;
+	g_TmgDSP4Syncs = 0;
 	g_TmgIrqCount = 0;
 	g_TmgIrqRearms = 0;
 	g_TmgIrqInstant = 0;
@@ -1816,6 +1820,34 @@ static inline Bool _SnesDsp1IsStatus(Uint32 uAddr)
 		return (a & 0x4000) ? TRUE : FALSE;   // $8000=DR  $C000=SR
 }
 
+bool SnesSystem::LoadDSP4Firmware(const Uint8 *data, Uint32 bytes)
+{
+    if (m_pDsp != &m_DSP4 || !m_DSP4.LoadFirmware(data, bytes))
+        return false;
+    m_DSP4.SetPAL(m_pRom && m_pRom->m_eVideoType == SNROM_VIDEO_PAL);
+    m_uDSP4Clock = GetSCPUMasterClock();
+    return true;
+}
+
+void SnesSystem::SyncDSP4()
+{
+    if (!m_DSP4.HasFirmware()) return;
+    const Uint32 now = GetSCPUMasterClock();
+    const Uint32 delta = now - m_uDSP4Clock;
+    // Unsigned difference handles total-counter wrap; do not rewind the
+    // independent oscillator during transient CPU budget adjustments.
+    if (delta >= 0x80000000u || !delta) return;
+    m_uDSP4Clock = now;
+#if SNDBG_LOG
+    const Uint32 start = ProfCtrGetCycle();
+#endif
+    m_DSP4.RunMasterCycles(delta);
+#if SNDBG_LOG
+    g_TmgDSP4Ticks += (Uint32)(ProfCtrGetCycle() - start);
+    ++g_TmgDSP4Syncs;
+#endif
+}
+
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadDSP1(SNCpuT *pCpu, Uint32 uAddr)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
@@ -1829,6 +1861,7 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadDSP1(SNCpuT *pCpu, Uint32 uAddr)
 	if (!pSnes->m_pDsp)
 		return _SnesDsp1IsStatus(uAddr) ? 0x80 : 0x00;
 
+	if (pSnes->m_pDsp == &pSnes->m_DSP4) pSnes->SyncDSP4();
 	if (_SnesDsp1IsStatus(uAddr))
 	{
 		Uint8 s = pSnes->m_pDsp->ReadStatus(uAddr);
@@ -1857,6 +1890,7 @@ void SNCPU_TRAPFUNC SnesSystem::WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	if (!pSnes->m_pDsp)
 		return;
 
+	if (pSnes->m_pDsp == &pSnes->m_DSP4) pSnes->SyncDSP4();
 	// Escritas vao para o DR; o SR e' somente leitura.
 	if (!_SnesDsp1IsStatus(uAddr))
 	{
@@ -1999,6 +2033,7 @@ SnesSystem::SnesSystem()
 	m_nLineIRQClock = 0;
 	m_nGSULineClock = 0;
 	m_nGSULineLimit = SNES_CYCLESPERLINE;
+	m_uDSP4Clock = GetSCPUMasterClock();
     m_nGSUIdleRomPages = m_nGSUIdleRamPages = 0;
 #if SNDBG_LOG
 	m_uGSUJobTrace = m_uGSUBusTrace = m_uGSUIRQTrace = 0;
@@ -2118,6 +2153,7 @@ void SnesSystem::Reset()
 	m_nLineIRQClock = 0;
 	m_nGSULineClock = 0;
 	m_nGSULineLimit = SNES_CYCLESPERLINE;
+	m_uDSP4Clock = GetSCPUMasterClock();
 #if SNDBG_LOG
 	m_uGSUJobTrace = m_uGSUBusTrace = m_uGSUIRQTrace = 0;
 #endif
@@ -2137,8 +2173,10 @@ void SnesSystem::Reset()
 
 void SnesSystem::SoftReset()
 {
+	if (m_pDsp == &m_DSP4) m_DSP4.Reset();
 	// reset cpu
 	SNCPUReset(&m_Cpu, false);
+	m_uDSP4Clock = GetSCPUMasterClock();
 	SNSPCReset(&m_Spc, false);
 	if (m_bSA1)
 	{
@@ -2170,6 +2208,7 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 	}
 #ifdef SNES_DSP1
 	m_pDsp = NULL;
+	m_DSP4.UnloadFirmware();
 	m_DSP1.SetTargetYSubtract(FALSE);
 	m_DSP1.SetOriginalDistanceBug(FALSE);
 #endif
@@ -3190,6 +3229,7 @@ void SnesSystem::ExecuteLine()
 
 	// SuperFX advances in master clocks, including pending writes after STOP.
 	if (m_bSuperFX) SyncGSUTo(nLineCycles);
+	if (m_pDsp == &m_DSP4) SyncDSP4();
 
 	// clear h-blank enable flag
 	m_IO.m_Regs.hvbjoy&= ~0x40;
@@ -3768,7 +3808,15 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_TmgIrqCount,
 				(unsigned)g_TmgIrqRearms,
 				(unsigned)g_TmgIrqInstant);
-			DLog("[snes-ppu-stage] schema=%s pct sync/info/off/map/chr/main/sub/cmath=%u/%u/%u/%u/%u/%u/%u/%u",
+			if (m_pDsp == &m_DSP4 && m_DSP4.HasFirmware())
+                DLog("[snes-dsp4] firmware-crc=%08X executed=%u idle-skipped=%u total=%u status=%02X syncs=%u avg-host-ticks=%u share=%u%%",
+                    (unsigned)m_DSP4.FirmwareCRC(), (unsigned)m_DSP4.Instructions(),
+                    (unsigned)m_DSP4.IdleInstructions(),
+                    (unsigned)(m_DSP4.Instructions() + m_DSP4.IdleInstructions()),
+                    (unsigned)(m_DSP4.ReadStatus(0)), (unsigned)g_TmgDSP4Syncs,
+                    (unsigned)(g_TmgDSP4Ticks / g_TmgWinFrames),
+                    (unsigned)(g_TmgDSP4Ticks * 100u / sum));
+            DLog("[snes-ppu-stage] schema=%s pct sync/info/off/map/chr/main/sub/cmath=%u/%u/%u/%u/%u/%u/%u/%u",
 				SNDBG_SCHEMA,
 				(unsigned)pPPUSync, (unsigned)pBGInfo,
 				(unsigned)pBGOffset, (unsigned)pBGMap,
