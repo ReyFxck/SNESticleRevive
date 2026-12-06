@@ -540,6 +540,71 @@ static void compareWideBlockEdges()
            (unsigned long long)hash);
 }
 
+// Every rotation of the real measured store loop, plus opaque and
+// transparent PLOT, with cache boundaries and live write-buffer state.
+static void compareExactKernelEdges()
+{
+    Uint8 rom[1024], ram[512];
+    const Uint8 store[] = {0x31, 0xd1, 0x3c, 0xd1};
+    const Uint8 plot[] = {0x3c, 0x4c};
+    unsigned cases = 0;
+    for (unsigned kind : {0u, 1u})
+    for (unsigned anchor = 0; anchor < (kind ? 2u : 4u); ++anchor)
+    for (unsigned speed : {0u, 1u})
+    for (unsigned off : {0u, 13u, 15u, 508u, 510u})
+    for (unsigned count : {0u, 1u, 2u, 3u, 8u, 65535u})
+    for (unsigned budget : {1u, 3u, 4u, 5u, 11u, 15u, 31u, 96u, 257u})
+    for (unsigned v = 0; v < 16; ++v)
+    {
+        memset(rom, 1, sizeof(rom));
+        memset(ram, 0x77, sizeof(ram));
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        g.SetMemory(rom, sizeof(rom), v == 15 ? rom : ram, v == 13 ? 1 : v == 14 ? 509 : sizeof(ram));
+        g.Reset();
+        const unsigned width = kind ? 2 : 4;
+        if (off + width > 512) continue;
+        const Uint8 *program = kind ? plot : store;
+        g.m_CBR = v & 1 ? 0xfff0 : 0x8000;
+        g.m_R[13] = (Uint16)(g.m_CBR + off);
+        g.m_R[15] = (Uint16)(g.m_R[13] + (anchor + 1) % width);
+        g.m_R[12] = count;
+        g.m_R[0] = 0x12a5;
+        g.m_R[1] = (Uint16)(0xfff8 + v);
+        g.m_R[2] = (Uint16)(v * 17);
+        g.m_CLSR = speed;
+        g.m_RAMBR = v & 1;
+        g.m_SCMR = 0x18 | (v & 3);
+        g.m_POR = v;
+        g.m_Color = v < 4 ? 0 : (v & 1 ? 0x30 : 0xa5);
+        g.m_Sreg = v == 11 ? 2 : 0;
+        g.m_Dreg = v == 11 ? 5 : 0;
+        g.m_bAlt1 = v == 12; g.m_bAlt2 = v & 1; g.m_bB = v & 2;
+        g.m_Pipeline = program[anchor];
+        g.m_PipelineFetchClocks = 2 - speed;
+        memset(g.m_Cache, 1, sizeof(g.m_Cache));
+        memcpy(g.m_Cache + off, program, width);
+        g.m_CacheValid = v == 12 ? 1u << (off >> 4) : ~0u;
+        g.m_bGo = TRUE;
+        g.m_PixFlags[0] = v * 13; g.m_PixFlags[1] = 255 - v * 11;
+        g.m_PixOffset[0] = 0x1f; g.m_PixOffset[1] = 0x20;
+        g.m_RamDelay = v % 7;
+        g.m_RamBufValid = g.m_RamDelay != 0;
+        g.m_RamPendingAddr = 0x1fff9;
+        g.m_RamPendingData = 0x17;
+        if (v == 15) { g.m_RomDelay = 5; g.m_RomPendingAddr = 0x8018; g.m_bRomRead = TRUE; }
+#if SNDBG_LOG
+        if (v == 10) g.m_Runaway = 1999997;
+#endif
+        g.RunCycles(budget); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
+        g.RunCycles(23); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
+        g.Run(1); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
+        ++cases;
+    }
+    printf("exact kernel edges: %u cases, %u snapshots, %016llx\n", cases, cases * 3,
+           (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -601,6 +666,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); }
     benchmark();
 }

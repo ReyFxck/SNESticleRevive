@@ -184,6 +184,10 @@ public:
     Uint32 WideBlockRuns() const { return m_WideBlockRuns; }
     Uint32 StoreBlockInstructions() const { return m_StoreBlockInstructions; }
     Uint32 StoreBlockRuns() const { return m_StoreBlockRuns; }
+    Uint32 ExactStoreInstructions() const { return m_ExactStoreInstructions; }
+    Uint32 ExactStoreRuns() const { return m_ExactStoreRuns; }
+    Uint32 PlotBlockInstructions() const { return m_PlotBlockInstructions; }
+    Uint32 PlotBlockRuns() const { return m_PlotBlockRuns; }
     Uint32 WindowInstructions() const { return m_DiagRetiredBase + m_Runaway; }
     Bool SampleRomPending() const { return m_RomDelay > 0; }
     Bool SampleRamPending() const { return m_RamDelay > 0; }
@@ -304,6 +308,8 @@ private:
     Uint32 m_BlockInstructions, m_BlockRuns;
     Uint32 m_WideBlockInstructions, m_WideBlockRuns;
     Uint32 m_StoreBlockInstructions, m_StoreBlockRuns;
+    Uint32 m_ExactStoreInstructions, m_ExactStoreRuns;
+    Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
 #if SNDBG_DEEP
     SNGSUProfile m_Profile;
 #endif
@@ -356,6 +362,9 @@ private:
 
     Int32  RunActiveCycles(Int32 remaining);
     Int32  RunCachedLoop(Int32 remaining);
+    Int32  RunExactCachedKernel(Int32 remaining);
+    Int32  RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock);
+    Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
     Bool   TryPairFetch(Int32 &remaining, Uint16 pc);

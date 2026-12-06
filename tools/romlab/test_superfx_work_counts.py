@@ -57,6 +57,11 @@ def main():
                 assert len(wide) == len(counts)
                 assert all(0 <= sr <= wr <= br and sn <= wn <= bn
                            for (wn, wr, sn, sr), (_, bn, br) in zip(wide, block))
+                kernels = [tuple(map(int, row)) for row in re.findall(
+                    r"\[snes-gsu-kernels\] exact-store-runs=(\d+) exact-store-retired=(\d+) plot-runs=(\d+) plot-retired=(\d+)", log)]
+                assert len(kernels) == len(counts)
+                assert all(es <= sr and en <= sn and es + pr <= wr and en + pn <= wn
+                           for (en, es, pn, pr), (wn, wr, sn, sr) in zip(kernels, wide))
                 if exe == a.deep:
                     assert deep_counts == counts, (deep_counts, counts)
                     opcode_counts = list(map(int, re.findall(r"\[snes-gsu-opcode-total\] retired=(\d+)", log)))
@@ -64,7 +69,7 @@ def main():
                     stages = re.findall(r"\[snes-gsu-stage\] name=([\w-]+) calls=(\d+) samples=(\d+) ticks=(\d+)", log)
                     assert len(stages) == 11 * len(counts), len(stages)
                     assert all(int(samples) <= int(calls) for _, calls, samples, _ in stages)
-                results.append((counts, block, wide))
+                results.append((counts, block, wide, kernels))
             assert results[0] == results[1], (name, results)
             total += sum(results[0][0])
         print(f"PASS: {total} retired GSU instructions counted exactly in diag1 and diag2")

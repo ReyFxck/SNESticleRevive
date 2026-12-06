@@ -29,6 +29,14 @@ def analyze(log):
         print(f"Wide blocks: {runs:,} runs; {retired:,} retired ({100*retired/max(sum(work),1):.2f}%)")
         print(f"Timed store blocks: {stores:,} runs; {store_ops:,} retired ({100*store_ops/max(sum(work),1):.2f}%)")
         print(f"Trace samples unavailable={unknown:,}, table overflow={overflow:,}")
+    kernels = [tuple(map(int, row)) for row in re.findall(
+        r"\[snes-gsu-kernels\] exact-store-runs=(\d+) exact-store-retired=(\d+)"
+        r" plot-runs=(\d+) plot-retired=(\d+)", log)]
+    if kernels and len(kernels) == len(work):
+        sr, si, pr, pi = sum_tuples(kernels)
+        print(f"Exact STW/INC/LOOP/INC: {sr:,} runs; {si:,} retired ({100*si/max(sum(work),1):.2f}%)")
+        print(f"Exact LOOP/PLOT: {pr:,} runs; {pi:,} retired ({100*pi/max(sum(work),1):.2f}%)")
+        print(f"Combined exact kernel coverage: {100*(si+pi)/max(sum(work),1):.2f}%")
     traces = collections.Counter()
     for code, count, bank, pc in re.findall(
             r"\[snes-gsu-trace\] bytes=([0-9A-F]+) samples=(\d+) target=([0-9A-F]+):([0-9A-F]+)", log):

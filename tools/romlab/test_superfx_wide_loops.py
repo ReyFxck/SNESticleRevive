@@ -15,6 +15,8 @@ BODIES = {
     "slot-word-3": bytes([0xd1, 0x3c, 0x31]),
     "alu-4": bytes([0xd2, 0xd1, 0x3c, 0x01]),
     "alu-8": bytes([0x01, 0xd4, 0xe4, 0xd5, 0x01, 0xd1, 0x3c, 0xe5]),
+    "plot-transparent": bytes([0x3c, 0x4c]),
+    "plot-color": bytes([0x3c, 0x4c]),
     "word": bytes([0x31, 0xd1, 0x3c, 0xd1]),
     "byte": bytes([0x3d, 0x31, 0xd1, 0x3c, 0x01]),
     "prefix-word": bytes([0x20, 0x31, 0xd1, 0x3c, 0x01]),
@@ -25,6 +27,9 @@ BODIES = {
 def wide_rom(speed, name, finite=False, nmi=False, irq=False):
     rom = pair_rom(speed, False, finite, nmi, irq)
     code = bytearray(rom[0x400:0x40d])
+    if name == "plot-color":
+        code[11] += 1 # COLOR from default source R0 before loop
+        code.append(0x4e)
     code.extend(BODIES[name])
     if finite:
         code.extend([0xf1, 0, 1, 0xf5, 0xaa, 0, 0xb5, 0x3d, 0x31, 0])
@@ -40,6 +45,7 @@ def main():
     p.add_argument("after", type=Path)
     p.add_argument("--diag", type=Path, help="diag1 binary; require wide/store coverage and verify trace signatures")
     p.add_argument("--bench", action="store_true")
+    p.add_argument("--only", nargs="+", choices=BODIES, help="select workloads")
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -47,6 +53,8 @@ def main():
         checked = 0
         for speed in (0, 1):
             for name, body in BODIES.items():
+                if a.only and name not in a.only:
+                    continue
                 variants = [(False, False, False)] if a.bench else [
                     (True, False, False), (False, False, False), (False, True, True)]
                 for finite, nmi, irq in variants:
@@ -84,8 +92,13 @@ def main():
                     assert stats
                     totals = [sum(x) for x in zip(*stats)]
                     assert totals[1] > 0, (name, speed, totals)
-                    if not name.startswith("alu"):
+                    if not name.startswith(("alu", "plot")):
                         assert totals[3] > 0, (name, speed, totals)
+                    if name == "word" or name.startswith("plot"):
+                        kernels = [tuple(map(int, m)) for m in re.findall(
+                            r"\[snes-gsu-kernels\] exact-store-runs=(\d+) exact-store-retired=(\d+) plot-runs=(\d+) plot-retired=(\d+)", log)]
+                        assert kernels
+                        assert sum(x[1 if name == "word" else 3] for x in kernels) > 0, (name, speed, kernels)
                     assert re.search(r"\[snes-gsu-trace\] bytes=" + body.hex().upper(), log), (name, speed)
                     print(f"{name} CLSR={speed}: wide={totals[1]:,} store={totals[3]:,} exact retired", flush=True)
         print(f"PASS: {checked} matching wide-loop full-core checkpoints")

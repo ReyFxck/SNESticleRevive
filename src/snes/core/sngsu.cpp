@@ -130,6 +130,8 @@ void SNGSU::Reset()
     m_BlockInstructions = m_BlockRuns = 0;
     m_WideBlockInstructions = m_WideBlockRuns = 0;
     m_StoreBlockInstructions = m_StoreBlockRuns = 0;
+    m_ExactStoreInstructions = m_ExactStoreRuns = 0;
+    m_PlotBlockInstructions = m_PlotBlockRuns = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
 #endif
@@ -322,6 +324,8 @@ void SNGSU::ClearDiagWindow()
     m_BlockInstructions = m_BlockRuns = 0;
     m_WideBlockInstructions = m_WideBlockRuns = 0;
     m_StoreBlockInstructions = m_StoreBlockRuns = 0;
+    m_ExactStoreInstructions = m_ExactStoreRuns = 0;
+    m_PlotBlockInstructions = m_PlotBlockRuns = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
 #endif
@@ -1463,6 +1467,11 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
             m_R[1] = value;
             SetZSfromWord(value);
         }
+        else if (m_Pipeline == 0x4C && TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
+        {
+            ResetPrefix();
+            Plot();
+        }
         else if (m_Pipeline == 0x01)
             TryPairFetch(remaining, (Uint16)(m_R[15] + 1));
     }
@@ -1709,6 +1718,209 @@ Int32 SNGSU::RunCachedLoop(Int32 remaining)
 #endif
 }
 
+
+// Two measured hot byte sequences, selected only from valid live cache.
+// The store kernel accepts all four pipeline rotations, not just LOOP.
+Int32 SNGSU::RunExactCachedKernel(Int32 remaining)
+{
+    const Uint32 clock = 2u - (m_CLSR & 1u);
+    if (m_PipelineFetchClocks != (Int32)clock || m_R[12] == 1)
+        return remaining;
+    const Uint32 off = (Uint16)(m_R[13] - m_CBR);
+    const Uint32 distance = (Uint16)(m_R[15] - m_R[13]);
+    if (off >= 512 || distance > 3 || !(m_CacheValid & (1u << (off >> 4))))
+        return remaining;
+    const Uint8 *code = m_Cache + off;
+    if (((distance == 1 && m_Pipeline == 0x3c) ||
+         (!distance && m_Pipeline == 0x4c && !m_bAlt1)) &&
+        code[0] == 0x3c && off <= 510 &&
+        (m_CacheValid & (1u << ((off + 1) >> 4))) && code[1] == 0x4c)
+        return RunExactPlotKernel(remaining, clock, distance == 0);
+    if (off > 508 || m_RomDelay || !m_pRamFast ||
+        !(m_CacheValid & (1u << ((off + 3) >> 4)))) return remaining;
+    const Uint32 anchor = (distance + 3) & 3u;
+    if (code[anchor] != m_Pipeline || code[0] != 0x31 ||
+        code[1] != 0xd1 || code[2] != 0x3c || code[3] != 0xd1)
+        return remaining;
+    // On the store-first rotation the incoming prefix may be meaningful.
+    // Keep it on the generic path rather than guessing the source/width.
+    if (!anchor && (m_Sreg != 0 || m_bAlt1)) return remaining;
+    return RunExactStoreKernel(remaining, anchor, clock);
+}
+
+Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
+{
+    const Int32 latency = clock == 1 ? 5 : 6;
+    const Uint32 storePos = (4 - anchor) & 3u;
+    const Int32 before = (Int32)((storePos + 1) * clock);
+    const Int32 after = (Int32)((3 - storePos) * clock);
+    const Int32 firstWait = m_RamDelay > before ? m_RamDelay - before : 0;
+    const Int32 finalDelay = latency > after ? latency - after : 0;
+    const Int32 steadyWait = finalDelay > before ? finalDelay - before : 0;
+    const Int32 firstCost = (Int32)(4 * clock) + latency + firstWait;
+    const Int32 steadyCost = (Int32)(4 * clock) + latency + steadyWait;
+    if (remaining < firstCost) return remaining;
+    Uint32 loops = 1 + (Uint32)(remaining - firstCost) / (Uint32)steadyCost;
+    const Uint32 taken = (Uint16)(m_R[12] - 1);
+    if (loops > taken) loops = taken;
+#if SNDBG_LOG
+    if (m_Runaway <= 2000000u && loops > (2000000u - m_Runaway) / 4)
+        loops = (2000000u - m_Runaway) / 4;
+    if (loops > (0xffffffffu - m_Runaway) / 4)
+        loops = (0xffffffffu - m_Runaway) / 4;
+#endif
+    if (!loops) return remaining;
+    GSU_PROFILE(GSU_PROF_BLOCK);
+    Uint8 *const ram = m_pRamFast;
+    const Uint32 mask = m_uRamMask;
+    const Uint32 bank = (Uint32)(m_RAMBR & 1) << 16;
+    const Bool oldWrite = m_RamDelay > 0 && m_RamBufValid;
+    if (oldWrite) ram[m_RamPendingAddr & mask] = m_RamPendingData;
+    // R1 advances twice per iteration. Its parity is invariant, including
+    // 16-bit wrap, so byte order needs to be selected only once.
+    const Uint32 preInc = anchor == 0 ? 0 : anchor == 1 ? 2 : 1;
+    Uint16 addr = (Uint16)(m_R[1] + preInc);
+    Uint16 value = m_R[0];
+    if (addr & 1) value = (Uint16)((value >> 8) | (value << 8));
+    const Uint8 lo = (Uint8)value, hi = (Uint8)(value >> 8);
+    // The next store always drains the previous high byte. No ROM event
+    // or guest read can observe an earlier commit inside this verified
+    // block. Separate the last store so the inner loop has no latch test.
+    for (Uint32 i = 1; i < loops; ++i)
+    {
+        const Uint32 mirrored = (bank | (addr & 0xfffeu)) & mask;
+        ram[mirrored] = lo;
+        ram[(mirrored + 1) & mask] = hi;
+        addr = (Uint16)(addr + 2);
+    }
+    const Uint32 linear = bank | (addr & 0xfffeu);
+    ram[linear & mask] = lo;
+    if (!finalDelay) ram[(linear + 1) & mask] = hi;
+    m_LastRamAddr = addr;
+    m_RamPendingAddr = linear + 1;
+    m_RamPendingData = hi;
+    m_RamDelay = finalDelay;
+    m_RamBufValid = finalDelay != 0;
+    m_R[1] = (Uint16)(m_R[1] + loops * 2);
+    m_R[12] = (Uint16)(m_R[12] - loops);
+    SetZSfromWord(anchor == 3 ? m_R[12] : m_R[1]);
+    ResetPrefix();
+    m_LastStepClocks = (Int32)clock;
+    if (anchor == 1)
+        m_LastStepClocks += latency + (loops == 1 ? firstWait : steadyWait);
+#if SNDBG_LOG
+    const Uint32 retired = loops * 4;
+    m_Runaway += retired;
+    m_BlockInstructions += retired; ++m_BlockRuns;
+    m_WideBlockInstructions += retired; ++m_WideBlockRuns;
+    m_StoreBlockInstructions += retired; ++m_StoreBlockRuns;
+    m_ExactStoreInstructions += retired; ++m_ExactStoreRuns;
+#endif
+#if SNDBG_DEEP
+    m_Diag.Instructions += retired;
+    m_Diag.CurrentJobInstructions += retired;
+    if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
+        m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+    m_Diag.CacheHits += retired;
+    m_Diag.Branches += loops; m_Diag.BranchesTaken += loops;
+    m_Diag.RamWrites += loops * 2 + oldWrite - (finalDelay != 0);
+    m_Profile.opcode[0x31] += loops;
+    m_Profile.opcode[0xd1] += loops * 2;
+    m_Profile.opcode[0x3c] += loops;
+#endif
+    return remaining - firstCost - (Int32)(loops - 1) * steadyCost;
+}
+
+Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
+{
+    // LOOP itself resets ALT and S/D, so its delay slot is PLOT, not RPIX.
+    // Do not move the final non-taken branch or reorder pixel-cache flushes.
+    Uint32 limit = (Uint16)(m_R[12] - 1);
+#if SNDBG_LOG
+    if (m_Runaway <= 2000000u && limit > (2000000u - m_Runaway) / 2)
+        limit = (2000000u - m_Runaway) / 2;
+    if (limit > (0xffffffffu - m_Runaway) / 2)
+        limit = (0xffffffffu - m_Runaway) / 2;
+#endif
+    if (!limit || remaining <= (Int32)clock) return remaining;
+    GSU_PROFILE(GSU_PROF_BLOCK);
+    ResetPrefix();
+    Uint32 loops = 0;
+    Uint32 extraPlot = 0;
+    const Bool transparent = !(m_POR & 1) &&
+        (((m_SCMR & 3) == 3 && !(m_POR & 8)) ? m_Color == 0 : (m_Color & 15) == 0);
+    if (transparent && !(m_RamDelay | m_RomDelay))
+    {
+        // Transparent PLOT increments X but never touches the pixel cache.
+        // A pair can start whenever its second opcode has positive budget.
+        loops = ((Uint32)remaining + clock - 1) / (clock * 2);
+        if (loops > limit) loops = limit;
+        m_R[1] = (Uint16)(m_R[1] + loops);
+        m_R[12] = (Uint16)(m_R[12] - loops);
+        remaining -= (Int32)(loops * clock * 2);
+        m_LastStepClocks = (Int32)clock;
+#if SNDBG_DEEP
+        m_Diag.Plots += loops;
+#endif
+    }
+    else if (slotFirst)
+    {
+        do
+        {
+            m_LastStepClocks = (Int32)clock;
+            AdvanceFetchEvents((Int32)clock);
+            Plot();
+            remaining -= m_LastStepClocks;
+            if (remaining <= 0)
+            {
+                // PLOT's flush may consume the rest of this timeslice.
+                // Retire just that opcode with its actual prefetched LOOP.
+                m_Pipeline = 0x3c;
+                m_R[15] = (Uint16)(m_R[13] + 1);
+                extraPlot = 1;
+                break;
+            }
+            AdvanceFetchEvents((Int32)clock);
+            --m_R[12];
+            m_LastStepClocks = (Int32)clock;
+            remaining -= (Int32)clock;
+            ++loops;
+        } while (loops < limit && remaining > (Int32)clock);
+    }
+    else
+    {
+        do
+        {
+            AdvanceFetchEvents((Int32)clock);
+            --m_R[12];
+            m_LastStepClocks = (Int32)clock;
+            AdvanceFetchEvents((Int32)clock);
+            Plot(); // owns the exact pixel-cache and buffered bus timing
+            remaining -= (Int32)clock + m_LastStepClocks;
+            ++loops;
+        } while (loops < limit && remaining > (Int32)clock);
+    }
+    if (loops) SetZSfromWord(m_R[12]);
+    (void)extraPlot; // only counted by diagnostic builds
+#if SNDBG_LOG
+    const Uint32 retired = loops * 2 + extraPlot;
+    m_Runaway += retired;
+    m_BlockInstructions += retired; ++m_BlockRuns;
+    m_WideBlockInstructions += retired; ++m_WideBlockRuns;
+    m_PlotBlockInstructions += retired; ++m_PlotBlockRuns;
+#endif
+#if SNDBG_DEEP
+    m_Diag.Instructions += retired;
+    m_Diag.CurrentJobInstructions += retired;
+    if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
+        m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+    m_Diag.CacheHits += retired;
+    m_Diag.Branches += loops; m_Diag.BranchesTaken += loops;
+    m_Profile.opcode[0x3c] += loops;
+    m_Profile.opcode[0x4c] += loops + extraPlot;
+#endif
+    return remaining;
+}
 
 // At a LOOP (or its immediately preceding INC R1), inspect the actual
 // cached target through the delay slot. The anchor can be in the middle
@@ -2014,7 +2226,12 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
     {
 #if SNGSU_CACHED_BLOCKS
         // Check only at slice entry, not for every decoded opcode.
-        if (m_Pipeline == 0xD1 || m_Pipeline == 0x3C)
+        const Int32 entryBudget = remaining;
+        if (remaining >= 4 && (m_Pipeline == 0x31 || m_Pipeline == 0xD1 ||
+                               m_Pipeline == 0x3C || m_Pipeline == 0x4C) &&
+            (Uint16)(m_R[15] - m_R[13]) <= 3)
+            remaining = RunExactCachedKernel(remaining);
+        if (remaining == entryBudget && (m_Pipeline == 0xD1 || m_Pipeline == 0x3C))
         {
             const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
             if (distance == 1)

@@ -4117,6 +4117,9 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                      (unsigned)m_GSU.WideBlockRuns(), (unsigned)m_GSU.WideBlockInstructions(),
                      (unsigned)m_GSU.StoreBlockRuns(), (unsigned)m_GSU.StoreBlockInstructions(),
                      (unsigned)g_GSULoopTraceUnknown, (unsigned)g_GSULoopTraceOverflow);
+                DLog("[snes-gsu-kernels] exact-store-runs=%u exact-store-retired=%u plot-runs=%u plot-retired=%u",
+                     (unsigned)m_GSU.ExactStoreRuns(), (unsigned)m_GSU.ExactStoreInstructions(),
+                     (unsigned)m_GSU.PlotBlockRuns(), (unsigned)m_GSU.PlotBlockInstructions());
                 // Top six distinct verified byte strings, with first observed
                 // guest bank/target. Print bytes in execution-address order.
                 Uint32 traceCounts[64];
