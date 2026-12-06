@@ -81,6 +81,14 @@ static Uint64 g_TmgWinSumCyc  = 0;   // 64-bit: nao transborda em jogos travados
 static Uint32 g_TmgWinMinCyc  = 0xFFFFFFFFu;
 static Uint32 g_TmgWinMaxCyc  = 0;   // pior frame (ciclos) na janela
 static Uint32 g_TmgWinSlowFrames = 0;
+// Two buckets of actual pad-1 direction state, sampled once per frame.
+// No extra cycle reads or opcode instrumentation are needed.
+struct GSUMotionWindow {
+    Uint32 frames, slow, maxTicks;
+    Uint64 core, gsu, ppu, retired, outside, fills;
+};
+static GSUMotionWindow g_GSUMotion[2] = {};
+
 static Uint64 g_TmgWinSumM7   = 0;   // soma de ciclos do Mode-7 na janela
 static Uint64 g_TmgWinSumObj  = 0;   // soma de ciclos de sprites na janela
 static Uint64 g_TmgWinSumPPU  = 0;
@@ -406,6 +414,7 @@ static void SnesDbgResetWindow(void)
 	g_TmgWinMinCyc = 0xFFFFFFFFu;
 	g_TmgWinMaxCyc = 0;
 	g_TmgWinSlowFrames = 0;
+    memset(g_GSUMotion, 0, sizeof(g_GSUMotion));
 	g_TmgWinSumM7 = 0;
 	g_TmgWinSumObj = 0;
 	g_TmgWinSumPPU = 0;
@@ -3284,6 +3293,14 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	#endif
 #endif
 
+#if SNDBG_LOG
+    const Uint32 motionRetired = m_bSuperFX ? m_GSU.WindowInstructions() : 0;
+    const Uint32 motionOutside = m_bSuperFX ? m_GSU.OutsideFetches() : 0;
+    const Uint32 motionFills = m_bSuperFX ? m_GSU.LineFills() : 0;
+    const Uint16 pad1 = pInput ? pInput->uPad[0] : EMUSYS_DEVICE_DISCONNECTED;
+    const Bool motion = pad1 != EMUSYS_DEVICE_DISCONNECTED &&
+        (pad1 & (SNESIO_JOY_UP | SNESIO_JOY_DOWN | SNESIO_JOY_LEFT | SNESIO_JOY_RIGHT));
+#endif
 	m_IO.LatchInput(pInput);
 
 	// reset frame cycle counter
@@ -3446,6 +3463,16 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	{
 		Uint32 cyc = ProfCtrGetCycle() - g_TmgFrameStart;  // ciclos de emulacao deste frame
 		Uint32 uBudget = SnesDbgFrameBudget(g_DbgHostRefreshHz);
+        if (m_bSuperFX) {
+            GSUMotionWindow &w = g_GSUMotion[motion];
+            ++w.frames;
+            w.slow += SnesDbgFrameIsSlow(cyc, uBudget) != 0;
+            if (cyc > w.maxTicks) w.maxTicks = cyc;
+            w.core += cyc; w.gsu += g_TmgCycGSU; w.ppu += g_TmgCycPPU;
+            w.retired += (Uint32)(m_GSU.WindowInstructions() - motionRetired);
+            w.outside += (Uint32)(m_GSU.OutsideFetches() - motionOutside);
+            w.fills += (Uint32)(m_GSU.LineFills() - motionFills);
+        }
 		g_TmgWinSumCyc += cyc;
 		g_TmgWinSumM7  += g_TmgCycM7;
 		g_TmgWinSumObj += g_TmgCycObj;
@@ -4085,6 +4112,14 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 			#endif
             if (m_bSuperFX)
             {
+                for (Uint32 d = 0; d < 2; ++d) {
+                    const GSUMotionWindow &w = g_GSUMotion[d];
+                    DLog("[snes-gsu-motion] dir=%u frames=%u slow=%u max=%u core=%llu gsu=%llu ppu=%llu retired=%llu outside=%llu fills=%llu",
+                        (unsigned)d, (unsigned)w.frames, (unsigned)w.slow, (unsigned)w.maxTicks,
+                        (unsigned long long)w.core, (unsigned long long)w.gsu,
+                        (unsigned long long)w.ppu, (unsigned long long)w.retired,
+                        (unsigned long long)w.outside, (unsigned long long)w.fills);
+                }
                 DLog("[snes-gsu-poll] native-wram-ops=%u batched=%u", (unsigned)g_GSUPollOps, (unsigned)g_GSUPollBatchedOps);
                 DLog("[snes-gsu-rom-map] admitted/revoked/live=%u/%u/%u",
                     (unsigned)g_DbgGSURomMapped, (unsigned)g_DbgGSURomRevoked,

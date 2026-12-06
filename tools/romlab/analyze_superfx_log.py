@@ -46,6 +46,23 @@ def analyze(log):
         print(f"Uncached byte fetches={outside:,}; 16-byte cache fills={fills:,}")
         if blocks and len(blocks) == len(work):
             print(f"Block or fused coverage: {100*(fused+sum_tuples(blocks)[2])/max(sum(work),1):.2f}%")
+    motion = collections.defaultdict(list)
+    for row in re.findall(
+        r"\[snes-gsu-motion\] dir=(\d+) frames=(\d+) slow=(\d+) max=(\d+) "
+        r"core=(\d+) gsu=(\d+) ppu=(\d+) retired=(\d+) outside=(\d+) fills=(\d+)", log):
+        values = tuple(map(int, row))
+        motion[values[0]].append(values[1:])
+    if motion:
+        print("\nPad 1 directions | frames | slow % | core ticks/frame | GSU ticks/frame | PPU ticks/frame | GSU ops/frame | outside/frame | fills/frame")
+        for d in (0, 1):
+            if d not in motion:
+                continue
+            n, slow, _, core, gsu, ppu, ops, outside, fills = sum_tuples(motion[d])
+            if n:
+                print(f"{'held' if d else 'none':16} {n:7,} {100*slow/n:6.1f} "
+                      f"{core/n:12.1f} {gsu/n:12.1f} {ppu/n:12.1f} "
+                      f"{ops/n:12.1f} {outside/n:12.1f} {fills/n:12.1f}")
+        print("Direction held does not guarantee that the ship moved; menus and cutscenes are included.")
     raw_ops = collections.Counter()
     fetch_samples = re.findall(r"\[snes-gsu-fetch-sample\] outside=(\d+) fill=(\d+) top=([^\n]+)", log)
     if fetch_samples:

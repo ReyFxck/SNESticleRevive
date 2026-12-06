@@ -485,6 +485,7 @@ void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
     m_RamBufValid = TRUE;
 }
 
+template <bool fused>
 inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
 {
     const Uint16 offset = (Uint16)(pc - m_CBR);
@@ -496,6 +497,9 @@ inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
         nFetchClocks = (m_CLSR & 1) ? 1 : 2;
         return m_Cache[offset];
     }
+#if SNDBG_LOG
+    if (fused) ++m_FusedSlowFetches;
+#endif
     if (offset >= 512)
     {
         GSU_PROFILE(GSU_PROF_CACHE_SLOW);
@@ -1128,9 +1132,6 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
     // Leave the watchdog boundary to the ordinary decoder.
     if (m_Runaway == 2000000u) return FALSE;
     ++m_FusedInstructions;
-    const Uint16 offset = (Uint16)(pc - m_CBR);
-    if (offset >= 512 || !(m_CacheValid & (1u << (offset >> 4))))
-        ++m_FusedSlowFetches;
 #endif
     remaining -= m_LastStepClocks;
     const Int32 fetch = m_PipelineFetchClocks;
@@ -1139,7 +1140,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
 #if SNDBG_DEEP
     ++m_Profile.opcode[m_Pipeline];
 #endif
-    m_Pipeline = CodeRead(pc, m_PipelineFetchClocks);
+    m_Pipeline = CodeRead<true>(pc, m_PipelineFetchClocks);
     m_R[15] = pc;
 #if SNDBG_LOG
     ++m_Runaway;
@@ -2412,12 +2413,13 @@ Int32 SNGSU::RunCachedStoreLoop(Int32 remaining, const Uint8 *code,
 }
 
 // Check verified cached loops at the entry phase, including non-LOOP
-// prefixes and delay slots. Retry once after interpreter progress, never
-// perform the scanner on every opcode of unrelated code.
+// prefixes and delay slots. Scan only once per slice: real-cartridge
+// replays showed the speculative retry costs more than it saves.
 Int32 SNGSU::TryCachedBlocks(Int32 remaining)
 {
 #if SNGSU_CACHED_BLOCKS
-    if (remaining < 4 || m_R[12] == 1) return remaining;
+    if (remaining < 4 || (Uint16)(m_R[12] - 1) < 2 ||
+        m_PipelineFetchClocks != (2 - (m_CLSR & 1))) return remaining;
     const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
     if (distance > 7) return remaining;
     const Uint8 op = m_Pipeline;
@@ -2426,7 +2428,7 @@ Int32 SNGSU::TryCachedBlocks(Int32 remaining)
         remaining = RunCachedLoop(remaining);
     if (remaining != before) return remaining;
     // Only opcodes accepted by the generic wide kernel merit a scan.
-    if (remaining >= 6 && (op == 0x3c || op == 1 || op == 0x3d ||
+    if (remaining >= 6 && (Uint32)remaining >= 2u * (distance + 1u) * (2u - (m_CLSR & 1u)) && (op == 0x3c || op == 1 || op == 0x3d ||
         (op >= 0x20 && op <= 0x3b) ||
         (op >= 0xd0 && op <= 0xdb) || (op >= 0xe0 && op <= 0xeb)))
         remaining = RunCachedWideLoop(remaining);
@@ -2441,17 +2443,19 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #if SNGSU_CACHED_BLOCKS
         const Int32 initial = remaining;
         const Uint16 entryDistance = (Uint16)(m_R[15] - m_R[13]);
-        if (entryDistance <= 7)
+        const Uint16 targetOffset = (Uint16)(m_R[13] - m_CBR);
+        const Bool possible = entryDistance <= 7 && remaining >= 4 &&
+            (Uint16)(m_R[12] - 1) >= 2 &&
+            m_PipelineFetchClocks == (2 - (m_CLSR & 1)) &&
+            targetOffset < 512 && (m_CacheValid & (1u << (targetOffset >> 4)));
+        if (possible)
         {
             const Uint8 op = m_Pipeline;
-            if (remaining >= 4 && entryDistance <= 3 &&
+            if (entryDistance <= 3 &&
                 ((op >= 0x30 && op <= 0x3c) || op == 0xd1 || op == 0x4c))
                 remaining = RunExactCachedKernel(remaining);
             if (remaining == initial) remaining = TryCachedBlocks(remaining);
         }
-        // Retry only after the first dispatch, and only when no block
-        // was taken at entry. Keep a single copy of the large interpreter.
-        Bool retry = remaining == initial && remaining >= 24 && entryDistance <= 8;
 #endif
         while (remaining > 0)
         {
@@ -2459,21 +2463,6 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
             if (m_LastStepClocks <= 0) break;
             remaining -= m_LastStepClocks;
             if (!running) break;
-#if SNGSU_CACHED_BLOCKS
-            if (retry)
-            {
-                retry = FALSE;
-                if (remaining >= 16 && (Uint16)(m_R[15] - m_R[13]) <= 7)
-                {
-                    const Int32 before = remaining;
-                    const Uint8 op = m_Pipeline;
-                    if ((Uint16)(m_R[15] - m_R[13]) <= 3 &&
-                        ((op >= 0x30 && op <= 0x3c) || op == 0xd1 || op == 0x4c))
-                        remaining = RunExactCachedKernel(remaining);
-                    if (remaining == before) remaining = TryCachedBlocks(remaining);
-                }
-            }
-#endif
         }
     }
     return remaining;

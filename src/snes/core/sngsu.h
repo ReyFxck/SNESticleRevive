@@ -139,7 +139,12 @@ public:
             // next instruction can begin. No event advances during debt.
             const Int32 budget = m_nCycleBudget + clocks;
             if (budget <= 0) m_nCycleBudget = budget;
-            else RunCycles(clocks);
+            else if (!m_bGo && !(m_RomDelay | m_RamDelay)) {
+                // Idle, with no pending bus event: exactly the same accounting
+                // as AdvanceClocks(budget), without an out-of-line call.
+                m_LastStepClocks += budget;
+                m_nCycleBudget = 0;
+            } else RunCycles(clocks);
         }
     }
 
@@ -357,7 +362,7 @@ private:
 
     Uint32 RomOffset(Uint8 uBank, Uint16 uAddr) const;  // GSU addr -> offset linear
     Uint8  RawCodeRead(Uint16 uAddr) const;             // sem passar pelo code-cache
-    Uint8  CodeRead(Uint16 uAddr, Int32 &nFetchClocks);  // le opcode/cache e informa custo
+    template <bool fused = false> Uint8 CodeRead(Uint16 uAddr, Int32 &nFetchClocks);  // le opcode/cache e informa custo
     Uint8  CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks);
     Uint16 PipeWord();                                  // two cached operand bytes
     Uint8  Pipe();                                       // consome byte do pipeline
