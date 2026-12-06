@@ -322,7 +322,7 @@ private:
     Uint16 m_PixOffset[2];     // (Y << 5) + (X >> 3); FFFFh = vazio
 
     // cache de codigo (512 bytes) em $3100-$32FF
-    Uint8  m_Cache[512];
+    alignas(16) Uint8 m_Cache[512];
     Uint32 m_CacheValid;       // uma flag por linha de 16 bytes
 
     // memoria do cartucho (nao e' nossa)
@@ -377,7 +377,6 @@ private:
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
     void   AdvancePendingClocks(Int32 nClocks);
     void   AdvanceFetchEvents(Int32 nClocks);
-    void   AdvanceFetchEventsPending(Int32 clocks);
     void   SyncRomBuffer();                             // espera o prefetch pendente
     void   SyncRamBuffer();                             // espera a escrita pendente
     Uint8  RamBufferRead(Uint32 uAddr);                 // leitura apos drenar escrita
@@ -419,20 +418,19 @@ private:
     Int32  RunActiveCycles(Int32 remaining);
     void RunPositiveBudget(Int32 remaining);
     Int32  RunRegisterSpan(Int32 remaining);
-    Int32  TryCachedBlocks(Int32 remaining);
+    Int32  TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op);
     Int32  RunCachedLoop(Int32 remaining);
-    Int32  RunExactCachedKernel(Int32 remaining);
+    Int32  RunExactCachedKernel(Int32 remaining, Uint32 off, Uint32 distance, Uint32 clock);
     Int32  RunRepeatedStoreKernel(Int32 remaining, Uint32 clock, Uint8 reg, Bool slotFirst);
     Int32  RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock);
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
-    Bool   TryPairFetch(Int32 &remaining, Uint16 pc);
-    void   FetchPairSuccessor(Uint16 pc);
+    Bool   CanPairFetch(Int32 remaining, Uint32 retired) const;
 #if SNDBG_LOG
     void ReportWatchdog();
 #endif
-    Bool   Step(Int32 &remaining);           // executes one or more clock-bounded opcodes; false only on STOP
+    Bool   Step(Int32 &remaining, Uint32 &retired, Uint32 &fused);           // executes one or more clock-bounded opcodes; false only on STOP
 };
 
 #endif

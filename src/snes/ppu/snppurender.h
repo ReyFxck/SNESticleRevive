@@ -230,6 +230,8 @@ private:
 
 	// derived state
 	SnesRenderObjT	m_Objs[SNESPPU_OBJ_NUM];
+	// Transient, same lifetime as this renderer; never aliases GS scratchpad.
+	SnesRenderObj8T m_ObjScratch[SNPPU_MAXOBJCHR] _ALIGN(16);
 
 	// render target
 	CRenderSurface	*m_pTarget;

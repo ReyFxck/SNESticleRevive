@@ -284,6 +284,8 @@ static void compareOperandEdges()
     for (unsigned off : {0u, 13u, 14u, 15u, 16u, 30u, 31u, 510u, 511u, 512u, 65535u})
     for (unsigned valid : {0u, 1u, 3u, 0x80000000u, 0xffffffffu})
     for (unsigned bank : {0u, 0x70u})
+    for (unsigned opcode : {0xa0u, 0xf0u})
+    for (unsigned events : {0u, 1u})
     {
         for (auto &v : rom) v = (Uint8)next();
         for (auto &v : ram) v = (Uint8)next();
@@ -303,17 +305,17 @@ static void compareOperandEdges()
         g.m_bGo = TRUE;
         g.m_CLSR = speed;
         g.m_bAlt1 = mode & 1; g.m_bAlt2 = mode >> 1;
-        g.m_Pipeline = (Uint8)(0xf0 | reg);
+        g.m_Pipeline = (Uint8)(opcode | reg);
         g.m_PipelineFetchClocks = 1 + next() % 96;
         g.m_RomPendingBank = 0;
         g.m_RomPendingAddr = (Uint16)next();
-        g.m_RomDelay = 1 + next() % 6;
-        g.m_bRomRead = TRUE;
-        g.m_RamDelay = 1 + next() % 6;
-        g.m_RamBufValid = TRUE;
+        g.m_RomDelay = events ? 1 + next() % 6 : 0;
+        g.m_bRomRead = events != 0;
+        g.m_RamDelay = events ? 1 + next() % 6 : 0;
+        g.m_RamBufValid = events != 0;
         g.m_RamPendingAddr = next() & 511;
         g.m_RamPendingData = (Uint8)next();
-        g.RunCycles(1);
+        g.RunCycles(events ? 1 : 4);
         state(g, ram, sizeof(ram));
         g.RunCycles(256);
         state(g, ram, sizeof(ram));

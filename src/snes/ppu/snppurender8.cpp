@@ -3019,7 +3019,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	SNMaskT BG3Pri;
 	Bool bBG3Pri;
 	SnesBGInfoT	BGInfo[4];
-	SnesRenderObj8T ObjLine[SNPPU_MAXOBJCHR];
+	SnesRenderObj8T *const ObjLine = m_ObjScratch;
 	Int32 nObjLine;
 	Int32 nObjFetchedTiles = 0;
 	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();

@@ -22,6 +22,7 @@
 #include "types.h"
 #include "sngsu.h"
 #include "sngsuplanes.h"
+#include "sngsustore.h"
 
 #include <string.h>
 
@@ -280,11 +281,6 @@ void SNGSU::UpdateRomBuffer()
 SNGSU_ALWAYS_INLINE void SNGSU::AdvanceFetchEvents(Int32 clocks)
 {
     if ((m_RomDelay | m_RamDelay) == 0) return;
-    AdvanceFetchEventsPending(clocks);
-}
-
-__attribute__((noinline)) void SNGSU::AdvanceFetchEventsPending(Int32 clocks)
-{
     if (!m_RomDelay)
     {
         const Int32 delay = m_RamDelay - clocks;
@@ -567,20 +563,20 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
     if (!ram && m_PBR < 0x60 && m_pRomFast && m_uRomSize >= 16)
     {
         const FastRomBank &map = m_FastRomBank[m_PBR];
-        memcpy(dst, map.base + (base & map.mask), 16);
+        SNGSUCopyCodeLine(dst, map.base + (base & map.mask));
     }
     else if (ram && m_pRamFast && m_uRamSize >= 16)
-        memcpy(dst, m_pRamFast + (off & m_uRamMask), 16);
+        SNGSUCopyCodeLine(dst, m_pRamFast + (off & m_uRamMask));
     else if ((ram || m_PBR < 0x60) && src && size >= 16)
     {
         if (!(size & mask))
         {
             // Logical base and mirror are 16-byte aligned: no wrap inside
             // a line. Avoid the remainder and physical bounds check.
-            memcpy(dst, src + (off & mask), 16);
+            SNGSUCopyCodeLine(dst, src + (off & mask));
         }
         else if ((off %= size) <= size - 16)
-            memcpy(dst, src + off, 16);
+            SNGSUCopyCodeLine(dst, src + off);
         else
             for (Uint32 i = 0; i < 16; i++)
                 dst[i] = RawCodeRead((Uint16)(base + i));
@@ -898,7 +894,7 @@ void SNGSU::PixFlush(Int32 nCache)
     Uint32 rowAddr = PixelRowAddr(xbase, y, bpp);
     /* Transpose the eight cached colors once. The old loop retested the
        same coverage and color bits for every bitplane (up to 64 pixels). */
-    Uint64 planes = SNGSUPackPixelPlanesMSB(m_PixColor[nCache]);
+    Uint64 planes = SNGSUPackAlignedPixelPlanesMSB(m_PixColor[nCache]);
     const Int32 latency = 6 - (m_CLSR & 1);
     if (flags == 0xFF)
     {
@@ -1031,7 +1027,12 @@ void SNGSU::PixMovePrimaryToSecondary()
 {
     // O hardware espera o secundario terminar antes de reutiliza-lo.
     if (m_PixFlags[1]) PixFlush(1);
-    memcpy(m_PixColor[1], m_PixColor[0], sizeof(m_PixColor[0]));
+#if defined(__GNUC__)
+    __builtin_memcpy(__builtin_assume_aligned(m_PixColor[1], 8),
+                     __builtin_assume_aligned(m_PixColor[0], 8), 8);
+#else
+    memcpy(m_PixColor[1], m_PixColor[0], 8);
+#endif
     m_PixFlags[1] = m_PixFlags[0];
     m_PixOffset[1] = m_PixOffset[0];
     m_PixFlags[0] = 0;
@@ -1105,21 +1106,17 @@ Uint16 SNGSU::Rpix()
     {
         const Uint8 *ram = m_pRamFast;
         const Uint32 mask = m_uRamMask;
-        // The first pair is always present, and 2/4bpp are common.
-        // Keep individual mirror masks so even size-one RAM is exact.
-        color = (Uint16)(((ram[rowAddr & mask] >> shift) & 1) |
-                         (((ram[(rowAddr + 1) & mask] >> shift) & 1) << 1));
+        if (!mask)
+            return ((ram[0] >> shift) & 1) ? (Uint16)((1u << bpp) - 1) : 0;
+        // Every plane pair starts on an even address, so with a power-of-two
+        // mirror of >=2 bytes neither pair can straddle the physical end.
+        color = SNGSUReadPlanePair(ram + (rowAddr & mask), shift);
         if (bpp > 2)
+            color |= (Uint16)(SNGSUReadPlanePair(ram + ((rowAddr + 16) & mask), shift) << 2);
+        if (bpp == 8)
         {
-            color |= (Uint16)(((ram[(rowAddr + 16) & mask] >> shift) & 1) << 2);
-            color |= (Uint16)(((ram[(rowAddr + 17) & mask] >> shift) & 1) << 3);
-        }
-        for (Int32 b = 4; b < bpp; b += 2)
-        {
-            const Uint32 addr = rowAddr + (Uint32)((b >> 1) * 16);
-            const Uint32 lo = (ram[addr & mask] >> shift) & 1;
-            const Uint32 hi = (ram[(addr + 1) & mask] >> shift) & 1;
-            color |= (Uint16)((lo | (hi << 1)) << b);
+            color |= (Uint16)(SNGSUReadPlanePair(ram + ((rowAddr + 32) & mask), shift) << 4);
+            color |= (Uint16)(SNGSUReadPlanePair(ram + ((rowAddr + 48) & mask), shift) << 6);
         }
     }
     else
@@ -1142,43 +1139,16 @@ inline void SNGSU::ColorWrite(Uint8 src)
 
 // Retire a successor only if its full instruction can begin. Both
 // cached and uncached fetches use CodeRead and ordered pending events.
-SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
+// The eligibility check has no side effects. All fused paths then jump to
+// one fetch block inside Step, eliminating the per-successor EE stack frame.
+SNGSU_ALWAYS_INLINE Bool SNGSU::CanPairFetch(Int32 remaining, Uint32 retired) const
 {
     if (remaining <= m_LastStepClocks || m_LastStepClocks <= 0 ||
         m_PipelineFetchClocks <= 0) return FALSE;
 #if SNDBG_LOG
-    // Leave the watchdog boundary to the ordinary decoder.
-    if (m_Runaway == 2000000u) return FALSE;
+    if (retired == 2000000u) return FALSE;
 #endif
-    remaining -= m_LastStepClocks;
-    FetchPairSuccessor(pc);
     return TRUE;
-}
-
-// Shared fetch backend: keep the bus/cache handling out of every fused
-// handler. The guard and budget debit remain inline.
-__attribute__((noinline)) void SNGSU::FetchPairSuccessor(Uint16 pc)
-{
-#if SNDBG_LOG
-    ++m_FusedInstructions;
-#endif
-    const Int32 fetch = m_PipelineFetchClocks;
-    m_LastStepClocks = fetch;
-    AdvanceFetchEvents(fetch);
-#if SNDBG_DEEP
-    ++m_Profile.opcode[m_Pipeline];
-#endif
-    m_Pipeline = CodeRead<true>(pc, m_PipelineFetchClocks);
-    m_R[15] = pc;
-#if SNDBG_LOG
-    ++m_Runaway;
-#endif
-#if SNDBG_DEEP
-    ++m_Diag.Instructions;
-    ++m_Diag.CurrentJobInstructions;
-    if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
-        m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
-#endif
 }
 
 #if SNDBG_LOG
@@ -1208,11 +1178,14 @@ __attribute__((cold,noinline)) void SNGSU::ReportWatchdog()
 }
 #endif
 
-SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
+SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &fused)
 {
 #if SNDBG_DEEP
     ++m_Profile.opcode[m_Pipeline];
     GSU_PROFILE(GSUOpStage(m_Pipeline));
+#endif
+#if !SNDBG_DEEP
+fetch_normal:
 #endif
     const Int32 fetch = m_PipelineFetchClocks;
     m_LastStepClocks = fetch > 0 ? fetch : 0;
@@ -1226,7 +1199,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
     // RunCycles() already bounds each slice. A long-running guest program must
     // remain running: an instruction quota is not a hardware STOP or IRQ.
     // Keep the one-shot diagnostic without changing architectural state.
-    if (__builtin_expect(++m_Runaway == 2000001, 0))
+    if (__builtin_expect(++retired == 2000001, 0))
         ReportWatchdog();
 #endif
 
@@ -1239,6 +1212,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
 
     Uint8 n;
     Bool take; // branch condition, assigned only by branch opcodes
+    Bool loopSlot; // fused LOOP delay slot: do not recursively fuse it
 
 dispatch:
     n = op & 15;
@@ -1248,9 +1222,8 @@ dispatch:
     case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
     case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: // TO Rn / MOVE
     {
-        const Uint16 sr = m_R[m_Sreg];
         if (!m_bB) { m_Dreg = n; goto prefix_retire; }
-        else       { WriteRegister(n, sr); } // MOVE (B): Rn = Rsreg
+        else       { WriteRegister(n, m_R[m_Sreg]); } // MOVE (B): Rn = Rsreg
     }
         break;
     case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
@@ -1475,8 +1448,8 @@ dispatch:
         m_R[1] = value;
         // LOOP overwrites Z/S, and neither instruction consumes prefixes.
         // A rejected pair still retires INC alone, with its own flags.
-        if (m_Pipeline == 0x3C && TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
-            goto loop_body;
+        if (m_Pipeline == 0x3C && CanPairFetch(remaining, retired))
+        { loopSlot = FALSE; goto pair_fetch; }
         SetZSfromWord(value);
     }
         break;
@@ -1558,7 +1531,6 @@ dispatch:
     }
         break;
     case 0x3C: // LOOP (delay slot)
-    loop_body:
     {
         m_R[12] = (Uint16)(m_R[12] - 1);
         SetZSfromWord(m_R[12]);
@@ -1569,19 +1541,12 @@ dispatch:
 #endif
         // Execute INC in the delay slot, fetching from the resolved target
         // (or the fall-through address) before incrementing R1.
-        if (m_Pipeline == 0xD1 && TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
+        if ((m_Pipeline == 0xd1 || m_Pipeline == 0x4c || m_Pipeline == 0x01) &&
+            CanPairFetch(remaining, retired))
         {
-            const Uint16 value = (Uint16)(m_R[1] + 1);
-            m_R[1] = value;
-            SetZSfromWord(value);
+            loopSlot = TRUE;
+            goto pair_fetch;
         }
-        else if (m_Pipeline == 0x4C && TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
-        {
-            ResetPrefix();
-            Plot();
-        }
-        else if (m_Pipeline == 0x01)
-            TryPairFetch(remaining, (Uint16)(m_R[15] + 1));
     }
         break;
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
@@ -1681,16 +1646,53 @@ dispatch:
     ResetPrefix();
     goto retire_pc;
 prefix_retire:
+    if (CanPairFetch(remaining, retired))
     {
-        // Prefixes may precede any opcode, including other prefixes,
-        // immediate operands or flow control. Retire the prefix exactly
-        // once and redispatch without returning through the slice loop.
-        const Uint8 next = m_Pipeline;
-        if (TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
+        loopSlot = FALSE;
+        goto pair_fetch;
+    }
+    goto retire_pc;
+
+pair_fetch:
+    {
+        // The prior instruction has retired logically but not incremented
+        // R15. Its successor fetch sees the resolved PC, exactly as before.
+        remaining -= m_LastStepClocks;
+        const Uint16 pc = (Uint16)(m_R[15] + 1);
+        op = m_Pipeline;
+#if SNDBG_LOG
+        ++fused;
+#endif
+        const Int32 clocks = m_PipelineFetchClocks;
+        m_LastStepClocks = clocks;
+        AdvanceFetchEvents(clocks);
+#if SNDBG_DEEP
+        ++m_Profile.opcode[op];
+#endif
+        m_Pipeline = CodeRead<true>(pc, m_PipelineFetchClocks);
+        m_R[15] = pc;
+#if SNDBG_LOG
+        ++retired;
+#endif
+#if SNDBG_DEEP
+        ++m_Diag.Instructions;
+        ++m_Diag.CurrentJobInstructions;
+        if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
+            m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+#endif
+        if (!loopSlot) goto dispatch;
+        if (op == 0xd1)
         {
-            op = next;
-            goto dispatch;
+            const Uint16 value = (Uint16)(m_R[1] + 1);
+            m_R[1] = value;
+            SetZSfromWord(value);
         }
+        else if (op == 0x4c)
+        {
+            ResetPrefix();
+            Plot();
+        }
+        ResetPrefix(); // LOOP/delay-slot path does not chain another pair
     }
 retire_pc:
 
@@ -1698,6 +1700,16 @@ retire_pc:
     // explicit R15 writes bias their target by -1 above, preserving the
     // prefetched delay slot and the exact externally visible PC.
     m_R[15]++;
+#if !SNDBG_DEEP
+    // Keep the normal retirement path in the same decoder. A single
+    // legacy Run(1) still has zero budget and cannot enter another opcode.
+    // Deep mode retains its per-opcode profiling scope.
+    if (m_LastStepClocks > 0 && remaining > m_LastStepClocks)
+    {
+        remaining -= m_LastStepClocks;
+        goto fetch_normal;
+    }
+#endif
     return TRUE;
 }
 
@@ -1706,9 +1718,14 @@ void SNGSU::Run(Int32 nInstructions)
     // API mantida para as bancadas host-side e chamadas legadas que pedem
     // quantidade de instrucoes, nao uma fatia temporal.
     Int32 single = 0; // legacy API must retire exactly one opcode per call
+    Uint32 retired = m_Runaway, fused = 0;
     if (m_bGo)
         while (nInstructions-- > 0)
-            if (!Step(single)) break;
+            if (!Step(single, retired, fused)) break;
+#if SNDBG_LOG
+    m_Runaway = retired;
+    m_FusedInstructions += fused;
+#endif
     if (!m_bGo)
         SyncRamBuffer();
 }
@@ -1798,15 +1815,10 @@ Int32 SNGSU::RunCachedLoop(Int32 remaining)
 
 // Two measured hot byte sequences, selected only from valid live cache.
 // The store kernel accepts all four pipeline rotations, not just LOOP.
-Int32 SNGSU::RunExactCachedKernel(Int32 remaining)
+Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
+                                      Uint32 distance, Uint32 clock)
 {
-    const Uint32 clock = 2u - (m_CLSR & 1u);
-    if (m_PipelineFetchClocks != (Int32)clock || m_R[12] == 1)
-        return remaining;
-    const Uint32 off = (Uint16)(m_R[13] - m_CBR);
-    const Uint32 distance = (Uint16)(m_R[15] - m_R[13]);
-    if (off >= 512 || distance > 3 || !(m_CacheValid & (1u << (off >> 4))))
-        return remaining;
+    // The slice gate verified the anchor, cache line, clock and count.
     const Uint8 *code = m_Cache + off;
     if (((distance == 1 && m_Pipeline == 0x3c) ||
          (!distance && m_Pipeline == 0x4c && !m_bAlt1)) &&
@@ -1941,46 +1953,31 @@ Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
     // or guest read can observe an earlier commit inside this verified
     // block. Separate the last store so the inner loop has no latch test.
     Uint32 complete = loops - 1;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    if (mask && complete >= 8)
+    if (mask)
     {
-        // Full words are adjacent until the physical mirror or 16-bit
-        // guest address wraps. Pack four in a native 64-bit store;
-        // memcpy keeps host alignment/aliasing constraints explicit.
-        const Uint32 pair = (Uint32)value | ((Uint32)value << 16);
-        const Uint64 quad = (Uint64)pair | ((Uint64)pair << 32);
-        while (complete >= 4)
+        // Even addresses and a power-of-two mirror guarantee complete
+        // words cannot cross the physical boundary. Split at guest wrap
+        // as well: a bank bit must never change as R1 wraps.
+        while (complete)
         {
             const Uint32 index = (bank | (addr & 0xfffeu)) & mask;
             Uint32 span = (0x10000u - (addr & 0xfffeu)) >> 1;
             const Uint32 mirrorSpan = ((mask - index) >> 1) + 1;
             if (span > mirrorSpan) span = mirrorSpan;
             if (span > complete) span = complete;
-            if (span < 4)
-            {
-                // Cross the short edge with individual word writes.
-                for (Uint32 i = 0; i < span; ++i)
-                    memcpy(ram + index + i * 2, &value, 2);
-            }
-            else
-            {
-                Uint32 i = 0;
-                for (; i + 4 <= span; i += 4)
-                    memcpy(ram + index + i * 2, &quad, 8);
-                for (; i < span; ++i)
-                    memcpy(ram + index + i * 2, &value, 2);
-            }
+            if (span == 1) {
+                ram[index] = lo;
+                ram[index + 1] = hi;
+            } else SNGSUStoreCompleteWords(ram + index, span, value);
             addr = (Uint16)(addr + span * 2);
             complete -= span;
         }
     }
-#endif
-    while (complete--)
+    else if (complete)
     {
-        const Uint32 mirrored = (bank | (addr & 0xfffeu)) & mask;
-        ram[mirrored] = lo;
-        ram[(mirrored + 1) & mask] = hi;
-        addr = (Uint16)(addr + 2);
+        // All bytes alias: only the last completed high byte survives.
+        ram[0] = hi;
+        addr = (Uint16)(addr + complete * 2);
     }
     const Uint32 linear = bank | (addr & 0xfffeu);
     ram[linear & mask] = lo;
@@ -2032,14 +2029,13 @@ inline Uint32 SNGSU::PlotInterior(Uint32 maxPairs)
     Uint32 n = 7 - start;
     if (n > maxPairs) n = maxPairs;
     if (n < 2) return 0;
+    Uint8 even = m_Color, odd = m_Color;
     if ((m_POR & 2) && (m_SCMR & 3) != 3)
     {
-        Uint8 *dst = m_PixColor[0] + start;
-        for (Uint32 i = 0; i < n; ++i)
-            dst[i] = (Uint8)((((x + i) ^ y) & 1) ? m_Color >> 4 : m_Color & 15);
+        even = (Uint8)((y & 1) ? m_Color >> 4 : m_Color & 15);
+        odd = (Uint8)((y & 1) ? m_Color & 15 : m_Color >> 4);
     }
-    else
-        memset(m_PixColor[0] + start, m_Color, n);
+    SNGSUFillAlignedPixelSpan(m_PixColor[0], start, n, even, odd);
     m_PixFlags[0] = (Uint8)((1u << (start + n)) - 1);
     m_R[1] = (Uint16)(m_R[1] + n);
     m_R[12] = (Uint16)(m_R[12] - n);
@@ -2464,20 +2460,15 @@ Int32 SNGSU::RunCachedStoreLoop(Int32 remaining, const Uint8 *code,
 // Check verified cached loops at the entry phase, including non-LOOP
 // prefixes and delay slots. Scan only once per slice: real-cartridge
 // replays showed the speculative retry costs more than it saves.
-Int32 SNGSU::TryCachedBlocks(Int32 remaining)
+Int32 SNGSU::TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op)
 {
 #if SNGSU_CACHED_BLOCKS
-    if (remaining < 4 || (Uint16)(m_R[12] - 1) < 2 ||
-        m_PipelineFetchClocks != (2 - (m_CLSR & 1))) return remaining;
-    const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
-    if (distance > 7) return remaining;
-    const Uint8 op = m_Pipeline;
     const Int32 before = remaining;
     if (distance == 1 && (op == 0x3c || (op >= 0xd0 && op <= 0xdb)))
         remaining = RunCachedLoop(remaining);
     if (remaining != before) return remaining;
     // Only opcodes accepted by the generic wide kernel merit a scan.
-    if (remaining >= 6 && (Uint32)remaining >= 2u * (distance + 1u) * (2u - (m_CLSR & 1u)) && (op == 0x3c || op == 1 || op == 0x3d ||
+    if (remaining >= 6 && (Uint32)remaining >= 2u * (distance + 1u) * clock && (op == 0x3c || op == 1 || op == 0x3d ||
         (op >= 0x20 && op <= 0x3b) ||
         (op >= 0xd0 && op <= 0xdb) || (op >= 0xe0 && op <= 0xeb)))
         remaining = RunCachedWideLoop(remaining);
@@ -2500,12 +2491,12 @@ static const Uint8 GSURegisterClass[256] = {
     0, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 12, 12, 12, 0, 0, 0, 0, 0, 0, 12, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 0, 0,
     4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
     12, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
     6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0,
     7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 0, 0,
 };
 
 Int32 SNGSU::RunRegisterSpan(Int32 remaining)
@@ -2536,22 +2527,54 @@ Int32 SNGSU::RunRegisterSpan(Int32 remaining)
         // Stop before a write that triggers a new ROM read or changes PC.
         if ((kind == 2 && with && n >= 14) ||
             (kind == 4 && with && dest >= 14) ||
-            (kind >= 8 && dest >= 14 && !(kind == 9 && alt1 && alt2)))
+            (kind >= 8 && kind <= 12 && dest >= 14 && !(kind == 9 && alt1 && alt2)) ||
+            (kind >= 13 && (alt1 || alt2 || n >= 14)))
             break;
-        const Uint16 off = (Uint16)(pc - cacheBase);
+        Uint32 outsideHere = 0;
+        const auto read = [&](Uint16 addr, Uint8 &byte, Int32 &cost) -> bool
+        {
+            const Uint16 off = (Uint16)(addr - cacheBase);
+            if (off < 512)
+            {
+                if (!(valid & (1u << (off >> 4)))) return false;
+                byte = m_Cache[off]; cost = cacheCost;
+            }
+            else
+            {
+                if (!code) return false;
+                byte = code[addr & mask]; cost = romCost;
+                ++outsideHere;
+            }
+            return true;
+        };
         Uint8 next;
         Int32 nextCost;
-        if (off < 512)
+        if (!read(pc, next, nextCost)) break;
+        if (kind >= 13)
         {
-            if (!(valid & (1u << (off >> 4)))) break;
-            next = m_Cache[off]; nextCost = cacheCost;
+            const Uint8 low = next;
+            Int32 cost = fetch + nextCost;
+            Uint16 end = (Uint16)(pc + 1);
+            if (!read(end, next, nextCost)) break;
+            Uint16 value = (Uint16)(Int16)(Int8)low;
+            if (kind == 14)
+            {
+                value = (Uint16)(low | (next << 8));
+                cost += nextCost;
+                ++end;
+                if (!read(end, next, nextCost)) break;
+            }
+            // Only IBT/IWT to ordinary registers reach here. A miss
+            // before the last byte leaves the entire opcode to Step.
+            m_R[n] = value;
+            source = dest = 0; alt1 = alt2 = with = FALSE;
+            ++retired; outside += outsideHere;
+            pc = (Uint16)(end + 1);
+            remaining -= cost; last = cost;
+            op = next; fetch = nextCost;
+            continue;
         }
-        else
-        {
-            if (!code) break;
-            next = code[pc & mask]; nextCost = romCost;
-            ++outside;
-        }
+        outside += outsideHere;
         // Fetch cannot mutate registers here. A source R15 is the
         // prefetch PC, not the retirement PC.
         Uint16 result;
@@ -2648,37 +2671,48 @@ Int32 SNGSU::RunRegisterSpan(Int32 remaining)
 
 Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
-    if (remaining > 0 && m_bGo)
-    {
+    // Both callers guarantee a positive budget and GO at entry.
 #if SNGSU_CACHED_BLOCKS
-        const Int32 initial = remaining;
-        const Uint16 entryDistance = (Uint16)(m_R[15] - m_R[13]);
-        const Uint16 targetOffset = (Uint16)(m_R[13] - m_CBR);
-        const Bool possible = entryDistance <= 7 && remaining >= 4 &&
-            (Uint16)(m_R[12] - 1) >= 2 &&
-            m_PipelineFetchClocks == (2 - (m_CLSR & 1)) &&
-            targetOffset < 512 && (m_CacheValid & (1u << (targetOffset >> 4)));
-        if (possible)
+    // Reject short/near-terminal slices before touching cache metadata.
+    if (remaining >= 4 && (Uint16)(m_R[12] - 1) >= 2)
+    {
+        const Uint8 op = m_Pipeline;
+        const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
+        if (distance <= 7)
         {
-            const Uint8 op = m_Pipeline;
-            if (entryDistance <= 3 &&
-                ((op >= 0x30 && op <= 0x3c) || op == 0xd1 || op == 0x4c))
-                remaining = RunExactCachedKernel(remaining);
-            if (remaining == initial) remaining = TryCachedBlocks(remaining);
-        }
-#endif
-#if SNGSU_REGISTER_SPAN && !SNDBG_DEEP
-        if (remaining >= 4 && GSURegisterClass[m_Pipeline])
-            remaining = RunRegisterSpan(remaining);
-#endif
-        while (remaining > 0)
-        {
-            const Bool running = Step(remaining);
-            if (m_LastStepClocks <= 0) break;
-            remaining -= m_LastStepClocks;
-            if (!running) break;
+            const Uint32 clock = 2u - (m_CLSR & 1u);
+            const Uint16 off = (Uint16)(m_R[13] - m_CBR);
+            if (m_PipelineFetchClocks == (Int32)clock && off < 512 &&
+                (m_CacheValid & (1u << (off >> 4))))
+            {
+                const Int32 initial = remaining;
+                if (distance <= 3 && ((op >= 0x30 && op <= 0x3c) ||
+                                      op == 0xd1 || op == 0x4c))
+                    remaining = RunExactCachedKernel(remaining, off, distance, clock);
+                if (remaining == initial)
+                    remaining = TryCachedBlocks(remaining, distance, clock, op);
+            }
         }
     }
+#endif
+#if SNGSU_REGISTER_SPAN && !SNDBG_DEEP
+    if (remaining >= 4 && GSURegisterClass[m_Pipeline])
+        remaining = RunRegisterSpan(remaining);
+#endif
+    // These diagnostics have no guest observer during a slice; keep
+    // retirement/fusion resident in host temporaries, then publish once.
+    Uint32 retired = m_Runaway, fused = 0;
+    while (remaining > 0)
+    {
+        const Bool running = Step(remaining, retired, fused);
+        if (m_LastStepClocks <= 0) break;
+        remaining -= m_LastStepClocks;
+        if (!running) break;
+    }
+#if SNDBG_LOG
+    m_Runaway = retired;
+    m_FusedInstructions += fused;
+#endif
     return remaining;
 }
 
@@ -2742,9 +2776,14 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
     const Int32 maxClocks = speed ? maxMaster : ((maxMaster + fraction) >> 1);
     Int32 remaining = m_nCycleBudget + maxClocks;
     if (remaining > 0 && m_bGo) remaining = RunActiveCycles(remaining);
-    Int32 master = maxMaster;
-    Int32 ops = count;
-    if (!m_bGo)
+    if (m_bGo)
+    {
+        if (!speed) m_MasterClockRemainder = (Uint8)((maxMaster + fraction) & 1);
+        m_nCycleBudget = remaining;
+        return count;
+    }
+    Int32 master;
+    Int32 ops;
     {
         const Int32 period = load + alu + branch;
         const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;

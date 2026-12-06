@@ -128,6 +128,9 @@ jobs:
         env:
           CI_BUILD_JOBS: ${{ vars.CI_BUILD_JOBS }}
           CI_GSU_OPT_LEVEL: ${{ vars.CI_GSU_OPT_LEVEL }}
+          CI_GSU_MMI_STORE: ${{ vars.CI_GSU_MMI_STORE }}
+          CI_GSU_REGISTER_SPAN: ${{ vars.CI_GSU_REGISTER_SPAN }}
+          CI_VU0_SHADOW: ${{ vars.CI_VU0_SHADOW }}
         shell: bash
         run: |
           ccache --zero-stats

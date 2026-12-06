@@ -8,7 +8,8 @@ from pathlib import Path
 FUNCTION = re.compile(r"^\s*[0-9a-f]+ <(.+)>:$")
 INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s+(\S+)\s*(.*)$")
 TARGET = re.compile(r"::(?:RunActiveCycles|RunRegisterSpan|RunPositiveBudget|RunGoPollSpan|"
-                    r"FetchPairSuccessor|AdvanceFetchEventsPending|PixFlush|PipeWord|"
+                    r"FetchPairSuccessor|AdvanceFetchEventsPending|PixFlush|PixMovePrimaryToSecondary|PipeWord|"
+                    r"CodeReadSlow|RunExactStoreKernel|RunExactPlotKernel|Plot|Rpix|"
                     r"FetchLineBackgrounds|RenderLine8|SyncGSUTo)\(")
 LOAD = re.compile(r"^(?:l(?:b|bu|h|hu|w|wu|wl|wr|d|dl|dr|q|wc1|qc2))$")
 STORE = re.compile(r"^(?:s(?:b|h|w|wl|wr|d|dl|dr|q|wc1|qc2))$")
@@ -25,6 +26,8 @@ def report(path):
                   f"stores={sum(v for k,v in counter.items() if STORE.fullmatch(k))}, "
                   f"nops={counter['nop']}, calls={counter['jal']+counter['jalr']+counter['bal']}, "
                   f"MMI={sum(v for k,v in counter.items() if MMI.match(k))}, "
+                  f"ld/sd={counter['ld']}/{counter['sd']}, "
+                  f"unaligned64={sum(counter[k] for k in ('ldl','ldr','sdl','sdr'))}, "
                   f"stack decrements={','.join(map(str,frames)) or '-'}")
     for line in path.read_text(errors="replace").splitlines():
         f = FUNCTION.match(line)

@@ -40,3 +40,20 @@ test -s "$out/sngsu-disassembly.txt"
 
 # Compact summary for comparing the actual code footprint, not runtime cost.
 python3 tools/ci/summarize_ee_hotpaths.py "$out"/*-disassembly.txt > "$out/ee-hotpaths.txt"
+
+# Always compile the tiny optional MMI fixture, even in a scalar default
+# ELF. This checks actual EE assembler syntax without adding another ELF.
+# Preserve the main report if the experimental probe fails.
+probe=$(mktemp -d)
+if "$cxx" -O2 -G0 -DCODE_PLATFORM=3 -DSNGSU_MMI_STORE=1 \
+    -Isrc/common/base -Isrc/snes/core -c tools/superfxtest/mmi_store_fixture.cpp \
+    -o "$probe/mmi-store.o" > "$out/mmi-probe.txt" 2>&1 &&
+    "$objdump" -drC "$probe/mmi-store.o" > "$out/mmi-store-assembly.txt" &&
+    grep -Eq '[[:space:]]pcpyld[[:space:]]' "$out/mmi-store-assembly.txt" &&
+    grep -Eq '[[:space:]]sq[[:space:]]' "$out/mmi-store-assembly.txt" &&
+    grep -Eq '[[:space:]]lq[[:space:]]' "$out/mmi-store-assembly.txt"; then
+    echo "PASS: native MMI fixture assembled; runtime equivalence still unverified" >> "$out/mmi-probe.txt"
+else
+    echo "FAIL: optional MMI fixture did not assemble or expected opcodes were absent" >> "$out/mmi-probe.txt"
+fi
+rm -rf "$probe"

@@ -22,10 +22,13 @@ fi
 if [[ -z "${CI_BUILD_JOBS:-}" ]] && (( jobs > 4 )); then jobs=4; fi
 echo "[ci] variant=$1 jobs=$jobs CPUs=$(nproc) launcher=${COMPILER_LAUNCHER:-none}"
 start=$SECONDS
+vu0_shadow=0
+if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
 make -j"$jobs" --output-sync=target OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}" strip \
-    SNES_DIAGNOSTICS="$diagnostics" SNES_VU0_SHADOW=0 PS2_BOOT_RECOVERY=0 \
-    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="${CI_GSU_OPT_LEVEL:-2}" PROFILE=0 PACK=0
+    SNES_DIAGNOSTICS="$diagnostics" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0 \
+    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="${CI_GSU_OPT_LEVEL:-2}" \
+    SNGSU_MMI_STORE="${CI_GSU_MMI_STORE:-0}" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0
 
 echo "[ci] compile/link/strip: $((SECONDS-start))s"
 make OBJ_DIR="$build_dir" COLOR=0 JOBS="$jobs" build-summary
