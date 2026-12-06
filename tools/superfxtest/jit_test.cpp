@@ -28,7 +28,12 @@ static void verify(SNGSU &g, Uint8 *rom, unsigned romSize, Uint8 *ram,
         assert(count>=3 && left>=0);
         ++runs;ops+=count;
         g.m_Runaway=retired;
-        ref.Run(count);
+        Int32 clocks=0;
+        for(unsigned i=0;i<count;++i){ref.Run(1);clocks+=ref.m_LastStepClocks;}
+        if(clocks!=budget-left){
+            fprintf(stderr,"JIT timing mismatch: expected=%d native=%d count=%u\n",clocks,budget-left,count);
+            abort();
+        }
     }
     hash=14695981039346656037ULL;state(g,ram,ramSize);digest(rom,romSize);
     const Uint64 actual=hash;
@@ -36,6 +41,11 @@ static void verify(SNGSU &g, Uint8 *rom, unsigned romSize, Uint8 *ram,
     if(actual!=hash) {
         fprintf(stderr,"JIT mismatch pc=%04x opcode=%02x budget=%d count=%u left=%d\n",
                 ref.m_R[15],ref.m_Pipeline,budget,count,left);
+        fprintf(stderr,"plot mode %u por %u color %u X %04x/%04x Y %04x/%04x flags %02x/%02x\n",
+                g.m_SCMR,g.m_POR,g.m_Color,g.m_R[1],ref.m_R[1],g.m_R[2],ref.m_R[2],
+                g.m_PixFlags[0],ref.m_PixFlags[0]);
+        for(unsigned i=0;i<8;++i)fprintf(stderr,"%02x/%02x ",g.m_PixColor[0][i],ref.m_PixColor[0][i]);
+        fprintf(stderr,"\n");
         abort();
     }
 }
@@ -51,7 +61,7 @@ static void warmAndModify()
         g.m_CBR=0xbe00;g.m_CacheValid=trial==79?0:~0u;g.m_R[15]=0xbe01;
         g.m_Pipeline=0xf0;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
         memset(g.m_Cache,1,sizeof(g.m_Cache));
-        const Uint8 body[]={0x34,0x12,0xd0,0xf1,(Uint8)(trial<40?0x11:0x77),0x33,0xd1,0x00};
+        const Uint8 body[]={0x34,0x12,0xd0,0xf1,(Uint8)(trial<40?0x11:0x77),0x33,0xd1,0xd2,0x00};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
     }
@@ -77,6 +87,84 @@ static void repeatLoop()
     }
     assert(repeat>100);
     printf("JIT native LOOP: %u extra guest instructions through native back edge; PASS\n",repeat);
+}
+
+static void repeatMemory()
+{
+    unsigned runs=0,ops=0,repeat=0;
+    for(unsigned mode=0;mode<3;++mode)
+    for(unsigned speed=0;speed<2;++speed)
+    for(unsigned trial=0;trial<120;++trial) {
+        Uint8 rom[1024]={},ram[1024]={};
+        for(unsigned i=0;i<1024;++i)ram[i]=(Uint8)(i+trial);
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CLSR=speed;g.m_CBR=0xca00;g.m_CacheValid=~0u;
+        g.m_R[15]=g.m_R[13]=(Uint16)(0xca01+mode*64);
+        g.m_R[12]=3;g.m_R[1]=(Uint16)(trial*2+1);g.m_R[0]=0x1234;
+        g.m_Pipeline=1;g.m_PipelineFetchClocks=2-speed;g.m_bGo=TRUE;
+        memset(g.m_Cache,1,sizeof(g.m_Cache));
+        // NOP / store / load sees that store / INC / LOOP / NOP;
+        // second fixture carries a pending byte into the next iteration.
+        const Uint8 body0[]={0x31,0x41,0xd1,0x3c,1,0};
+        const Uint8 body1[]={0x31,0xd1,0x3c,1,0};
+        const Uint8 body2[]={0xd1,0xd2,0x05,0xfc,1,0};
+        if(mode==1) {
+            g.m_RamDelay=(4+2-speed)-2*(2-speed);
+            g.m_RamBufValid=TRUE;g.m_RamPendingAddr=1023;g.m_RamPendingData=0x5a;
+        }
+        const Uint8 *body=mode==0?body0:mode==1?body1:body2;
+        const unsigned len=mode==0?sizeof(body0):mode==1?sizeof(body1):sizeof(body2);
+        memcpy(g.m_Cache+1+mode*64,body,len);
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),128,runs,ops);
+        repeat+=g.JitRepeatOps();
+    }
+    assert(repeat>1000);
+    printf("JIT RAM read/write/steady pending and BRA: %u extra native-loop instructions; PASS\n",repeat);
+}
+
+static void branchTrace()
+{
+    unsigned runs=0,ops=0;
+    for(unsigned trial=0;trial<100;++trial) {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0xac00;g.m_CacheValid=~0u;g.m_R[15]=0xac01;
+        g.m_Pipeline=1;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
+        memset(g.m_Cache,0,sizeof(g.m_Cache));
+        const Uint8 body[]={0xd1,5,4,0xa2,0,0,0,0x7f,0xd3,0xd4,0xd5,0};
+        memcpy(g.m_Cache+1,body,sizeof(body));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),trial&1?8:64,runs,ops);
+    }
+    assert(ops>100);
+    printf("JIT forward BRA trace including immediate delay slot: %u retired; PASS\n",ops);
+}
+
+static void plotInteriorCases()
+{
+    unsigned runs=0,ops=0;
+    for(unsigned mode=0;mode<4;++mode)
+    for(unsigned por=0;por<32;++por)
+    for(unsigned x=0;x<8;++x)
+    for(unsigned variant=0;variant<8;++variant) {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0xcd00;g.m_CacheValid=~0u;g.m_R[15]=0xcd01;
+        g.m_Pipeline=0x4c;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
+        g.m_R[1]=0xfff0+x;g.m_R[2]=0x12a1+(variant&1);
+        g.m_SCMR=mode;g.m_POR=por;
+        const Uint8 colors[]={0,0x10,0x01,0xab,0xff,0x80,0x08,0x37};
+        g.m_Color=colors[variant];
+        g.m_PixOffset[0]=(Uint16)(((g.m_R[2]&255)*32)+((g.m_R[1]&255)>>3));
+        if(variant==7)g.m_PixOffset[0]++;
+        g.m_PixFlags[0]=variant==6?0xfe:0x20;
+        memset(g.m_PixColor,0x5a,sizeof(g.m_PixColor));
+        memset(g.m_Cache,0,sizeof(g.m_Cache));
+        const Uint8 body[]={0xd2,0xd3,0x01,0};
+        memcpy(g.m_Cache+1,body,sizeof(body));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
+    }
+    assert(runs>1000);
+    printf("JIT PLOT interior: %u native blocks, %u guest instructions; PASS\n",runs,ops);
 }
 
 static void randomized()
@@ -141,6 +229,9 @@ int main()
 {
     warmAndModify();
     repeatLoop();
+    repeatMemory();
+    branchTrace();
+    plotInteriorCases();
 #if SNGSU_JIT_FORCE
     randomized();
 #endif

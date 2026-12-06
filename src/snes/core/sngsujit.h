@@ -17,19 +17,21 @@ struct Prefix { Uint8 s,d,a1,a2,b; };
 struct Op {
     Uint8 op, s,d,a1,a2,b, flags, reads, live;
     Uint16 pc, imm;
+    Uint8 drain;
 };
 struct Plan {
     Op ops[MaxOps];
     Prefix end;
     Uint16 pc;
     Uint8 count, bytes, next, flow;
-    bool usesRam, writesRam, usesRom;
+    bool usesRam, writesRam, usesRom, usesPlot;
+    Uint8 pendingEnd;
     Uint16 target;
     Uint16 cost, last;
 };
 inline bool Eligible(Uint8 op) {
     return op==1 || (op>=3 && op<=0x0f) || (op>=0x30 && op<=0x3c) || (op>=0x10 && op<=0x2f) ||
-        (op>=0x3d && op<=0x3f) || (op>=0x40 && op<=0x4b) || (op>=0x4d && op<=0x4f) ||
+        (op>=0x3d && op<=0x3f) || (op>=0x40 && op<=0x4c) || (op>=0x4d && op<=0x4f) ||
         (op>=0x50 && op<=0x8f) || (op>=0x90 && op<=0x97) ||
         (op>=0x98 && op<=0x9f) || (op>=0xa0 && op<=0xad) ||
         (op>=0xb0 && op<=0xdd) || op==0xdf || op==0xef || (op>=0xe0 && op<=0xed) ||
@@ -37,14 +39,16 @@ inline bool Eligible(Uint8 op) {
 }
 inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
                    Uint16 pc, Prefix pre, unsigned initial, unsigned fetch,
-                   unsigned budget, unsigned clock, bool fastMult, bool ramReady, bool romReady, bool storeReady, unsigned maxOps)
+                   unsigned budget, unsigned clock, bool fastMult, bool ramReady, bool romReady, bool storeReady, unsigned maxOps, unsigned initialPending=0)
 {
-    p.count=p.bytes=p.cost=p.last=p.flow=0; p.target=0; p.usesRam=p.writesRam=p.usesRom=false;
-    unsigned pos=0;
+    p.count=p.bytes=p.cost=p.last=p.flow=0; p.target=0; p.usesRam=p.writesRam=p.usesRom=p.usesPlot=false;
+    unsigned pos=0, span=0, pending=initialPending;
+    if(initialPending){p.usesRam=p.writesRam=true;}
+    p.pendingEnd=0;
     while (pos<available && p.count<MaxOps && p.count<maxOps && p.cost<budget) {
         if (!Eligible(op)) break;
         const unsigned n=op&15, hi=op>>4;
-        Op o={op,pre.s,pre.d,pre.a1,pre.a2,pre.b,0,0,0,(Uint16)(pc+pos),0};
+        Op o={op,pre.s,pre.d,pre.a1,pre.a2,pre.b,0,0,0,(Uint16)(pc+pos),0,0};
         Prefix after=pre;
         unsigned operands=0, extra=0;
         bool prefix=false, writeDest=false, flow=false, ram=false, writing=false;
@@ -82,6 +86,10 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         } else if (op>=0x40 && op<=0x4b) {
             if(!ramReady)break;
             ram=true;writeDest=true;extra=(pre.a1?1:2)*(4+clock);
+        } else if(op==0x4c) {
+            // Only entry PLOT can be guarded using live guest coordinates.
+            // Flush and RPIX use the reference path.
+            if(p.count || pre.a1 || fetch!=clock)break;
         } else if (op==0xef) {
             if(!romReady)break;
             writeDest=true;
@@ -106,17 +114,45 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         } else if (op>=0x91 && op<=0x94) { /* LINK */ }
         else if (op!=1) break;
         if (writeDest && pre.d>=14) break;
-        unsigned cost=(pos?fetch:initial)+operands*fetch+extra;
+        const unsigned fetchCost=(p.count?fetch:initial)+operands*fetch;
+        // A write starts its latency at opcode completion. Cached fetches
+        // and ALU clocks can retire it; a later bus access waits only for
+        // the residual latency, as the interpreter does.
+        const unsigned elapsed=ram?fetchCost:fetchCost+extra;
+        const unsigned wait=ram && pending>elapsed?pending-elapsed:0;
+        unsigned cost=fetchCost+extra+wait;
         // No overshoot from JIT; leave the last partial opcode to Step.
         if (p.cost+cost>budget) break;
         pre=prefix ? after : Prefix{0,0,0,0,0};
-        p.ops[p.count++]=o; p.usesRam|=ram;p.writesRam|=writing;p.usesRom|=(op==0xef || op==0xdf);
+        if(pending) {
+            pending=pending>elapsed+wait?pending-elapsed-wait:0;
+            o.drain=(Uint8)(pending+1);
+        }
+        if(writing)pending=clock+4;
+        p.ops[p.count++]=o; p.usesRam|=ram;p.writesRam|=writing;p.usesPlot|=op==0x4c;p.usesRom|=(op==0xef || op==0xdf);
         p.cost+=cost; p.last=cost;
         pos+=operands+1; op=bytes[pos-1];
-        if(flow){p.flow=o.op;p.target=o.imm;break;}
-        if(writing)break; // the buffered store is the final opcode
+        if(pos>span)span=pos;
+        p.flow=0;
+        if(flow) {
+            p.flow=o.op;p.target=o.imm;
+            // An unconditional forward branch has a statically known
+            // target and a prefetched delay slot. Follow it inside the
+            // validated cached byte window. The slot fetch itself uses
+            // the target PC, not the sequential byte after the branch.
+            const unsigned target=(Uint16)(o.imm-pc);
+            if(o.op==5 && fetch==clock && target>=pos && target<available) {
+                pos=target;
+                continue;
+            }
+            break;
+        }
+        // Uncached instruction fetch may itself contend with the buffered
+        // write, or alias its address. Never extend such a block.
+        if(writing && fetch!=clock)break;
     }
-    p.bytes=pos; p.next=op; p.pc=(Uint16)(pc+pos); p.end=pre;
+    p.pendingEnd=pending;
+    p.bytes=span; p.next=op; p.pc=(Uint16)(pc+pos); p.end=pre;
     // Backward flag liveness. No branch in a block observes Z/S or OV.
     unsigned live=AllFlags;
     for (int i=p.count-1;i>=0;--i) {
@@ -128,7 +164,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
 
 // Encodings are standard MIPS integer opcodes, supported on R5900.
 // A separate checked interpreter for these emitted words is used by host tests.
-struct Layout { unsigned regs,zs,cy,ov,ramMask,ramBank,lastRam,romByte,color,por,ramDelay,ramValid,ramAddr,ramData; };
+struct Layout { unsigned regs,zs,cy,ov,ramMask,ramBank,lastRam,romByte,color,por,ramDelay,ramValid,ramAddr,ramData,scmr,pixColor,pixFlags; };
 struct Asm {
     Uint32 code[MaxWords]; unsigned size=0; bool ok=true;
     void put(Uint32 w) { if(size<MaxWords) code[size++]=w; else ok=false; }
@@ -202,7 +238,7 @@ struct Compiler : Asm {
         set(dest,T);
     }
     void storeRam(bool byte,bool updateLast) {
-        // No incoming events and terminal opcode are proved by the plan.
+        // No incoming events; the plan advances any previous store first.
         // A = address, B = value; STW commits low byte and buffers high.
         if(updateLast)store(0x29,A,l.lastRam);
         if(!byte) {
@@ -220,6 +256,17 @@ struct Compiler : Asm {
         li(T,latency);store(0x2b,T,l.ramDelay);
         li(T,1);store(0x28,T,l.ramValid);
     }
+    void drainRam(unsigned action) {
+        if(!action)return;
+        if(action==1) {
+            load(0x23,A,l.ramAddr);load(0x23,B,l.ramMask);
+            r(0x24,A,A,B);r(0x21,A,A,15);
+            load(0x24,B,l.ramData);i(0x28,B,A,0);
+            store(0x2b,0,l.ramDelay);store(0x28,0,l.ramValid);
+        } else {
+            li(A,action-1);store(0x2b,A,l.ramDelay);
+        }
+    }
     void colorWrite() {
         // A = source byte. Select POR.2 before POR.3, matching ColorWrite.
         andi(A,A,255);load(0x24,B,l.color);andi(B,B,0xf0);
@@ -230,10 +277,36 @@ struct Compiler : Asm {
         shift(2,T,T,4);r(0x25,T,T,B);andi(F,V,4);r(0x0b,A,T,F);
         store(0x28,A,l.color);
     }
+    void plotInterior(unsigned pc) {
+        // Native non-flushing PLOT. C++ validates the geometry before
+        // entry; transparency and dither depend on live POR/SCMR/COLOR.
+        get(A,1,pc);(void)slot(2,true);load(0x24,B,l.color);load(0x24,V,l.por);
+        load(0x24,F,l.scmr);andi(F,F,3);
+        // If color zero is transparent, select nibble or full byte.
+        andi(T,B,15);li(U,3);r(0x26,U,U,F);
+        andi(F,V,8);r(0x25,U,U,F);r(0x0b,B,T,U);
+        // Keep original COLOR separately for drawing.
+        andi(F,V,1);r(0x25,F,F,B);
+        const unsigned skip=size;i(4,0,F,0);put(0);
+        load(0x24,B,l.color);load(0x24,F,l.scmr);andi(F,F,3);
+        // Dither only for mode != 3 and POR bit1.
+        i(0xe,F,F,3);r(0x2b,F,0,F);andi(U,V,2);
+        r(0x0a,U,0,F);
+        get(T,2,pc);r(0x26,T,T,A);andi(T,T,1);
+        shift(2,V,B,4);r(0x0a,V,B,T);andi(V,V,15);
+        r(0x0b,B,V,U);
+        andi(T,A,7);r(0x21,T,T,4);i(0x28,B,T,l.pixColor);
+        andi(T,A,7);li(B,1);r(4,B,T,B); // sllv B,B,T
+        load(0x24,F,l.pixFlags);r(0x25,F,F,B);store(0x28,F,l.pixFlags);
+        code[skip]=(code[skip]&0xffff0000u)|(Uint16)(size-skip-1);
+        i(9,A,A,1);andi(A,A,0xffff);set(1,A);
+    }
     void emit(const Op &o) {
+        drainRam(o.drain);
         unsigned op=o.op,n=op&15,hi=op>>4,live=o.live;
         if(op==1 || hi==2 || (op>=0x3d && op<=0x3f) ||
             (op>=5 && op<=0x0f) || (op>=0x98 && op<=0x9d))return;
+        if(op==0x4c){plotInterior(o.pc);return;}
         if(op==0x3c) {
             unsigned h=slot(12,true);i(9,h,h,-1);andi(h,h,0xffff);dirty[h-8]=true;
             if(live&ZS)zeroSign(h);
@@ -351,11 +424,12 @@ struct Compiler : Asm {
         // entire live register set fits in the remaining host slots, pin
         // it across the native back edge instead of reloading/spilling.
         bool retained=false;
+        const unsigned counter=p.usesRam?14:15;
         if(repeat) {
-            slots=7;mov(15,6);
-            Compiler scan(l);scan.slots=7;scan.latency=memLatency;
+            slots=p.usesRam?6:7;mov(counter,6);
+            Compiler scan(l);scan.slots=slots;scan.latency=memLatency;
             for(unsigned i=0;i<p.count && scan.ok;++i)scan.emit(p.ops[i]);
-            if(scan.ok && __builtin_popcount((unsigned)scan.touched)<=7) {
+            if(scan.ok && __builtin_popcount((unsigned)scan.touched)<=slots) {
                 retained=true;
                 unsigned k=0;
                 for(unsigned n=0;n<16;++n)if(scan.touched&(1u<<n)) {
@@ -369,9 +443,9 @@ struct Compiler : Asm {
         const unsigned loopStart=size;
         for(unsigned i=0;i<p.count && ok;++i)emit(p.ops[i]);
         if(retained) {
-            i(9,15,15,-1);
+            i(9,counter,counter,-1);
             const int displacement=(int)loopStart-(int)size-1;
-            i(5,0,15,displacement);put(0);
+            i(5,0,counter,displacement);put(0);
         }
         for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
         if(carryDirty)store(0x28,C,l.cy);
@@ -402,9 +476,9 @@ struct Compiler : Asm {
             load(0x25,T,l.regs+(p.flow&15)*2);
         store(0x29,T,l.regs+15*2);
         if(repeat && !retained) {
-            i(9,15,15,-1);
+            i(9,counter,counter,-1);
             const int displacement=(int)loopStart-(int)size-1;
-            i(5,0,15,displacement);put(0); // bne r15,zero,body
+            i(5,0,counter,displacement);put(0); // bne r15,zero,body
         }
         r(8,0,31,0);put(0); // jr ra / delay slot
         return ok;
@@ -426,6 +500,7 @@ inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned s
             case 0:r[rd]=r[rt]<<sh;break;
             case 2:r[rd]=r[rt]>>sh;break;
             case 3:r[rd]=(Uint32)((Int32)r[rt]>>sh);break;
+            case 4:r[rd]=r[rt]<<(r[rs]&31);break;
             case 8:if(rs!=31 || pc+2!=count || code[pc+1])abort();return;
             case 0x0a:if(!r[rt])r[rd]=r[rs];break;
             case 0x0b:if(r[rt])r[rd]=r[rs];break;
@@ -440,9 +515,9 @@ inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned s
             case 0x2b:r[rd]=r[rs]<r[rt];break;
             default:abort();
             }
-        } else if(op==5) {
+        } else if(op==4 || op==5) {
             if(pc+1>=count || code[pc+1])abort();
-            if(r[rs]!=r[rt]) {
+            if((r[rs]!=r[rt])==(op==5)) {
                 const Int32 target=(Int32)pc+1+si;
                 if(target<0 || (unsigned)target>=count)abort();
                 pc=(unsigned)target-1;
@@ -468,9 +543,10 @@ inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned s
                 r[rt]=v;
             } else if(op==0x28 || op==0x29 || op==0x2b) {
                 Uint8 *dst;
-                if(rs==4) {
-                    if(si<0 || (unsigned)si+n>size || (si&(n-1)))abort();
-                    dst=mem+si;
+                const Uint32 objectAddress=r[rs]+si;
+                if(rs==4 || objectAddress<size) {
+                    if(objectAddress>size || n>size-objectAddress || (objectAddress&(n-1)))abort();
+                    dst=mem+objectAddress;
                 } else {
                     Uint32 addr=r[rs]+si-0x10000000u;
                     if(!ram || addr>=ramSize || n!=1)abort();

@@ -4191,6 +4191,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned)m_GSU.JitHotHits(), (unsigned)m_GSU.JitColdProbes(),
                     (unsigned)m_GSU.JitThrottled(), (unsigned)m_GSU.JitRepeatRuns(),
                     (unsigned)m_GSU.JitRepeatOps());
+                DLog("[snes-gsu-jit-memory] ram-runs=%u pending-runs=%u plot-runs=%u plot-refused=%u cached-proof-hits=%u",
+                    (unsigned)m_GSU.JitRamRuns(), (unsigned)m_GSU.JitPendingRuns(),
+                    (unsigned)m_GSU.JitPlotRuns(), (unsigned)m_GSU.JitPlotRefused(),
+                    (unsigned)m_GSU.JitValidatedHits());
                 Uint32 rawOp[4] = {}, rawCount[4] = {};
                 for (Uint32 k = 0; k < 4; ++k)
                 {

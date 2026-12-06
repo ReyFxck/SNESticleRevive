@@ -34,6 +34,11 @@ static inline bool JitHintMatches(Uint32 h,Uint8 op,Int32 remaining) {
 }
 static Uint8 jitCooldown[65536];
 static Uint8 jitSelfState;
+// A cached-byte proof is valid only within this uninterrupted cycle slice,
+// and only until an instruction cache fill/invalidate/write.
+static Uint32 jitValidationEpoch;
+static bool jitValidationActive;
+static void AdvanceJitValidationEpoch();
 #if SNDBG_LOG && !SNGSU_JIT_TEST
 #include "../../common/debug/profctr.h"
 #endif
@@ -176,6 +181,7 @@ void SNGSU::Reset()
     m_JitProbes = m_JitSamples = m_JitHitSamples = m_JitCompileTicks = 0;
     m_JitSampleTicks = m_JitHitTicks = 0;
     m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
+    m_JitRamRuns=m_JitPendingRuns=m_JitPlotRuns=m_JitPlotRefused=m_JitValidatedHits=0;
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -401,6 +407,9 @@ inline void SNGSU::RamBufferWrite(Uint32 uAddr, Uint8 v)
 
 void SNGSU::FlushCodeCache()
 {
+#if SNGSU_JIT_ACTIVE
+    if(jitValidationActive)AdvanceJitValidationEpoch();
+#endif
     m_CacheValid = 0;
 }
 
@@ -422,6 +431,7 @@ void SNGSU::ClearDiagWindow()
     m_JitProbes = m_JitSamples = m_JitHitSamples = m_JitCompileTicks = 0;
     m_JitSampleTicks = m_JitHitTicks = 0;
     m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
+    m_JitRamRuns=m_JitPendingRuns=m_JitPlotRuns=m_JitPlotRefused=m_JitValidatedHits=0;
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -616,6 +626,9 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
     else
         for (Uint32 i = 0; i < 16; i++)
             dst[i] = RawCodeRead((Uint16)(base + i));
+#if SNGSU_JIT_ACTIVE
+    if(jitValidationActive)AdvanceJitValidationEpoch();
+#endif
     m_CacheValid |= (Uint32)1 << line;
     nFetchClocks = 16 * nMemClocks;
     return m_Cache[offset];
@@ -751,6 +764,9 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
     if (a >= 0x3100 && a <= 0x32FF)
     {
         Uint32 off = ((a - 0x3100) + (m_CBR & 0x01FF)) & 0x01FF;
+#if SNGSU_JIT_ACTIVE
+        if(jitValidationActive)AdvanceJitValidationEpoch();
+#endif
         m_Cache[off] = uData;
         if ((off & 15) == 15) m_CacheValid |= (Uint32)1 << (off >> 4);
         return;
@@ -2721,7 +2737,7 @@ enum { JitSets=1024, JitWays=4, JitArenaWords=192*1024, JitWarm=4 };
 struct JitKey {
     Uint32 prefix, sig;
     Uint16 pc, budget, initial;
-    Uint8 op, fetch, fast, available, ready;
+    Uint8 op, fetch, fast, available, ready, delay;
 };
 struct alignas(64) JitEntry {
     JitKey key;
@@ -2729,7 +2745,7 @@ struct alignas(64) JitEntry {
     Uint16 cost,last,words;
     Uint8 status,count,bytes,next,seen,requirements,repeat;
     Uint16 cacheOff;
-    Uint32 lineMask,hotPrefix;
+    Uint32 lineMask,hotPrefix,validationEpoch;
     Uint32 codeOffset;
     alignas(4) Uint8 guest[MaxBytes];
 };
@@ -2743,7 +2759,7 @@ static Uint32 jitUsed;
 static_assert((JitArenaWords & 15)==0,"cache alignment");
 static inline bool EqualBase(const JitKey &a,const JitKey &b) {
     return a.prefix==b.prefix && a.sig==b.sig && a.pc==b.pc &&
-        a.initial==b.initial && a.op==b.op && a.fetch==b.fetch && a.fast==b.fast;
+        a.initial==b.initial && a.op==b.op && a.fetch==b.fetch && a.fast==b.fast && a.delay==b.delay;
 }
 static inline bool EqualKey(const JitKey &a,const JitKey &b) {
     return EqualBase(a,b) && a.budget==b.budget && a.available==b.available && a.ready==b.ready;
@@ -2751,7 +2767,7 @@ static inline bool EqualKey(const JitKey &a,const JitKey &b) {
 static inline bool Usable(const JitEntry &c,const JitKey &key,const Uint8 *bytes,
                           unsigned remaining) {
     return c.status==2 && EqualBase(c.key,key) && c.cost<=remaining &&
-        c.bytes<=key.available && (c.requirements&key.ready)==c.requirements &&
+        c.bytes<=key.available && (c.requirements&key.ready)==(c.requirements&7) &&
         memcmp(c.guest,bytes,c.bytes)==0;
 }
 // Fast validation uses only the bytes this leaf will actually fetch, not
@@ -2765,21 +2781,35 @@ static SNGSU_ALWAYS_INLINE bool SameBytes(const Uint8 *a,const Uint8 *b,unsigned
     while(n--)if(*a++!=*b++)return false;
     return true;
 }
-static bool Repeatable(const Plan &p,const JitKey &key,unsigned clock)
+static unsigned Repeatable(const Plan &p,const JitKey &key,unsigned clock)
 {
-    if(p.flow!=0x3c || p.next!=key.op || p.usesRam || p.usesRom ||
-        key.initial!=key.fetch || key.fetch!=clock)return false;
+    // A repeating trace must return to the same prefetch/prefix state.
+    // A buffered write may remain pending provided its latency is the
+    // same at both boundaries: its address/data are runtime guest state.
+    if((p.flow!=0x3c && p.flow!=5) || p.next!=key.op ||
+        p.pendingEnd!=key.delay || p.usesRom || p.usesPlot ||
+        key.initial!=key.fetch || key.fetch!=clock)return 0;
     const Uint32 end=p.end.s|(p.end.d<<4)|(p.end.a1<<8)|(p.end.a2<<9)|(p.end.b<<10);
-    if(end!=key.prefix)return false;
-    // R12 must change exactly once (terminal LOOP) and R13 stay constant.
-    // Conservative rejection is preferable to a repeated incorrect loop.
+    if(end!=key.prefix)return 0;
+    if(p.flow==5)return p.target==key.pc?2:0;
+    // Only actual writes to R12/R13 matter, not TO/WITH prefixes.
     for(unsigned i=0;i+1<p.count;++i) {
         const Op &o=p.ops[i];
         const unsigned n=o.op&15,hi=o.op>>4;
-        if(o.d==12 || o.d==13 ||
-           ((n==12 || n==13) && (hi==1 || hi==0xa || hi==0xf || hi==0xd || hi==0xe)))return false;
+        bool dest=false, explicitReg=false;
+        if(hi==1)explicitReg=o.b;
+        else if(hi==0xa || hi==0xf)explicitReg=o.a1 || !o.a2;
+        else if(hi==0xd || hi==0xe)explicitReg=true;
+        else if(hi==0xb)dest=o.b;
+        else if((o.op>=0x40 && o.op<=0x4b) || o.op==0xef ||
+                hi==5 || (hi==6 && !(o.a1 && o.a2)) || hi==7 ||
+                hi==8 || hi==0xc || o.op==3 || o.op==4 ||
+                o.op==0x4d || o.op==0x4f || o.op==0x95 ||
+                o.op==0x96 || o.op==0x97 || o.op==0x9e || o.op==0x9f)dest=true;
+        if((dest && (o.d==12 || o.d==13)) ||
+           (explicitReg && (n==12 || n==13)))return 0;
     }
-    return true;
+    return 1;
 }
 // Runtime smoke test for native executable memory, cache coherence and
 // the EE leaf ABI. No guest state or user memory is touched.
@@ -2789,25 +2819,31 @@ static __attribute__((noinline)) bool NativeSelfTest()
         Uint16 reg[16]; Int32 zs; Uint8 cy,ov;
         Uint32 mask; Uint8 bank; Uint16 last; Uint8 rom,color,por;
         Int32 delay; Uint8 valid; Uint32 addr; Uint8 data;
+        Uint8 scmr,pixColor[8],pixFlags;
     };
     const Layout layout={offsetof(State,reg),offsetof(State,zs),offsetof(State,cy),
         offsetof(State,ov),offsetof(State,mask),offsetof(State,bank),offsetof(State,last),
         offsetof(State,rom),offsetof(State,color),offsetof(State,por),offsetof(State,delay),
-        offsetof(State,valid),offsetof(State,addr),offsetof(State,data)};
+        offsetof(State,valid),offsetof(State,addr),offsetof(State,data),
+        offsetof(State,scmr),offsetof(State,pixColor),offsetof(State,pixFlags)};
     alignas(64) static Uint32 selfCode[MaxWords];
     const Uint8 program1[]={0xff,0xff,0xd0,0x3e,0x51,0x98,1};
     const Uint8 program2[]={0x3e,0x51,0x31,1};
     const Uint8 program3[]={0xff,0,0x81,0x0b,4,1};
     const Uint8 program4[]={0xd1,0xd2,0x3c,1};
-    for(unsigned test=0;test<4;++test) {
+    const Uint8 program5[]={0xd2,0xd3,1,0};
+    const Uint8 program6[]={0x31,0x41,0xd1,0};
+    for(unsigned test=0;test<6;++test) {
         State state={};
         alignas(4) Uint8 ram[4]={0x34,0x12,0,0};
         state.mask=3;state.reg[1]=test==2?2:1;state.reg[8]=0x3456;
-        const Uint8 *bytes=test==0?program1:test==1?program2:test==2?program3:program4;
-        const unsigned len=test==0?sizeof(program1):test==1?sizeof(program2):test==2?sizeof(program3):sizeof(program4);
+        const Uint8 *bytes=test==0?program1:test==1?program2:test==2?program3:test==3?program4:test==4?program5:program6;
+        const unsigned len=test==0?sizeof(program1):test==1?sizeof(program2):test==2?sizeof(program3):test==3?sizeof(program4):test==4?sizeof(program5):sizeof(program6);
         state.reg[12]=3;state.reg[13]=0x100;
+        if(test==4){state.color=0xab;state.por=3;state.scmr=1;}
+        if(test==5)state.reg[0]=0x1234;
         Plan p;
-        if(!Decode(p,test==3?1:test==1?0x41:0xf0,bytes,len,0x100,{0,0,0,0,0},
+        if(!Decode(p,test==4?0x4c:test==3 || test==5?1:test==1?0x41:0xf0,bytes,len,0x100,{0,0,0,0,0},
                    2,2,64,2,false,true,true,true,MaxOps))return false;
         Compiler a(layout);
         if(!a.finish(p,6,test==3))return false;
@@ -2828,10 +2864,14 @@ static __attribute__((noinline)) bool NativeSelfTest()
                state.addr!=1 || state.data!=0x13)return false;
         } else if(test==2) {
             if(state.reg[0]!=0xfffe || state.zs!=-2 || state.reg[15]!=0x109)return false;
-        } else {
+        } else if(test==3) {
             if(state.reg[1]!=4 || state.reg[2]!=3 || state.reg[12]!=0 ||
                state.reg[15]!=0x104 || state.zs!=0)return false;
-        }
+        } else if(test==4) {
+            if(state.reg[1]!=2 || state.reg[2]!=1 || state.reg[3]!=1 ||
+               state.pixColor[1]!=0x0a || state.pixFlags!=2)return false;
+        } else if(state.reg[0]!=0x1234 || ram[0]!=0x12 || ram[1]!=0x34 ||
+                  state.delay || state.valid || state.reg[1]!=2)return false;
     }
     return true;
 }
@@ -2842,12 +2882,21 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         Plan plan;
         const JitKey &key=e->key;
         const Prefix pre={(Uint8)(key.prefix&15),(Uint8)((key.prefix>>4)&15),(Uint8)((key.prefix>>8)&1),(Uint8)((key.prefix>>9)&1),(Uint8)((key.prefix>>10)&1)};
-        if(!Decode(plan,key.op,bytes,key.available,key.pc,pre,key.initial,key.fetch,key.budget,clock,key.fast,key.ready&1,key.ready&2,key.ready&4,MaxOps)) {
+        if(!Decode(plan,key.op,bytes,key.available,key.pc,pre,key.initial,key.fetch,key.budget,clock,key.fast,key.ready&1,key.ready&2,key.ready&4,MaxOps,key.delay)) {
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
         Compiler assembler(layout);
-        const bool repeat=Repeatable(plan,key,clock);
+        const unsigned repeat=Repeatable(plan,key,clock);
+#if !SNGSU_JIT_FORCE
+        // On the measured EE, 3-op ordinary leaves were dominated by
+        // dispatcher overhead. Admit useful work, not coverage alone.
+        // Repeated loops and costly RAM/PLOT operations retain fast paths.
+        if(!repeat && plan.count<(plan.usesRam || plan.usesPlot?4u:5u)) {
+            e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
+            return false;
+        }
+#endif
         if(!assembler.finish(plan,clock+4,repeat)) {
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
@@ -2859,13 +2908,14 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
+        e->validationEpoch=0;
         e->codeOffset=jitUsed;jitUsed+=aligned;
         Uint32 *const code=jitArena+e->codeOffset;
         e->repeat=repeat;
         e->hotPrefix=(key.prefix&15)|(((key.prefix>>4)&15)<<8)|
             (((key.prefix>>8)&1)<<16)|(((key.prefix>>9)&1)<<24);
         e->end=plan.end;e->cost=plan.cost;e->last=plan.last;
-        e->requirements=(plan.usesRam?1:0)|(plan.usesRom?2:0)|(plan.writesRam?4:0);e->count=plan.count;e->bytes=plan.bytes;e->next=plan.next;e->words=assembler.size;
+        e->requirements=(plan.usesRam?1:0)|(plan.usesRom?2:0)|(plan.writesRam?4:0)|(plan.usesPlot?8:0);e->count=plan.count;e->bytes=plan.bytes;e->next=plan.next;e->words=assembler.size;
         memcpy(e->guest,bytes,e->bytes);
         memcpy(code,assembler.code,e->words*4);
 #if !SNGSU_JIT_TEST
@@ -2878,6 +2928,14 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         return true;
 }
 
+}
+
+static void AdvanceJitValidationEpoch()
+{
+    if(++jitValidationEpoch==0) {
+        for(auto &set:jitCache)for(auto &entry:set)entry.validationEpoch=0;
+        jitValidationEpoch=1;
+    }
 }
 
 #if !SNGSU_JIT_TEST
@@ -2893,11 +2951,24 @@ static void ResetNativeCache()
 SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 remaining,Uint32 &retired)
 {
     const JitEntry &e=*static_cast<const JitEntry *>(entry);
+    if(e.requirements&8) {
+        const unsigned x=m_R[1]&255,y=m_R[2]&255;
+        if(m_PixOffset[0]!=(y*32+(x>>3)) ||
+           (m_PixFlags[0]|(1u<<(x&7)))==255) {
+#if SNDBG_LOG
+            ++m_JitPlotRefused;
+#endif
+            return remaining;
+        }
+    }
     unsigned iterations=1;
-    if(e.repeat && !(m_RomDelay|m_RamDelay) && m_R[13]==e.key.pc) {
+    if(e.repeat && !m_RomDelay && m_RamDelay==e.key.delay &&
+       (e.repeat==2 || m_R[13]==e.key.pc)) {
         iterations=(unsigned)remaining/e.cost;
-        const unsigned count=m_R[12]?m_R[12]:65536u;
-        if(iterations>count)iterations=count;
+        if(e.repeat==1) {
+            const unsigned count=m_R[12]?m_R[12]:65536u;
+            if(iterations>count)iterations=count;
+        }
     }
 #if SNDBG_LOG
     if(retired<=2000000u && iterations*e.count>2000000u-retired)
@@ -2919,6 +2990,9 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 rema
 #if SNDBG_LOG
     retired+=e.count*iterations;m_JitRetired+=e.count*iterations;++m_JitRuns;
     if(e.cacheOff==0xffff)m_OutsideFetches+=e.bytes;
+    if(e.requirements&1)++m_JitRamRuns;
+    if(e.key.delay)++m_JitPendingRuns;
+    if(e.requirements&8)++m_JitPlotRuns;
     if(iterations>1){++m_JitRepeatRuns;m_JitRepeatOps+=(iterations-1)*e.count;}
 #endif
     return remaining-consumed;
@@ -2930,7 +3004,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining,Uint32 &retired)
     const Uint32 token=jitHint[pc];
     const unsigned hint=token&8191u;
     if(JitHintMatches(token,m_Pipeline,remaining) && jitSelfState==1) {
-        const JitEntry &e=jitCache[(hint-1)/JitWays][(hint-1)&(JitWays-1)];
+        JitEntry &e=jitCache[(hint-1)/JitWays][(hint-1)&(JitWays-1)];
         Uint32 prefix;memcpy(&prefix,&m_Sreg,4);
         const unsigned clock=2-(m_CLSR&1);
         const Uint16 off=(Uint16)(pc-m_CBR);
@@ -2950,10 +3024,18 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining,Uint32 &retired)
                     bytes=m_CodeFast.base+index;
             }
             if(bytes && (!(e.requirements&1) || (m_pRamFast && m_uRamMask &&
-                   !(reinterpret_cast<uintptr_t>(m_pRamFast)&1) && !m_RamDelay)) &&
+                   !(reinterpret_cast<uintptr_t>(m_pRamFast)&1) &&
+                   m_RamDelay==e.key.delay && (!e.key.delay || m_RamBufValid))) &&
                (!(e.requirements&2) || (!m_RomDelay && m_RomBufValid)) &&
                (!(e.requirements&4) || !m_RomDelay) &&
-               SameBytes(e.guest,bytes,e.bytes)) {
+               ((off<512 && jitValidationActive && e.validationEpoch==jitValidationEpoch) ||
+                 SameBytes(e.guest,bytes,e.bytes))) {
+                if(off<512 && jitValidationActive) {
+#if SNDBG_LOG
+                    if(e.validationEpoch==jitValidationEpoch)++m_JitValidatedHits;
+#endif
+                    e.validationEpoch=jitValidationEpoch;
+                }
                 const Int32 next=ExecuteNativeBlock(&e,remaining,retired);
 #if SNDBG_LOG
                 if(next!=remaining)++m_JitHotHits;
@@ -2973,7 +3055,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining,Uint32 &retired)
         return remaining;
     }
     jitCooldown[pc]=3;
-    if(m_Pipeline==0 || m_Pipeline==0x4c || m_Pipeline==2) {
+    if(m_Pipeline==0 || m_Pipeline==2) {
         jitCooldown[pc]=15;
 #if SNDBG_LOG
         ++m_JitThrottled;
@@ -3039,12 +3121,15 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     Uint32 sig=(Uint32)bytes[0]|((Uint32)bytes[1]<<8)|((Uint32)bytes[2]<<16);
     if(available>=4)sig|=(Uint32)bytes[3]<<24;
     const Uint32 prefix=m_Sreg|(m_Dreg<<4)|(m_bAlt1<<8)|(m_bAlt2<<9)|(m_bB<<10);
-    Uint8 ready=(m_pRamFast && m_uRamMask && !(reinterpret_cast<uintptr_t>(m_pRamFast)&1) && !m_RamDelay ? 1:0) | (!m_RomDelay && m_RomBufValid ? 2:0);
+    const bool readyRam=m_pRamFast && m_uRamMask && !(reinterpret_cast<uintptr_t>(m_pRamFast)&1);
+    const Uint8 delay=(readyRam && off<512 && !m_RomDelay && m_RamBufValid &&
+                       m_RamDelay>0 && m_RamDelay<=clock+4)?(Uint8)m_RamDelay:0;
+    Uint8 ready=(readyRam && (!m_RamDelay || delay)?1:0) | (!m_RomDelay && m_RomBufValid ? 2:0);
     if((ready&1) && !m_RomDelay)ready|=4;
     JitKey key={prefix,sig,pc,(Uint16)budget,(Uint16)m_PipelineFetchClocks,
-        m_Pipeline,(Uint8)fetch,(Uint8)((m_CFGR&0x20)!=0),(Uint8)available,ready};
+        m_Pipeline,(Uint8)fetch,(Uint8)((m_CFGR&0x20)!=0),(Uint8)available,ready,delay};
     Uint32 hash=sig^(sig>>16)^((Uint32)pc*0x9e3779b1u)^
-        (prefix*0x85ebca6bu)^(m_Pipeline*17u)^(fetch*97u)^key.initial;
+        (prefix*0x85ebca6bu)^(m_Pipeline*17u)^(fetch*97u)^key.initial^(delay*193u);
     unsigned set=(hash^(hash>>13))&(JitSets-1);
 #if SNGSU_JIT_FORCE
     if(jitUsed+MaxWords>JitArenaWords) {
@@ -3121,7 +3206,8 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
             offsetof(SNGSU,m_bCY),offsetof(SNGSU,m_bOV),offsetof(SNGSU,m_uRamMask),
             offsetof(SNGSU,m_RAMBR),offsetof(SNGSU,m_LastRamAddr),offsetof(SNGSU,m_RomBuffer),
             offsetof(SNGSU,m_Color),offsetof(SNGSU,m_POR),offsetof(SNGSU,m_RamDelay),
-            offsetof(SNGSU,m_RamBufValid),offsetof(SNGSU,m_RamPendingAddr),offsetof(SNGSU,m_RamPendingData)});
+            offsetof(SNGSU,m_RamBufValid),offsetof(SNGSU,m_RamPendingAddr),offsetof(SNGSU,m_RamPendingData),
+            offsetof(SNGSU,m_SCMR),offsetof(SNGSU,m_PixColor),offsetof(SNGSU,m_PixFlags)});
 #if SNDBG_LOG && !SNGSU_JIT_TEST
         m_JitCompileTicks+=(Uint32)(ProfCtrGetCycle()-compileStart);
 #endif
@@ -3152,6 +3238,10 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
 
 Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
+#if SNGSU_JIT_ACTIVE
+    AdvanceJitValidationEpoch();
+    jitValidationActive=true;
+#endif
     // Both callers guarantee a positive budget and GO at entry.
 #if SNGSU_CACHED_BLOCKS
     // Reject short/near-terminal slices before touching cache metadata.
@@ -3215,6 +3305,9 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #if SNDBG_LOG
     m_Runaway = retired;
     m_FusedInstructions += fused;
+#endif
+#if SNGSU_JIT_ACTIVE
+    jitValidationActive=false;
 #endif
     return remaining;
 }

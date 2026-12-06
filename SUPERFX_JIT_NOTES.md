@@ -103,3 +103,57 @@ used in these Star Fox replay windows. All legacy state differential tests
 (diag0/1/2), 65,536 randomized cases, ASan/UBSan, dispatch/wide/pipeline/poll
 full-core tests and exact work counts also passed. Native PS2 compilation
 and performance still require CI and on-device validation.
+
+## Memory and trace revision — base 39b1d8a
+
+The previous ARMSX2 run showed that the cheaper dispatcher recovered
+performance but still spent about 2.68 ms/frame in lookup/execution,
+averaging only 3.99 guest instructions per native invocation.
+
+This revision:
+- Continues cached native blocks across buffered byte/word stores. The
+  decoder accounts for residual write latency, fetch/ALU time and later
+  bus waits. Pending addresses/data are kept in architectural state;
+  pending writes are advanced by the emitted code, not committed twice.
+- Allows cached blocks to enter with a known valid pending RAM write and
+  no ROM event. Repeated LOOP/BRA traces can include RAM when their entry
+  and exit pending latencies match. Register pinning retains six guest
+  registers for RAM loops, seven otherwise.
+- Follows static forward BRA targets within the validated cached byte
+  window, including prefetched delay-slot operands. This is single-leaf
+  trace formation, not general cross-block native patching.
+- Emits non-flushing entry PLOT, including transparency, dither and
+  pixel-cache color/coverage writes. Full rows, row changes and RPIX
+  continue in the reference path. No change to the PS2 video backend.
+- Reuses verified cached-byte proofs within an uninterrupted cycle slice;
+  cache fills, invalidations and writes invalidate those proofs.
+- Rejects short ordinary leaves (<5 guest instructions) and short
+  memory/PLOT leaves (<4) under normal admission; repeated loops are
+  exempt. Forced differential tests still exercise the shorter cases.
+  This is a heuristic informed by previous measured dispatcher cost,
+  not a verified EE performance threshold.
+- Adds native self-tests for PLOT and store/load event ordering and
+  [snes-gsu-jit-memory] diagnostic counters.
+
+Host replay comparison to previous JIT (same input, not EE FPS):
+
+| Replay | Previously retired / runs | New retired / runs | Old ops/call | New ops/call |
+|--|--:|--:|--:|--:|
+| Boot/campaign | 60,376,713 / 15,662,617 | 44,758,682 / 7,024,163 | 3.85 | 6.37 |
+| Corneria neutral | 8,483,444 / 2,216,697 | 5,244,453 / 831,362 | 3.83 | 6.31 |
+| Corneria movement | 8,290,192 / 2,184,400 | 4,797,193 / 769,837 | 3.80 | 6.23 |
+
+Coverage is intentionally lower: reducing calls with poor amortization
+is more important than translating every possible opcode. The final
+replay matches 9,900 full-core checkpoints, and exercises 5,620 native
+repeat runs in the opening/campaign window (144,940 extra guest ops).
+No repeated native loops were selected in the Corneria replay windows;
+existing specialized interpreter kernels remain eligible there.
+
+Host unit tests compare both exact total clocks and canonical state:
+65,536 randomized cases, 8,192 PLOT cases, 720 RAM/BRA loop cases,
+self-modification, cache invalidation and branch-delay-slot tests.
+ASan/UBSan and synthetic full-core checkpoints passed; work counters
+match across diag1/2 for 1,232,292,839 guest retirements. No actual EE
+toolchain is installed locally; native syntax checks used SDK stubs.
+CI and hardware/emulator testing are required for performance claims.

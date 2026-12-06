@@ -70,6 +70,12 @@ def report_jit(log):
         print(f"JIT dispatch: probes={probes} hot={hot} cold={cold} throttled={throttled} repeat-runs={repeats} repeat-extra-ops={extra}", flush=True)
     else:
         print(f"JIT dispatch: probes={probes}", flush=True)
+    memory = [list(map(int, x)) for x in re.findall(
+        r"\[snes-gsu-jit-memory\] ram-runs=(\d+) pending-runs=(\d+) plot-runs=(\d+) plot-refused=(\d+) cached-proof-hits=(\d+)", log)]
+    if memory:
+        ram, pending, plot, refused, cached = map(sum, zip(*memory))
+        assert pending <= ram <= runs and plot <= runs and cached <= probes
+        print(f"JIT memory: ram={ram} pending={pending} plot={plot} refused={refused} cached-proof={cached}", flush=True)
 
 
 def main():
