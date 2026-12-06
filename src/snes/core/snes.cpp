@@ -100,6 +100,8 @@ static Uint64 g_DbgGSUSyncTicks[2] = {}, g_DbgGSUBatchTicks = 0;
 static Uint32 g_DbgGSUSampleCounter = 0, g_DbgGSUSampleCount = 0;
 static Uint32 g_DbgGSUSampleCache = 0, g_DbgGSUSampleRom = 0, g_DbgGSUSampleRam = 0;
 static Uint32 g_DbgGSUSampleOps[256] = {};
+static Uint32 g_DbgGSUOutsideOps[256] = {};
+static Uint32 g_DbgGSUOutsideSamples = 0, g_DbgGSUFillSamples = 0;
 static Uint32 g_DbgGSUPairOps[2][256] = {};
 static Uint32 g_GSUSliceSamples[4] = {};
 static Uint64 g_GSUSliceSampleTicks[4] = {};
@@ -148,6 +150,15 @@ static inline Int32 SampleGSUSlice(const SNGSU &gsu)
     ++g_DbgGSUSampleOps[op];
     const Bool cacheHit = gsu.SampleNextCacheHit();
     g_DbgGSUSampleCache += cacheHit;
+    if (!cacheHit)
+    {
+        if (gsu.SampleNextOutsideCache())
+        {
+            ++g_DbgGSUOutsideSamples;
+            ++g_DbgGSUOutsideOps[op];
+        }
+        else ++g_DbgGSUFillSamples;
+    }
     if (cacheHit && (op == 0xD1 || op == 0x3C))
         ++g_DbgGSUPairOps[op == 0x3C][gsu.SampleNextCachedByte()];
     g_DbgGSUSampleRom += gsu.SampleRomPending();
@@ -413,6 +424,8 @@ static void SnesDbgResetWindow(void)
     g_DbgGSUSampleCounter = g_DbgGSUSampleCount = 0;
     g_DbgGSUSampleCache = g_DbgGSUSampleRom = g_DbgGSUSampleRam = 0;
     memset(g_DbgGSUSampleOps, 0, sizeof(g_DbgGSUSampleOps));
+    memset(g_DbgGSUOutsideOps, 0, sizeof(g_DbgGSUOutsideOps));
+    g_DbgGSUOutsideSamples = g_DbgGSUFillSamples = 0;
     memset(g_DbgGSUPairOps, 0, sizeof(g_DbgGSUPairOps));
     memset(g_GSUSliceSamples, 0, sizeof(g_GSUSliceSamples));
     memset(g_GSUSliceSampleTicks, 0, sizeof(g_GSUSliceSampleTicks));
@@ -4120,6 +4133,24 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 DLog("[snes-gsu-kernels] exact-store-runs=%u exact-store-retired=%u plot-runs=%u plot-retired=%u",
                      (unsigned)m_GSU.ExactStoreRuns(), (unsigned)m_GSU.ExactStoreInstructions(),
                      (unsigned)m_GSU.PlotBlockRuns(), (unsigned)m_GSU.PlotBlockInstructions());
+                DLog("[snes-gsu-dispatch] fused=%u fused-slow-fetch=%u outside-fetch=%u line-fills=%u",
+                     (unsigned)m_GSU.FusedInstructions(), (unsigned)m_GSU.FusedSlowFetches(),
+                     (unsigned)m_GSU.OutsideFetches(), (unsigned)m_GSU.LineFills());
+                Uint32 rawOp[4] = {}, rawCount[4] = {};
+                for (Uint32 k = 0; k < 4; ++k)
+                {
+                    for (Uint32 op = 0; op < 256; ++op)
+                        if (g_DbgGSUOutsideOps[op] > rawCount[k])
+                        {
+                            rawOp[k] = op;
+                            rawCount[k] = g_DbgGSUOutsideOps[op];
+                        }
+                    g_DbgGSUOutsideOps[rawOp[k]] = 0;
+                }
+                DLog("[snes-gsu-fetch-sample] outside=%u fill=%u top=%02X:%u,%02X:%u,%02X:%u,%02X:%u",
+                     (unsigned)g_DbgGSUOutsideSamples, (unsigned)g_DbgGSUFillSamples,
+                     (unsigned)rawOp[0], (unsigned)rawCount[0], (unsigned)rawOp[1], (unsigned)rawCount[1],
+                     (unsigned)rawOp[2], (unsigned)rawCount[2], (unsigned)rawOp[3], (unsigned)rawCount[3]);
                 // Top six distinct verified byte strings, with first observed
                 // guest bank/target. Print bytes in execution-address order.
                 Uint32 traceCounts[64];

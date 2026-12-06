@@ -37,6 +37,24 @@ def analyze(log):
         print(f"Exact STW/INC/LOOP/INC: {sr:,} runs; {si:,} retired ({100*si/max(sum(work),1):.2f}%)")
         print(f"Exact LOOP/PLOT: {pr:,} runs; {pi:,} retired ({100*pi/max(sum(work),1):.2f}%)")
         print(f"Combined exact kernel coverage: {100*(si+pi)/max(sum(work),1):.2f}%")
+    dispatch = [tuple(map(int, row)) for row in re.findall(
+        r"\[snes-gsu-dispatch\] fused=(\d+) fused-slow-fetch=(\d+)"
+        r" outside-fetch=(\d+) line-fills=(\d+)", log)]
+    if dispatch and len(dispatch) == len(work):
+        fused, slow, outside, fills = sum_tuples(dispatch)
+        print(f"Fused successor instructions: {fused:,} ({100*fused/max(sum(work),1):.2f}%), slow fetches={slow:,}")
+        print(f"Uncached byte fetches={outside:,}; 16-byte cache fills={fills:,}")
+        if blocks and len(blocks) == len(work):
+            print(f"Block or fused coverage: {100*(fused+sum_tuples(blocks)[2])/max(sum(work),1):.2f}%")
+    raw_ops = collections.Counter()
+    fetch_samples = re.findall(r"\[snes-gsu-fetch-sample\] outside=(\d+) fill=(\d+) top=([^\n]+)", log)
+    if fetch_samples:
+        print(f"Uncached slice samples={sum(int(a) for a,b,c in fetch_samples):,}; refill samples={sum(int(b) for a,b,c in fetch_samples):,}")
+        for _, _, top in fetch_samples:
+            for op, n in re.findall(r"([0-9A-F]{2}):(\d+)", top):
+                raw_ops[op] += int(n)
+        print("Uncached slice entry opcodes (sampled lower bounds):",
+              ", ".join(f"{op}:{count:,}" for op,count in raw_ops.most_common(8) if count))
     traces = collections.Counter()
     for code, count, bank, pc in re.findall(
             r"\[snes-gsu-trace\] bytes=([0-9A-F]+) samples=(\d+) target=([0-9A-F]+):([0-9A-F]+)", log):

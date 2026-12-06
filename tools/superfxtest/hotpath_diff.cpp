@@ -485,7 +485,7 @@ static void compareWideBlockEdges()
     unsigned cases = 0;
     for (const auto &program : programs)
     for (unsigned speed : {0u, 1u})
-    for (unsigned entry : {0u, 1u}) // LOOP or preceding opcode
+    for (unsigned entry = 0; entry < 8; ++entry) // every pipeline rotation
     for (unsigned off : {0u, 13u, 15u, 503u, 508u})
     for (unsigned count : {0u, 1u, 2u, 3u, 8u, 65535u})
     for (unsigned budget : {1u, 5u, 19u, 31u, 50u, 96u, 500u})
@@ -500,11 +500,11 @@ static void compareWideBlockEdges()
         g.m_CLSR = speed;
         g.m_CBR = variant & 1 ? 0xfff0 : 0x8000;
         const Uint32 width = program[0];
-        if (width - 2 < entry) continue;
-        const Uint32 anchor = width - 2 - entry;
+        if (entry >= width) continue;
+        const Uint32 anchor = entry;
         if (off + anchor >= 512) continue;
         g.m_R[13] = (Uint16)(g.m_CBR + off);
-        g.m_R[15] = (Uint16)(g.m_R[13] + anchor + 1);
+        g.m_R[15] = (Uint16)(g.m_R[13] + (anchor + 1) % width);
         g.m_R[12] = count;
         for (unsigned j = 0; j < 12; ++j) g.m_R[j] = (Uint16)(0xfff0 + j + variant);
         g.m_bAlt1 = g.m_bAlt2 = g.m_bB = TRUE;
@@ -605,6 +605,36 @@ static void compareExactKernelEdges()
            (unsigned long long)hash);
 }
 
+// Fast ROM bank metadata is derived from actual SetMemory bindings,
+// never from a cached PBR. Exercise all banks, revisions, rebinds and
+// LoROM half-bank/16-bit wrap boundaries.
+static void compareRomBankEdges()
+{
+    static Uint8 rom[0x200000], ram[0x20000];
+    for (auto &x : rom) x = (Uint8)next();
+    for (auto &x : ram) x = (Uint8)next();
+    unsigned count = 0;
+    SNGSU g;
+    for (Uint32 size : {0u,1u,2u,15u,16u,511u,512u,0x7fffu,0x8000u,
+                         0xffffu,0x10000u,0x20000u,0x100000u,0x200000u})
+    for (unsigned revision : {1u,4u})
+    {
+        g.SetMemory(size ? rom : nullptr, size, ram, sizeof(ram));
+        g.SetVersion(revision);
+        g.Reset();
+        for (unsigned bank = 0; bank < 128; ++bank)
+        for (unsigned addr : {0u,1u,0x7ffeu,0x7fffu,0x8000u,0x8001u,0xfffeu,0xffffu})
+        {
+            g.m_PBR = bank;
+            Uint8 code = g.RawCodeRead(addr);
+            Uint8 data = g.RomReadByte(bank, addr);
+            digest(&code, 1); digest(&data, 1);
+            ++count;
+        }
+    }
+    printf("ROM bank edges: %u cases, %016llx\n", count, (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -666,6 +696,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); }
     benchmark();
 }

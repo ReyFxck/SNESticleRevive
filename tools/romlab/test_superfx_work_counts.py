@@ -9,6 +9,7 @@ from test_superfx_batched_events import make_event_rom
 from test_superfx_ram_pages import fixture as shared_ram_fixture
 from test_superfx_pipeline_pairs import pair_rom
 from test_superfx_wide_loops import wide_rom, BODIES
+from test_superfx_dispatch import fixture as dispatch_rom, BODIES as DISPATCH_BODIES
 
 
 def main():
@@ -28,6 +29,11 @@ def main():
         for speed in (0, 1):
             for name in BODIES:
                 fixtures.append((f"wide {name} CLSR={speed}", wide_rom(speed, name)))
+        for speed in (0, 1):
+            for cached in (False, True):
+                for name in DISPATCH_BODIES:
+                    fixtures.append((f"dispatch {name} cache={cached} CLSR={speed}",
+                                     dispatch_rom(speed, name, cached)))
         for title in (b"STAR FOX SYNTH TEST", b"SUPERFX SYNTH TEST"):
             data, _, _ = shared_ram_fixture(title)
             fixtures.append((title.decode(), data))
@@ -62,6 +68,17 @@ def main():
                 assert len(kernels) == len(counts)
                 assert all(es <= sr and en <= sn and es + pr <= wr and en + pn <= wn
                            for (en, es, pn, pr), (wn, wr, sn, sr) in zip(kernels, wide))
+                dispatch = [tuple(map(int, row)) for row in re.findall(
+                    r"\[snes-gsu-dispatch\] fused=(\d+) fused-slow-fetch=(\d+) outside-fetch=(\d+) line-fills=(\d+)", log)]
+                assert len(dispatch) == len(counts)
+                assert all(slow <= fused and fused + retired <= total
+                           for (fused, slow, _, _), (_, _, retired), total in zip(dispatch, block, counts))
+                entry = [tuple(map(int, row)) for row in re.findall(
+                    r"\[snes-gsu-entry-sample\] n=(\d+) next-cache=(\d+)", log)]
+                fetch = [tuple(map(int, row)) for row in re.findall(
+                    r"\[snes-gsu-fetch-sample\] outside=(\d+) fill=(\d+)", log)]
+                assert len(fetch) == len(entry) == len(counts)
+                assert all(outside + fill == total - hits for (outside, fill), (total, hits) in zip(fetch, entry))
                 if exe == a.deep:
                     assert deep_counts == counts, (deep_counts, counts)
                     opcode_counts = list(map(int, re.findall(r"\[snes-gsu-opcode-total\] retired=(\d+)", log)))
@@ -69,7 +86,7 @@ def main():
                     stages = re.findall(r"\[snes-gsu-stage\] name=([\w-]+) calls=(\d+) samples=(\d+) ticks=(\d+)", log)
                     assert len(stages) == 11 * len(counts), len(stages)
                     assert all(int(samples) <= int(calls) for _, calls, samples, _ in stages)
-                results.append((counts, block, wide, kernels))
+                results.append((counts, block, wide, kernels, dispatch, fetch))
             assert results[0] == results[1], (name, results)
             total += sum(results[0][0])
         print(f"PASS: {total} retired GSU instructions counted exactly in diag1 and diag2")

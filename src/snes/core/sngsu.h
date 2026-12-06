@@ -117,7 +117,31 @@ public:
     // Optional precomputed master span from the scheduler (same boundaries).
     Int32 RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch,
                         Int32 knownMasterSpan = -1);
-    void  RunMasterCycles(Int32 nMasterClocks); // converte clocks mestres SNES para clocks GSU
+    // Inline the master-clock conversion at the CPU synchronization boundary.
+    void RunMasterCycles(Int32 clocks)
+    {
+        if (clocks <= 0) return;
+        const Uint8 speed = m_CLSR & 1;
+        if (speed != m_LastClockSelect)
+        {
+            m_MasterClockRemainder = 0;
+            m_LastClockSelect = speed;
+        }
+        if (!speed)
+        {
+            const Uint32 total = (Uint32)clocks + m_MasterClockRemainder;
+            m_MasterClockRemainder = (Uint8)(total & 1);
+            clocks = (Int32)(total >> 1);
+        }
+        if (clocks > 0)
+        {
+            // Budget debt from a previous instruction is paid before the
+            // next instruction can begin. No event advances during debt.
+            const Int32 budget = m_nCycleBudget + clocks;
+            if (budget <= 0) m_nCycleBudget = budget;
+            else RunCycles(clocks);
+        }
+    }
 
     Bool  IsRunning() const { return m_bGo; }
     // IRQ pendente para o SNES (set on STOP, a menos que mascarado em CFGR).
@@ -156,6 +180,7 @@ public:
         return offset < 512 && (m_CacheValid & (1u << (offset >> 4)));
     }
     // Caller has already checked SampleNextCacheHit().
+    Bool SampleNextOutsideCache() const { return (Uint16)(m_R[15] - m_CBR) >= 512; }
     Uint8 SampleNextCachedByte() const { return m_Cache[(Uint16)(m_R[15] - m_CBR)]; }
 #if SNDBG_DEEP
     const SNGSUProfile &GetProfile() const { return m_Profile; }
@@ -188,6 +213,10 @@ public:
     Uint32 ExactStoreRuns() const { return m_ExactStoreRuns; }
     Uint32 PlotBlockInstructions() const { return m_PlotBlockInstructions; }
     Uint32 PlotBlockRuns() const { return m_PlotBlockRuns; }
+    Uint32 FusedInstructions() const { return m_FusedInstructions; }
+    Uint32 FusedSlowFetches() const { return m_FusedSlowFetches; }
+    Uint32 OutsideFetches() const { return m_OutsideFetches; }
+    Uint32 LineFills() const { return m_LineFills; }
     Uint32 WindowInstructions() const { return m_DiagRetiredBase + m_Runaway; }
     Bool SampleRomPending() const { return m_RomDelay > 0; }
     Bool SampleRamPending() const { return m_RamDelay > 0; }
@@ -292,6 +321,10 @@ private:
     // Not part of emulated state; no serialized pointers.
     Uint8 *m_pRamFast;
     const Uint8 *m_pRomFast;
+    // Derived ROM bank bindings. Rebuilt by SetMemory; logical bank
+    // address masks retain LoROM/HiROM and tiny power-of-two mirrors.
+    struct FastRomBank { const Uint8 *base; Uint32 mask; };
+    FastRomBank m_FastRomBank[96];
 #if SNGSU_CACHED_BLOCKS
     // Host-only cached trace metadata; byte key is checked on every use.
     struct CachedTrace {
@@ -310,6 +343,8 @@ private:
     Uint32 m_StoreBlockInstructions, m_StoreBlockRuns;
     Uint32 m_ExactStoreInstructions, m_ExactStoreRuns;
     Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
+    Uint32 m_FusedInstructions, m_FusedSlowFetches;
+    Uint32 m_OutsideFetches, m_LineFills;
 #if SNDBG_DEEP
     SNGSUProfile m_Profile;
 #endif
@@ -333,6 +368,11 @@ private:
     void   SyncRamBuffer();                             // espera a escrita pendente
     Uint8  RamBufferRead(Uint32 uAddr);                 // leitura apos drenar escrita
     void   RamBufferWrite(Uint32 uAddr, Uint8 v);       // enfileira uma escrita
+    Uint8 FastRomRead(Uint8 bank, Uint16 addr) const
+    {
+        const FastRomBank &map = m_FastRomBank[bank];
+        return map.base[addr & map.mask];
+    }
     Uint8  RomReadByte(Uint8 uBank, Uint16 uAddr) const; // ROMBR: somente bancos Game Pak ROM
     Bool IsProgramRamBank() const { return m_VCR == 0x01 ? (m_PBR >= 0x60 && m_PBR <= 0x7D) : (m_PBR == 0x70 || m_PBR == 0x71); }
     Uint8  ProgramReadByte(Uint16 uAddr) const;          // PBR: ROM ou RAM conforme revisao do chip
@@ -356,13 +396,16 @@ private:
     void   PixFlush(Int32 nCache);            // descarrega um cache para a RAM
     void   PixFlushAll();                     // RPIX espera os dois caches
     void   PixMovePrimaryToSecondary();
+    Uint32 PlotInterior(Uint32 maxPairs);
     void   Plot();                            // PLOT: desenha COLOR em (R1,R2)
     Uint16 Rpix();                            // RPIX: flush + le pixel (R1,R2)
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
     Int32  RunActiveCycles(Int32 remaining);
+    Int32  TryCachedBlocks(Int32 remaining);
     Int32  RunCachedLoop(Int32 remaining);
     Int32  RunExactCachedKernel(Int32 remaining);
+    Int32  RunRepeatedStoreKernel(Int32 remaining, Uint32 clock, Uint8 reg, Bool slotFirst);
     Int32  RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock);
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);

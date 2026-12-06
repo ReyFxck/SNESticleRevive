@@ -940,8 +940,9 @@ static _INLINE void _FetchPhysicalCHR2Row(
 			(const SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[0];
 		Uint32 p0 = pTile2->uPlane01[0][0];
 		Uint32 p1 = pTile2->uPlane01[0][1];
-		Uint64 uData = (*pLookup)[p0] | ((*pLookup)[p1] << 1);
-		Uint32 uOpaque = SNPPU_BG_HFLIP_LOOKUP[1][p0 | p1];
+		const Uint32 planes = p0 | p1;
+		Uint64 uData = planes ? (*pLookup)[p0] | ((*pLookup)[p1] << 1) : 0;
+		Uint32 uOpaque = planes ? SNPPU_BG_HFLIP_LOOKUP[1][planes] : 0;
 
 #if SNPPU_BG_CHR_CACHE
 		SnesPPUChrCacheStore2(&_SnesPPU_ChrCache, uRowAddr,
@@ -982,13 +983,13 @@ static _INLINE void _FetchPhysicalCHR4Row(
 		Uint32 p1 = pTile4->uPlane01[0][1];
 		Uint32 p2 = pTile4->uPlane23[0][0];
 		Uint32 p3 = pTile4->uPlane23[0][1];
-		Uint64 uData =
-			(*pLookup)[p0] |
+		const Uint32 planes = p0 | p1 | p2 | p3;
+		Uint64 uData = planes ?
+			((*pLookup)[p0] |
 			((*pLookup)[p1] << 1) |
 			((*pLookup)[p2] << 2) |
-			((*pLookup)[p3] << 3);
-		Uint32 uOpaque =
-			SNPPU_BG_HFLIP_LOOKUP[1][p0 | p1 | p2 | p3];
+			((*pLookup)[p3] << 3)) : 0;
+		Uint32 uOpaque = planes ? SNPPU_BG_HFLIP_LOOKUP[1][planes] : 0;
 
 #if SNPPU_BG_CHR_CACHE
 		SnesPPUChrCacheStore4(&_SnesPPU_ChrCache, uRowAddr,
@@ -2183,6 +2184,19 @@ static _INLINE void _DecodeOBJRow4(SnesChrLookupT *pLookup, Uint8 *pHFlip,
 	Uint32 uPlane0, Uint32 uPlane1, Uint32 uPlane2, Uint32 uPlane3,
 	Uint32 *pTile0, Uint32 *pTile1, Uint32 *pOpaque)
 {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // Each table entry is eight independent byte lanes. Shifts by 0..3
+    // cannot carry across a byte, so perform one native 64-bit operation
+    // per plane (the EE already has 64-bit integer registers).
+    Uint64 p0, p1, p2, p3;
+    memcpy(&p0, (*pLookup)[uPlane0], 8);
+    memcpy(&p1, (*pLookup)[uPlane1], 8);
+    memcpy(&p2, (*pLookup)[uPlane2], 8);
+    memcpy(&p3, (*pLookup)[uPlane3], 8);
+    const Uint64 data = p0 | (p1 << 1) | (p2 << 2) | (p3 << 3);
+    *pTile0 = (Uint32)data;
+    *pTile1 = (Uint32)(data >> 32);
+#else
 	Uint32 uTile0 = (*pLookup)[uPlane0][0] << 0;
 	Uint32 uTile1 = (*pLookup)[uPlane0][1] << 0;
 
@@ -2195,6 +2209,7 @@ static _INLINE void _DecodeOBJRow4(SnesChrLookupT *pLookup, Uint8 *pHFlip,
 
 	*pTile0 = uTile0;
 	*pTile1 = uTile1;
+#endif
 	*pOpaque = pHFlip[uPlane0 | uPlane1 | uPlane2 | uPlane3];
 }
 
