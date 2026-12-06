@@ -150,9 +150,8 @@ static void SampleGSULoopTrace(const SNGSU &gsu)
 }
 // 0: no pending/cache hit; 1: RAM pending; 2: ROM pending; 3: cache miss.
 // An entry bucket does not claim to classify all instructions in a span.
-static inline Int32 SampleGSUSlice(const SNGSU &gsu)
+static __attribute__((noinline)) Int32 SampleGSUSliceFull(const SNGSU &gsu)
 {
-    if ((++g_DbgGSUSampleCounter & 31u) != 0) return -1;
     ++g_DbgGSUSampleCount;
     const Uint8 op = gsu.GetPipeline();
     ++g_DbgGSUSampleOps[op];
@@ -181,6 +180,10 @@ static inline Int32 SampleGSUSlice(const SNGSU &gsu)
                         gsu.SampleRamPending() ? 1 : 0;
     ++g_GSUSliceSamples[group];
     return group;
+}
+static inline Int32 SampleGSUSlice(const SNGSU &gsu)
+{
+    return (++g_DbgGSUSampleCounter & 31u) ? -1 : SampleGSUSliceFull(gsu);
 }
 static Uint64 g_TmgWinSumGSU  = 0;
 static Uint64 g_TmgWinSumMDMA = 0;
@@ -4173,6 +4176,9 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 DLog("[snes-gsu-dispatch] fused=%u fused-slow-fetch=%u outside-fetch=%u line-fills=%u",
                      (unsigned)m_GSU.FusedInstructions(), (unsigned)m_GSU.FusedSlowFetches(),
                      (unsigned)m_GSU.OutsideFetches(), (unsigned)m_GSU.LineFills());
+                DLog("[snes-gsu-register-span] enabled=%u runs=%u retired=%u",
+                     (unsigned)(SNGSU_REGISTER_SPAN && !SNDBG_DEEP), (unsigned)m_GSU.RegisterSpanRuns(),
+                     (unsigned)m_GSU.RegisterSpanInstructions());
                 Uint32 rawOp[4] = {}, rawCount[4] = {};
                 for (Uint32 k = 0; k < 4; ++k)
                 {

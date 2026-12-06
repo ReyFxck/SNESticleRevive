@@ -37,3 +37,6 @@ for part in snes/core/snes snes/ppu/snppurender8; do
     "$objdump" -drC "$build/$part.o" > "$out/${part##*/}-disassembly.txt"
 done
 test -s "$out/sngsu-disassembly.txt"
+
+# Compact summary for comparing the actual code footprint, not runtime cost.
+python3 tools/ci/summarize_ee_hotpaths.py "$out"/*-disassembly.txt > "$out/ee-hotpaths.txt"

@@ -13,7 +13,7 @@ for diag in 0 1 2; do
         SRC=$ROOT/src/snes/core
         [[ $variant != before ]] || SRC=$BEFORE
         "${CXX:-g++}" -O2 -std=gnu++17 -fwrapv -fno-strict-aliasing -fsigned-char \
-            -DSNDBG_LOG="$log" -DSNDBG_DEEP="$deep" \
+            -DSNDBG_LOG="$log" -DSNDBG_DEEP="$deep" -DSNGSU_REGISTER_SPAN="${SNGSU_REGISTER_SPAN:-0}" \
             -I"$SRC" -I"$ROOT/src/snes/core" -I"$ROOT/src/common/base" \
             "$ROOT/tools/superfxtest/hotpath_diff.cpp" "$SRC/sngsu.cpp" \
             -o "$TMP/$variant"

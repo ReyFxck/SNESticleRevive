@@ -255,6 +255,9 @@ private:
 	Uint32 FetchOffset(SnesBGInfoT *pBGInfo, Uint16 *pOffset, Int32 iLine, Uint32 &uOldVramAddr, Bool bVOffset);
 
 	void RenderLine8Planar(Int32 iLine, SnesRender8pInfoT *pRenderInfo);
+	void FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRenderInfo,
+	    SnesBGInfoT *BGInfo, const SnesPPURegsT *pRegs, Uint8 uBGMode,
+	    Uint8 uFetchLayers, SNMaskT **composePlanes);
 	void RenderLine8(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);
 	void RenderLine8Mode7(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);
 

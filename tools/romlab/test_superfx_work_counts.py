@@ -73,6 +73,13 @@ def main():
                 assert len(dispatch) == len(counts)
                 assert all(slow <= fused and fused + retired <= total
                            for (fused, slow, _, _), (_, _, retired), total in zip(dispatch, block, counts))
+                spans = [tuple(map(int, row)) for row in re.findall(
+                    r"\[snes-gsu-register-span\] enabled=(\d+) runs=(\d+) retired=(\d+)", log)]
+                assert len(spans) == len(counts)
+                assert all((runs > 0) == (retired > 0) and
+                           (enabled or not retired) and retired + fused + blocked <= total
+                           for (enabled, runs, retired), (fused, _, _, _), (_, _, blocked), total
+                           in zip(spans, dispatch, block, counts))
                 entry = [tuple(map(int, row)) for row in re.findall(
                     r"\[snes-gsu-entry-sample\] n=(\d+) next-cache=(\d+)", log)]
                 fetch = [tuple(map(int, row)) for row in re.findall(

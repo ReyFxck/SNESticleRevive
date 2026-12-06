@@ -2465,151 +2465,12 @@ static void _ClearLinePlanar(SNMaskT *pPlanes, Int32 nPlanes)
 	}
 }
 
-void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
+// Keep the BG fetch/decode working set separate from the compositor.
+__attribute__((noinline))
+void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRenderInfo,
+    SnesBGInfoT *BGInfo, const SnesPPURegsT *pRegs, Uint8 uBGMode,
+    Uint8 uFetchLayers, SNMaskT **composePlanes)
 {
-	SNMaskT BG3Pri;
-	Bool bBG3Pri;
-	SnesBGInfoT	BGInfo[4];
-	SnesRenderObj8T ObjLine[SNPPU_MAXOBJCHR];
-	Int32 nObjLine;
-	Int32 nObjFetchedTiles = 0;
-	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
-	const Uint8 uBGMode = pRegs->bgmode & 7;
-	const Bool bOddField = m_pPPU->GetField();
-	Uint8 tm = pRegs->tm & _tm;
-	Uint8 tmw = pRegs->tmw & _tmw;
-	Uint32 cgadsub =  (pRegs->cgadsub & 0x3F);
-	Uint8 ts = (pRegs->ts & _ts);
-	Uint8 tsw = pRegs->tsw & _tsw;
-	Uint8 uFetchLayers;
-	Bool bRendered;
-
-	SNMaskT *pMain = pRenderInfo->Main;
-	SNMaskT *pSub = pRenderInfo->Sub;
-	SNMaskT *pBGWindow = pRenderInfo->BGWindow;
-    SNMaskT *pMainAddSubMask = &pRenderInfo->MainAddSubMask;
-	SNMaskT *pSubAddSubMask = &pRenderInfo->SubAddSubMask;
-    Uint8  *pMain8 = pRenderInfo->BlendInfo.uMain8;
-    Uint8  *pSub8 = pRenderInfo->BlendInfo.uSub8;
-
-	/* $2133.3 pseudo-hires displays alternating main/sub dots even when
-	   ordinary color math is disabled, so TS remains a real picture source. */
-	const Bool bPseudoHires =
-		((pRegs->setini & SNESPPU_SETINI_PSEUDOHIR) != 0) &&
-		(uBGMode != 5 && uBGMode != 6);
-	const Bool bNativeHires = (uBGMode == 5 || uBGMode == 6);
-	/* In modes 5/6 the sub screen is the even physical dot, not merely a
-	   color-math operand. Dropping TS here throws away half of the 512-dot
-	   picture and is exactly why hires text loses vertical strokes. */
-	if (!bPseudoHires && !bNativeHires &&
-	    (!(pRegs->cgwsel & 0x02) || cgadsub == 0))
-		ts = 0;
-    if (uBGMode == 7)
-    {
-        const Uint8 allowed = (pRegs->setini & 0x40) ? 0x13 : 0x11;
-        tm &= allowed; ts &= allowed;
-    }
-	uFetchLayers = tm | ts;
-
-#if SNDBG_LOG
-	{
-		Uint32 iLayer;
-		for (iLayer = 0; iLayer < 4; iLayer++)
-		{
-			Uint8 uMask = (Uint8)(1u << iLayer);
-			if (tm & uMask) g_DbgPPUMainLayerLines[iLayer]++;
-			if (ts & uMask) g_DbgPPUSubLayerLines[iLayer]++;
-			if (uFetchLayers & uMask) g_DbgPPUFetchLayerLines[iLayer]++;
-		}
-	}
-	g_DbgBGActiveLayers +=
-		((uFetchLayers & SNESPPU_MASK_BG1) ? 1u : 0u) +
-		((uFetchLayers & SNESPPU_MASK_BG2) ? 1u : 0u) +
-		((uFetchLayers & SNESPPU_MASK_BG3) ? 1u : 0u) +
-		((uFetchLayers & SNESPPU_MASK_BG4) ? 1u : 0u);
-	Uint32 _tBGInfo = ProfCtrGetCycle();
-#endif
-
-	PROF_ENTER("DecodeBGInfo");
-	SNTARGET_BEGIN(_targetBGInfo);
-	if (uBGMode == 7)
-	{
-		/* _FetchMode7 le os registradores diretamente. Depois da busca, o
-		   compositor generico usa somente estes campos de BG1. */
-		BGInfo[0].uBitDepth = 8;
-		BGInfo[0].uScrollX = 0;
-        const Bool extbg = (pRegs->setini & 0x40) != 0;
-        BGInfo[0].Priority = extbg ? 8 : 7;
-        BGInfo[1].uBitDepth = extbg ? 7 : 0;
-        BGInfo[1].uScrollX = 0;
-        BGInfo[1].Priority = 4;
-		BGInfo[2].uBitDepth = 0;
-		BGInfo[3].uBitDepth = 0;
-	}
-	else
-	{
-		DecodeBGInfo(BGInfo);
-	}
-	PROF_LEAVE("DecodeBGInfo");
-	SNTARGET_END(BGFetch, _targetBGInfo);
-#if SNDBG_LOG
-	g_TmgCycBGInfo += ProfCtrGetCycle() - _tBGInfo;
-#endif
-
-	// fetch obj chr for visible objs
-	PROF_ENTER("FetchOBJ");
-#if SNDBG_LOG
-	Uint32 _tObjA = ProfCtrGetCycle();
-#endif
-	if (uFetchLayers & SNESPPU_MASK_OBJ)
-	{
-		SNTARGET_BEGIN(_targetOBJFetch);
-		nObjLine = _FetchOBJ(m_Objs, m_ObjLine[iLine], m_nObjLine[iLine],
-			ObjLine, SNPPU_MAXOBJCHR, iLine, (pRegs->obsel & 7) << 13,
-			_SnesPPUOBJNameSelect(pRegs->obsel), m_pPPU->GetVramPtr(0),
-			m_pPPU->IsObjInterlace(), bOddField,
-			&nObjFetchedTiles);
-		SNTARGET_END(OBJ, _targetOBJFetch);
-	}
-	else
-		nObjLine = 0;
-#if SNDBG_LOG
-	{
-		Uint32 _dObjFetch = ProfCtrGetCycle() - _tObjA;
-		g_TmgCycObj += _dObjFetch;
-		g_TmgCycObjFetch += _dObjFetch;
-	}
-	{
-		Bool _objEnabled = ((tm | ts) & SNESPPU_MASK_OBJ) != 0;
-		#if SNDBG_DEEP
-		Int32 _i;
-		Uint32 _opaque = 0;
-		for (_i = 0; _i < nObjLine; _i++)
-			if (ObjLine[_i].uData[SNPPU_BGPLANE_OPAQUE] != 0) _opaque++;
-		#endif
-
-		if (_objEnabled) g_DbgObjEnabledLines++;
-		g_DbgObjOamRefs += m_nObjLine[iLine];
-		g_DbgObjTiles += nObjFetchedTiles;
-		#if SNDBG_DEEP
-		g_DbgObjOpaqueTiles += _opaque;
-		if (_objEnabled && nObjFetchedTiles > 0 && _opaque == 0) g_DbgObjEmptyLines++;
-		#endif
-		if (m_nObjLine[iLine] >= SNPPU_MAXOBJ) g_DbgObjRangeLimitLines++;
-		if (nObjFetchedTiles >= SNPPU_MAXOBJCHR) g_DbgObjLimitLines++;
-		g_DbgObjOBSEL = pRegs->obsel;
-		g_DbgObjTM = pRegs->tm;
-		g_DbgObjTS = pRegs->ts;
-		g_DbgObjPriority = pRegs->oampri.w;
-	}
-#endif
-	PROF_LEAVE("FetchOBJ");
-	SNTARGET_BEGIN(_targetBGFetch);
-    // Borrow Mode 2 cache rows only for this scanline. No cached pointer
-    // escapes into persistent render state or another layer's cache.
-    SNMaskT *composePlanes[4] = {pRenderInfo->BGPlanes[0],
-        pRenderInfo->BGPlanes[1], pRenderInfo->BGPlanes[2], pRenderInfo->BGPlanes[3]};
-
 	if ((pRegs->bgmode&7)!=7)
 	{
 		Int32 iBG;
@@ -3151,6 +3012,154 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
         PROF_LEAVE("BGMODE7");
 	}
 
+}
+
+void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
+{
+	SNMaskT BG3Pri;
+	Bool bBG3Pri;
+	SnesBGInfoT	BGInfo[4];
+	SnesRenderObj8T ObjLine[SNPPU_MAXOBJCHR];
+	Int32 nObjLine;
+	Int32 nObjFetchedTiles = 0;
+	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
+	const Uint8 uBGMode = pRegs->bgmode & 7;
+	const Bool bOddField = m_pPPU->GetField();
+	Uint8 tm = pRegs->tm & _tm;
+	Uint8 tmw = pRegs->tmw & _tmw;
+	Uint32 cgadsub =  (pRegs->cgadsub & 0x3F);
+	Uint8 ts = (pRegs->ts & _ts);
+	Uint8 tsw = pRegs->tsw & _tsw;
+	Uint8 uFetchLayers;
+	Bool bRendered;
+
+	SNMaskT *pMain = pRenderInfo->Main;
+	SNMaskT *pSub = pRenderInfo->Sub;
+	SNMaskT *pBGWindow = pRenderInfo->BGWindow;
+    SNMaskT *pMainAddSubMask = &pRenderInfo->MainAddSubMask;
+	SNMaskT *pSubAddSubMask = &pRenderInfo->SubAddSubMask;
+    Uint8  *pMain8 = pRenderInfo->BlendInfo.uMain8;
+    Uint8  *pSub8 = pRenderInfo->BlendInfo.uSub8;
+
+	/* $2133.3 pseudo-hires displays alternating main/sub dots even when
+	   ordinary color math is disabled, so TS remains a real picture source. */
+	const Bool bPseudoHires =
+		((pRegs->setini & SNESPPU_SETINI_PSEUDOHIR) != 0) &&
+		(uBGMode != 5 && uBGMode != 6);
+	const Bool bNativeHires = (uBGMode == 5 || uBGMode == 6);
+	/* In modes 5/6 the sub screen is the even physical dot, not merely a
+	   color-math operand. Dropping TS here throws away half of the 512-dot
+	   picture and is exactly why hires text loses vertical strokes. */
+	if (!bPseudoHires && !bNativeHires &&
+	    (!(pRegs->cgwsel & 0x02) || cgadsub == 0))
+		ts = 0;
+    if (uBGMode == 7)
+    {
+        const Uint8 allowed = (pRegs->setini & 0x40) ? 0x13 : 0x11;
+        tm &= allowed; ts &= allowed;
+    }
+	uFetchLayers = tm | ts;
+
+#if SNDBG_LOG
+	{
+		Uint32 iLayer;
+		for (iLayer = 0; iLayer < 4; iLayer++)
+		{
+			Uint8 uMask = (Uint8)(1u << iLayer);
+			if (tm & uMask) g_DbgPPUMainLayerLines[iLayer]++;
+			if (ts & uMask) g_DbgPPUSubLayerLines[iLayer]++;
+			if (uFetchLayers & uMask) g_DbgPPUFetchLayerLines[iLayer]++;
+		}
+	}
+	g_DbgBGActiveLayers +=
+		((uFetchLayers & SNESPPU_MASK_BG1) ? 1u : 0u) +
+		((uFetchLayers & SNESPPU_MASK_BG2) ? 1u : 0u) +
+		((uFetchLayers & SNESPPU_MASK_BG3) ? 1u : 0u) +
+		((uFetchLayers & SNESPPU_MASK_BG4) ? 1u : 0u);
+	Uint32 _tBGInfo = ProfCtrGetCycle();
+#endif
+
+	PROF_ENTER("DecodeBGInfo");
+	SNTARGET_BEGIN(_targetBGInfo);
+	if (uBGMode == 7)
+	{
+		/* _FetchMode7 le os registradores diretamente. Depois da busca, o
+		   compositor generico usa somente estes campos de BG1. */
+		BGInfo[0].uBitDepth = 8;
+		BGInfo[0].uScrollX = 0;
+        const Bool extbg = (pRegs->setini & 0x40) != 0;
+        BGInfo[0].Priority = extbg ? 8 : 7;
+        BGInfo[1].uBitDepth = extbg ? 7 : 0;
+        BGInfo[1].uScrollX = 0;
+        BGInfo[1].Priority = 4;
+		BGInfo[2].uBitDepth = 0;
+		BGInfo[3].uBitDepth = 0;
+	}
+	else
+	{
+		DecodeBGInfo(BGInfo);
+	}
+	PROF_LEAVE("DecodeBGInfo");
+	SNTARGET_END(BGFetch, _targetBGInfo);
+#if SNDBG_LOG
+	g_TmgCycBGInfo += ProfCtrGetCycle() - _tBGInfo;
+#endif
+
+	// fetch obj chr for visible objs
+	PROF_ENTER("FetchOBJ");
+#if SNDBG_LOG
+	Uint32 _tObjA = ProfCtrGetCycle();
+#endif
+	if (uFetchLayers & SNESPPU_MASK_OBJ)
+	{
+		SNTARGET_BEGIN(_targetOBJFetch);
+		nObjLine = _FetchOBJ(m_Objs, m_ObjLine[iLine], m_nObjLine[iLine],
+			ObjLine, SNPPU_MAXOBJCHR, iLine, (pRegs->obsel & 7) << 13,
+			_SnesPPUOBJNameSelect(pRegs->obsel), m_pPPU->GetVramPtr(0),
+			m_pPPU->IsObjInterlace(), bOddField,
+			&nObjFetchedTiles);
+		SNTARGET_END(OBJ, _targetOBJFetch);
+	}
+	else
+		nObjLine = 0;
+#if SNDBG_LOG
+	{
+		Uint32 _dObjFetch = ProfCtrGetCycle() - _tObjA;
+		g_TmgCycObj += _dObjFetch;
+		g_TmgCycObjFetch += _dObjFetch;
+	}
+	{
+		Bool _objEnabled = ((tm | ts) & SNESPPU_MASK_OBJ) != 0;
+		#if SNDBG_DEEP
+		Int32 _i;
+		Uint32 _opaque = 0;
+		for (_i = 0; _i < nObjLine; _i++)
+			if (ObjLine[_i].uData[SNPPU_BGPLANE_OPAQUE] != 0) _opaque++;
+		#endif
+
+		if (_objEnabled) g_DbgObjEnabledLines++;
+		g_DbgObjOamRefs += m_nObjLine[iLine];
+		g_DbgObjTiles += nObjFetchedTiles;
+		#if SNDBG_DEEP
+		g_DbgObjOpaqueTiles += _opaque;
+		if (_objEnabled && nObjFetchedTiles > 0 && _opaque == 0) g_DbgObjEmptyLines++;
+		#endif
+		if (m_nObjLine[iLine] >= SNPPU_MAXOBJ) g_DbgObjRangeLimitLines++;
+		if (nObjFetchedTiles >= SNPPU_MAXOBJCHR) g_DbgObjLimitLines++;
+		g_DbgObjOBSEL = pRegs->obsel;
+		g_DbgObjTM = pRegs->tm;
+		g_DbgObjTS = pRegs->ts;
+		g_DbgObjPriority = pRegs->oampri.w;
+	}
+#endif
+	PROF_LEAVE("FetchOBJ");
+    // Borrow Mode 2 cache rows only for this scanline. No cached pointer
+    // escapes into persistent render state or another layer's cache.
+    SNMaskT *composePlanes[4] = {pRenderInfo->BGPlanes[0],
+        pRenderInfo->BGPlanes[1], pRenderInfo->BGPlanes[2], pRenderInfo->BGPlanes[3]};
+
+	SNTARGET_BEGIN(_targetBGFetch);
+	FetchLineBackgrounds(iLine, pRenderInfo, BGInfo, pRegs, uBGMode, uFetchLayers, composePlanes);
 	SNTARGET_END(BGFetch, _targetBGFetch);
 	PROF_ENTER("RenderBG");
 	SNTARGET_BEGIN(_targetBGMain);

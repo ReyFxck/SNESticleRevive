@@ -147,6 +147,84 @@ static void compareFixture()
            cases, cases * 9, (unsigned long long)hash);
 }
 
+// Force the register-only span entry; the normal random fixture starts
+// with pending bus events, which can hide errors in a no-event backend.
+static void compareRegisterSpans()
+{
+    Uint8 rom[1024], ram[512];
+    unsigned cases = 0;
+    for (unsigned speed = 0; speed < 2; ++speed)
+    for (unsigned prefix = 0; prefix < 8; ++prefix)
+    for (unsigned op = 0; op < 256; ++op)
+    for (unsigned trial = 0; trial < 8; ++trial)
+    {
+        for (auto &v : rom) v = (Uint8)next();
+        memset(ram, 0, sizeof(ram));
+        SNGSU g;
+        g.SetMemory(rom, sizeof(rom), ram, sizeof(ram));
+        g.Reset();
+        for (auto &v : g.m_R) v = (Uint16)next();
+        g.m_R[15] = (Uint16)(0x8000 + (next() & 0x1ff));
+        g.m_CBR = (trial & 1) ? 0 : 0x8000;
+        g.m_PBR = 0;
+        g.BindProgramBank();
+        g.m_CacheValid = (trial & 2) ? 0xffffffffu : next();
+        for (auto &v : g.m_Cache) v = (Uint8)next();
+        g.m_CLSR = speed;
+        g.m_bGo = TRUE;
+        g.m_bAlt1 = prefix & 1; g.m_bAlt2 = (prefix >> 1) & 1; g.m_bB = (prefix >> 2) & 1;
+        g.m_Sreg = next() & 15; g.m_Dreg = next() & 15;
+        g.m_bCY = next() & 1; g.m_bOV = next() & 1;
+        g.WriteZS(next() & 1, next() & 1);
+        g.m_Pipeline = (Uint8)op;
+        g.m_PipelineFetchClocks = (trial & 1) ? 6 - speed : 2 - speed;
+        g.m_RomDelay = g.m_RamDelay = 0;
+        g.RunCycles(4 + next() % 48);
+        state(g, ram, sizeof(ram));
+        for (unsigned slice = 0; slice < 3; ++slice)
+        {
+            g.RunMasterCycles(1 + next() % 51);
+            state(g, ram, sizeof(ram));
+        }
+        ++cases;
+    }
+    printf("register spans: %u cases, %u snapshots, %016llx\n",
+           cases, cases * 4, (unsigned long long)hash);
+}
+
+static void comparePixelAddr()
+{
+    // Independent arithmetic formula, including the OBJ override.
+    SNGSU g; g.Reset();
+    for (unsigned mode = 0; mode < 4; ++mode)
+    for (unsigned height = 0; height < 4; ++height)
+    for (unsigned obj = 0; obj < 2; ++obj)
+    for (unsigned x = 0; x < 256; ++x)
+    for (unsigned y = 0; y < 256; ++y)
+    {
+        // Address is already exercised by the memory fixture; compute
+        // all tile cases via an equivalent single PLOT flush below.
+        // Avoid accessing private inline methods across translation units.
+        if ((x & 7) || (y & 7)) continue;
+        g.m_SCMR = mode | ((height & 1) << 2) | ((height & 2) << 4);
+        g.m_POR = obj ? 16 : 0;
+        g.m_SCBR = (x ^ y) & 255;
+        g.m_PixOffset[0] = (y << 5) | (x >> 3);
+        g.m_PixFlags[0] = 255;
+        memset(g.m_PixColor[0], 0xff, 8);
+        g.m_RomDelay = g.m_RamDelay = 0;
+        g.PixFlush(0);
+        const unsigned bpp = mode == 0 ? 2 : mode == 3 ? 8 : 4;
+        const unsigned ht = obj ? 3 : height;
+        const unsigned tile = ht != 3 ? (x / 8) * (16 + ht * 4) + y / 8
+          : (y / 128) * 512 + (x / 128) * 256 + ((y / 8) % 16) * 16 + (x / 8) % 16;
+        const unsigned last = bpp - 1;
+        const unsigned expected = tile * 8 * bpp + (g.m_SCBR * 1024u) + (last / 2) * 16 + last % 2;
+        if (g.m_RamPendingAddr != expected) { fprintf(stderr,"pixel address mismatch\n"); abort(); }
+    }
+    puts("pixel address: 32768 tile origins, all layouts, PASS");
+}
+
 // Compare buffer writes and pixel caches across all coverage masks,
 // both clock selects, all SCMR modes, and null/tiny/irregular RAM.
 static void compareMemory()
@@ -751,6 +829,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); compareProgramBinding(); }
+    if (argc == 1) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
 }

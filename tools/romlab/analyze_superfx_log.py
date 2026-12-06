@@ -46,6 +46,15 @@ def analyze(log):
         print(f"Uncached byte fetches={outside:,}; 16-byte cache fills={fills:,}")
         if blocks and len(blocks) == len(work):
             print(f"Block or fused coverage: {100*(fused+sum_tuples(blocks)[2])/max(sum(work),1):.2f}%")
+    spans = [tuple(map(int, row)) for row in re.findall(
+        r"\[snes-gsu-register-span\] enabled=(\d+) runs=(\d+) retired=(\d+)", log)]
+    if spans and len(spans) == len(work):
+        _, runs, retired = sum_tuples(spans)
+        print(f"Register spans: enabled windows={sum(s[0] for s in spans)}/{len(spans)}, "
+              f"{runs:,} runs, {retired:,} retired ({100*retired/max(sum(work),1):.2f}%)")
+        if blocks and dispatch and len(blocks) == len(dispatch) == len(work):
+            specialized = sum_tuples(blocks)[2] + sum_tuples(dispatch)[0] + retired
+            print(f"Block/fused/span coverage: {100*specialized/max(sum(work),1):.2f}%")
     motion = collections.defaultdict(list)
     for row in re.findall(
         r"\[snes-gsu-motion\] dir=(\d+) frames=(\d+) slow=(\d+) max=(\d+) "

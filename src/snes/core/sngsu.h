@@ -31,6 +31,9 @@
 #define _SNGSU_H
 #define SNGSU_LAZY_ZS 1
 #define SNGSU_BOUND_CODE 1
+#ifndef SNGSU_REGISTER_SPAN
+#define SNGSU_REGISTER_SPAN 0
+#endif
 #ifndef SNGSU_CACHED_BLOCKS
 #define SNGSU_CACHED_BLOCKS 1
 #endif
@@ -145,7 +148,7 @@ public:
                 // as AdvanceClocks(budget), without an out-of-line call.
                 m_LastStepClocks += budget;
                 m_nCycleBudget = 0;
-            } else RunCycles(clocks);
+            } else RunPositiveBudget(budget);
         }
     }
 
@@ -219,6 +222,8 @@ public:
     Uint32 ExactStoreRuns() const { return m_ExactStoreRuns; }
     Uint32 PlotBlockInstructions() const { return m_PlotBlockInstructions; }
     Uint32 PlotBlockRuns() const { return m_PlotBlockRuns; }
+    Uint32 RegisterSpanInstructions() const { return m_RegisterSpanInstructions; }
+    Uint32 RegisterSpanRuns() const { return m_RegisterSpanRuns; }
     Uint32 FusedInstructions() const { return m_FusedInstructions; }
     Uint32 FusedSlowFetches() const { return m_FusedSlowFetches; }
     Uint32 OutsideFetches() const { return m_OutsideFetches; }
@@ -312,7 +317,7 @@ private:
                                // bit4 obj-mode
     // O silicio possui dois buffers de uma linha de 8 pixels. O primario
     // recebe PLOT e o secundario guarda o bloco anterior ate chegar a RAM.
-    Uint8  m_PixColor[2][8];
+    alignas(8) Uint8 m_PixColor[2][8]; // both rows support one aligned 64-bit load
     Uint8  m_PixFlags[2];
     Uint16 m_PixOffset[2];     // (Y << 5) + (X >> 3); FFFFh = vazio
 
@@ -351,6 +356,7 @@ private:
     Uint32 m_ExactStoreInstructions, m_ExactStoreRuns;
     Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
     Uint32 m_FusedInstructions, m_FusedSlowFetches;
+    Uint32 m_RegisterSpanInstructions, m_RegisterSpanRuns;
     Uint32 m_OutsideFetches, m_LineFills;
 #if SNDBG_DEEP
     SNGSUProfile m_Profile;
@@ -371,6 +377,7 @@ private:
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
     void   AdvancePendingClocks(Int32 nClocks);
     void   AdvanceFetchEvents(Int32 nClocks);
+    void   AdvanceFetchEventsPending(Int32 clocks);
     void   SyncRomBuffer();                             // espera o prefetch pendente
     void   SyncRamBuffer();                             // espera a escrita pendente
     Uint8  RamBufferRead(Uint32 uAddr);                 // leitura apos drenar escrita
@@ -410,6 +417,8 @@ private:
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
     Int32  RunActiveCycles(Int32 remaining);
+    void RunPositiveBudget(Int32 remaining);
+    Int32  RunRegisterSpan(Int32 remaining);
     Int32  TryCachedBlocks(Int32 remaining);
     Int32  RunCachedLoop(Int32 remaining);
     Int32  RunExactCachedKernel(Int32 remaining);
@@ -419,6 +428,7 @@ private:
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
     Bool   TryPairFetch(Int32 &remaining, Uint16 pc);
+    void   FetchPairSuccessor(Uint16 pc);
 #if SNDBG_LOG
     void ReportWatchdog();
 #endif

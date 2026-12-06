@@ -8,6 +8,7 @@ CXX=${CXX:-c++}
 SANITIZE=${ROMLAB_SANITIZE:-0}
 DIAGNOSTICS=${ROMLAB_DIAGNOSTICS:-0}
 GSU_BLOCKS=${ROMLAB_GSU_BLOCKS:-1}
+GSU_REGISTER_SPAN=${ROMLAB_GSU_REGISTER_SPAN:-0}
 GSU_OPT_LEVEL=${ROMLAB_GSU_OPT_LEVEL:-2}
 BG_CACHE=${ROMLAB_BG_CACHE:-1}
 BG_CACHE_OPT=${ROMLAB_BG_CACHE_OPT:-1}
@@ -27,6 +28,9 @@ if [[ ! "$BG_CACHE_OPT" =~ ^[01]$ || ! "$BG_CACHE_MODE2_NORMAL" =~ ^[01]$ ]]; th
 fi
 if [[ ! "$GSU_OPT_LEVEL" =~ ^[23]$ ]]; then
     echo "ROMLAB_GSU_OPT_LEVEL must be 2 or 3" >&2; exit 2
+fi
+if [[ ! "$GSU_REGISTER_SPAN" =~ ^[01]$ ]]; then
+    echo "ROMLAB_GSU_REGISTER_SPAN must be 0 or 1" >&2; exit 2
 fi
 if [[ "$GSU_BLOCKS" != 0 && "$GSU_BLOCKS" != 1 ]]; then
     echo "ROMLAB_GSU_BLOCKS must be 0 or 1" >&2
@@ -72,6 +76,7 @@ DEFS=(
     -DCODE_DEBUG=0
     -DCODE_PROFILE=0
     -DSNGSU_CACHED_BLOCKS="$GSU_BLOCKS"
+    -DSNGSU_REGISTER_SPAN="$GSU_REGISTER_SPAN"
     -DSNDBG_LOG="$([[ "$DIAGNOSTICS" == 0 ]] && echo 0 || echo 1)"
     -DSNDBG_DEEP="$([[ "$DIAGNOSTICS" == 2 ]] && echo 1 || echo 0)"
     -DSNESTICLE_ROMLAB=1
