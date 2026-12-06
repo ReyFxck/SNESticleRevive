@@ -21,6 +21,31 @@ def analyze(log):
               f"{100 * retired / max(sum(work), 1):.2f}% coverage")
     elif blocks:
         print("Incomplete block/work reports; coverage unavailable")
+    wide = [tuple(map(int, row)) for row in re.findall(
+        r"\[snes-gsu-wide\] runs=(\d+) retired=(\d+) store-runs=(\d+) store-retired=(\d+)"
+        r" trace-unavailable=(\d+) trace-overflow=(\d+)", log)]
+    if wide and len(wide) == len(work):
+        runs, retired, stores, store_ops, unknown, overflow = sum_tuples(wide)
+        print(f"Wide blocks: {runs:,} runs; {retired:,} retired ({100*retired/max(sum(work),1):.2f}%)")
+        print(f"Timed store blocks: {stores:,} runs; {store_ops:,} retired ({100*store_ops/max(sum(work),1):.2f}%)")
+        print(f"Trace samples unavailable={unknown:,}, table overflow={overflow:,}")
+    traces = collections.Counter()
+    for code, count, bank, pc in re.findall(
+            r"\[snes-gsu-trace\] bytes=([0-9A-F]+) samples=(\d+) target=([0-9A-F]+):([0-9A-F]+)", log):
+        traces[code] += int(count)
+    if traces:
+        print("\nMost common verified cached loop bytes (top-six per-window lower bounds):")
+        for code, count in traces.most_common(12):
+            print(f"{code:16} {count:10,} samples")
+    sync = [tuple(map(int, row)) for row in re.findall(
+        r"\[snes-gsu-sync\] active/idle/batch calls=(\d+)/(\d+)/(\d+) ticks=(\d+)/(\d+)/(\d+)", log)]
+    if sync:
+        a = sum_tuples(sync)
+        print("\nGSU sync type | calls | ticks/call | share of measured GSU ticks")
+        for i, name in enumerate(("active", "idle", "batch")):
+            print(f"{name:16} {a[i]:12,} {a[i+3]/max(a[i],1):12.2f} {100*a[i+3]/max(sum(a[3:]),1):12.2f}%")
+        if len(sync) == len(work) and sum(work):
+            print(f"Measured GSU ticks/retired: {sum(a[3:])/sum(work):.2f}")
     slices = [tuple(map(int, row)) for row in re.findall(
         r"\[snes-gsu-slice-cost\].*?samples=(\d+)/(\d+)/(\d+)/(\d+)"
         r" ticks=(\d+)/(\d+)/(\d+)/(\d+) retired=(\d+)/(\d+)/(\d+)/(\d+)", log)]

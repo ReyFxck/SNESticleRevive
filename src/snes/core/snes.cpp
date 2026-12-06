@@ -105,6 +105,39 @@ static Uint32 g_GSUSliceSamples[4] = {};
 static Uint64 g_GSUSliceSampleTicks[4] = {};
 static Uint64 g_GSUSliceSampleInstructions[4] = {};
 static Uint32 g_GSULoopDistance[4] = {};
+// Bounded sampled signature table (not a decoder and never used to alter
+// emulation). Preserve actual bytes to guide the next hotpath specialization.
+struct GSULoopTraceSample { Uint64 bytes; Uint32 count; Uint16 target; Uint8 width, bank; };
+static GSULoopTraceSample g_GSULoopTraces[64] = {};
+static Uint32 g_GSULoopTraceUnknown = 0, g_GSULoopTraceOverflow = 0;
+static void SampleGSULoopTrace(const SNGSU &gsu)
+{
+    Uint8 code[8];
+    const Uint8 width = gsu.SampleLoopTrace(code);
+    if (!width) { ++g_GSULoopTraceUnknown; return; }
+    Uint64 bytes = 0;
+    Uint32 hash = 2166136261u ^ width;
+    for (unsigned i = 0; i < width; ++i)
+    {
+        bytes |= (Uint64)code[i] << (i * 8);
+        hash = (hash ^ code[i]) * 16777619u;
+    }
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        GSULoopTraceSample &slot = g_GSULoopTraces[(hash + i) & 63u];
+        if (!slot.count)
+        {
+            slot.bytes = bytes;
+            slot.width = width;
+            slot.target = gsu.GetReg(13);
+            slot.bank = gsu.GetProgramBank();
+            slot.count = 1;
+            return;
+        }
+        if (slot.width == width && slot.bytes == bytes) { ++slot.count; return; }
+    }
+    ++g_GSULoopTraceOverflow;
+}
 // 0: no pending/cache hit; 1: RAM pending; 2: ROM pending; 3: cache miss.
 // An entry bucket does not claim to classify all instructions in a span.
 static inline Int32 SampleGSUSlice(const SNGSU &gsu)
@@ -123,6 +156,7 @@ static inline Int32 SampleGSUSlice(const SNGSU &gsu)
     {
         const Uint16 dist = gsu.SampleLoopDistance();
         ++g_GSULoopDistance[dist == 1 ? 0 : dist <= 8 ? 1 : dist <= 32 ? 2 : 3];
+        SampleGSULoopTrace(gsu);
     }
     const Int32 group = !cacheHit ? 3 : gsu.SampleRomPending() ? 2 :
                         gsu.SampleRamPending() ? 1 : 0;
@@ -384,6 +418,8 @@ static void SnesDbgResetWindow(void)
     memset(g_GSUSliceSampleTicks, 0, sizeof(g_GSUSliceSampleTicks));
     memset(g_GSUSliceSampleInstructions, 0, sizeof(g_GSUSliceSampleInstructions));
     memset(g_GSULoopDistance, 0, sizeof(g_GSULoopDistance));
+    memset(g_GSULoopTraces, 0, sizeof(g_GSULoopTraces));
+    g_GSULoopTraceUnknown = g_GSULoopTraceOverflow = 0;
 	g_TmgWinSumGSU = 0;
 	g_TmgWinSumMDMA = 0;
 	g_TmgWinSumHDMA = 0;
@@ -2549,7 +2585,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
                     {
                         // A final LDA must expose the complete SFR, even
                         // when GO remains set and the slice ends here.
-                        const Uint8 value = m_GSU.ReadReg(0x3030);
+                        const Uint8 value = m_GSU.ReadStatusLow();
                         m_Cpu.Regs.rA.b.l = value;
                         m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~(SNCPU_FLAG_N | SNCPU_FLAG_Z)) |
                                         (value & SNCPU_FLAG_N) | (value ? 0 : SNCPU_FLAG_Z);
@@ -4077,6 +4113,34 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned)m_GSU.BlockInstructions(), (unsigned)g_GSULoopDistance[0],
                     (unsigned)g_GSULoopDistance[1], (unsigned)g_GSULoopDistance[2],
                     (unsigned)g_GSULoopDistance[3]);
+                DLog("[snes-gsu-wide] runs=%u retired=%u store-runs=%u store-retired=%u trace-unavailable=%u trace-overflow=%u",
+                     (unsigned)m_GSU.WideBlockRuns(), (unsigned)m_GSU.WideBlockInstructions(),
+                     (unsigned)m_GSU.StoreBlockRuns(), (unsigned)m_GSU.StoreBlockInstructions(),
+                     (unsigned)g_GSULoopTraceUnknown, (unsigned)g_GSULoopTraceOverflow);
+                // Top six distinct verified byte strings, with first observed
+                // guest bank/target. Print bytes in execution-address order.
+                Uint32 traceCounts[64];
+                for (unsigned k = 0; k < 64; ++k) traceCounts[k] = g_GSULoopTraces[k].count;
+                for (unsigned row = 0; row < 6; ++row)
+                {
+                    unsigned best = 0;
+                    for (unsigned k = 1; k < 64; ++k)
+                        if (traceCounts[k] > traceCounts[best]) best = k;
+                    if (!traceCounts[best]) break;
+                    const GSULoopTraceSample &slot = g_GSULoopTraces[best];
+                    char code[17];
+                    static const char hex[] = "0123456789ABCDEF";
+                    for (unsigned k = 0; k < slot.width; ++k)
+                    {
+                        const Uint8 byte = (Uint8)(slot.bytes >> (8 * k));
+                        code[2*k] = hex[byte >> 4];
+                        code[2*k+1] = hex[byte & 15];
+                    }
+                    code[2*slot.width] = 0;
+                    DLog("[snes-gsu-trace] bytes=%s samples=%u target=%02X:%04X",
+                         code, (unsigned)slot.count, (unsigned)slot.bank, (unsigned)slot.target);
+                    traceCounts[best] = 0;
+                }
                 DLog("[snes-gsu-slice-cost] cache/ram/rom/miss samples=%u/%u/%u/%u ticks=%llu/%llu/%llu/%llu retired=%llu/%llu/%llu/%llu",
                     (unsigned)g_GSUSliceSamples[0], (unsigned)g_GSUSliceSamples[1],
                     (unsigned)g_GSUSliceSamples[2], (unsigned)g_GSUSliceSamples[3],

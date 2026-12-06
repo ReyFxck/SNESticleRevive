@@ -293,8 +293,10 @@ static void comparePairEdges()
     Uint8 rom[1024], ram[512];
     unsigned cases = 0;
     for (unsigned speed : {0u, 1u})
-    for (Uint8 first : {Uint8(0xd1), Uint8(0x3c)})
-    for (Uint8 second : {Uint8(0xd1), Uint8(0x3c), Uint8(0x31)})
+    for (Uint8 first : {Uint8(0xd1), Uint8(0x3c), Uint8(0x20), Uint8(0x2f),
+                         Uint8(0x10), Uint8(0xbf), Uint8(0x3d), Uint8(0x3e), Uint8(0x3f)})
+    for (Uint8 second : {Uint8(0xd1), Uint8(0x3c), Uint8(0x31), Uint8(0x01),
+                          Uint8(0x1f), Uint8(0xbf), Uint8(0x12), Uint8(0xb3)})
     for (unsigned offset : {0u, 14u, 15u, 16u, 510u, 511u})
     for (unsigned count : {0u, 1u, 2u, 65535u})
     for (unsigned budget : {1u, 2u, 3u, 4u, 7u, 96u})
@@ -314,7 +316,9 @@ static void comparePairEdges()
         g.m_R[1] = variant & 2 ? 0xffff : 0x7fff;
         g.m_R[0] = 0xa55a;
         g.m_Sreg = 3; g.m_Dreg = 8;
-        g.m_bB = g.m_bAlt1 = g.m_bAlt2 = TRUE;
+        g.m_bB = (variant & 1) != 0;
+        g.m_bAlt1 = (variant & 2) != 0;
+        g.m_bAlt2 = (variant & 4) != 0;
         g.m_SCMR = 0x18;
         g.m_Pipeline = first;
         g.m_PipelineFetchClocks = 1 + (variant & 1);
@@ -458,6 +462,84 @@ static void compareBlockEdges()
            (unsigned long long)hash);
 }
 
+
+static void compareWideBlockEdges()
+{
+    const Uint8 programs[][9] = {
+        {2, 0x3c, 0x31},
+        {3, 0xd1, 0x3c, 0x31},
+        {4, 0xd2, 0xd1, 0x3c, 0x01},
+        {5, 0xe0, 0xd2, 0xd1, 0x3c, 0xd1},
+        {6, 0x01, 0xd2, 0xe3, 0xd1, 0x3c, 0xd0},
+        {8, 0x01, 0xd4, 0xe4, 0xd5, 0x01, 0xd1, 0x3c, 0xe5},
+        {4, 0x31, 0xd1, 0x3c, 0xd1},
+        {5, 0x3d, 0x31, 0xd1, 0x3c, 0x01},
+        {6, 0x27, 0x3d, 0x31, 0xd1, 0x3c, 0xd0},
+        {5, 0x27, 0x31, 0xd1, 0x3c, 0x01},
+        {4, 0xd1, 0x01, 0x3c, 0x31},
+        {5, 0x01, 0x31, 0xe1, 0x3c, 0xd1},
+        {4, 0x2f, 0xd1, 0x3c, 0x31}, // rejected PC source
+        {4, 0xd1, 0x3c, 0x3c, 0x01}, // rejected second branch
+    };
+    Uint8 rom[1024], ram[512];
+    unsigned cases = 0;
+    for (const auto &program : programs)
+    for (unsigned speed : {0u, 1u})
+    for (unsigned entry : {0u, 1u}) // LOOP or preceding opcode
+    for (unsigned off : {0u, 13u, 15u, 503u, 508u})
+    for (unsigned count : {0u, 1u, 2u, 3u, 8u, 65535u})
+    for (unsigned budget : {1u, 5u, 19u, 31u, 50u, 96u, 500u})
+    for (unsigned variant = 0; variant < 8; ++variant)
+    {
+        memset(rom, 0x01, sizeof(rom));
+        memset(ram, 0x5a, sizeof(ram));
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g = *new(storage) SNGSU();
+        g.SetMemory(rom, sizeof(rom), variant >= 6 ? rom : ram, variant == 3 ? 1 : variant == 4 ? 509 : sizeof(ram));
+        g.Reset();
+        g.m_CLSR = speed;
+        g.m_CBR = variant & 1 ? 0xfff0 : 0x8000;
+        const Uint32 width = program[0];
+        if (width - 2 < entry) continue;
+        const Uint32 anchor = width - 2 - entry;
+        if (off + anchor >= 512) continue;
+        g.m_R[13] = (Uint16)(g.m_CBR + off);
+        g.m_R[15] = (Uint16)(g.m_R[13] + anchor + 1);
+        g.m_R[12] = count;
+        for (unsigned j = 0; j < 12; ++j) g.m_R[j] = (Uint16)(0xfff0 + j + variant);
+        g.m_bAlt1 = g.m_bAlt2 = g.m_bB = TRUE;
+        g.m_Sreg = 2; g.m_Dreg = 3;
+        g.m_SCMR = 0x18;
+        g.m_RAMBR = variant & 1;
+        g.m_Pipeline = program[anchor + 1];
+        g.m_PipelineFetchClocks = 2 - speed;
+        memset(g.m_Cache, 1, sizeof(g.m_Cache));
+        for (unsigned j = 0; j < width && off + j < 512; ++j) g.m_Cache[off+j] = program[j+1];
+        g.m_CacheValid = variant == 5 ? 1u << (off >> 4) : ~0u;
+        g.m_bGo = TRUE;
+        if (variant == 1 || variant == 2) {
+            g.m_RamDelay = 6; g.m_RamBufValid = TRUE;
+            g.m_RamPendingAddr = 0x1fff1; g.m_RamPendingData = 0x17;
+        }
+        if (variant == 2) { g.m_RomDelay = 5; g.m_RomPendingAddr = 0x8018; g.m_bRomRead = TRUE; }
+        if (variant >= 6) {
+            g.m_RamDelay = variant == 6 ? 2 : 5; g.m_RamBufValid = TRUE;
+            g.m_RamPendingAddr = 0x18; g.m_RamPendingData = 0x17;
+            g.m_RomDelay = variant == 6 ? 5 : 2; g.m_RomPendingAddr = 0x8018; g.m_bRomRead = TRUE;
+        }
+        g.RunCycles(budget); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
+        // The host trace metadata is not architectural state and must
+        // never survive changed instruction bytes as a stale program.
+        if (variant == 5) g.m_Cache[off] ^= 0x20;
+        if (variant == 6) g.m_CacheValid &= ~(1u << (off >> 4));
+        g.RunCycles(23); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
+        g.Run(1); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
+        ++cases;
+    }
+    printf("wide block edges: %u cases, %u snapshots, %016llx\n", cases, cases * 3,
+           (unsigned long long)hash);
+}
+
 static void benchmark()
 {
     Uint8 rom[32768] = {}, ram[32768] = {};
@@ -519,6 +601,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); }
     benchmark();
 }

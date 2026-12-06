@@ -124,7 +124,15 @@ public:
     Bool  IrqPending() const { return m_bIrq; }
 
     // Side-effect-free diagnostic snapshot. Never read SFR high to inspect IRQ.
-    Uint16 GetStatus() const { return (Uint16)(SfrLow() | (SfrHigh() << 8)); }
+    Uint16 GetStatus() const { return (Uint16)(ReadStatusLow() | (SfrHigh() << 8)); }
+    // $3030 has no read side effects. Native GO poll tails can expose
+    // the exact SFR directly without re-decoding a general MMIO address.
+    Uint8 ReadStatusLow() const
+    {
+        return (Uint8)((FlagZ() ? 0x02 : 0) | (m_bCY ? 0x04 : 0) |
+                       (FlagS() ? 0x08 : 0) | (m_bOV ? 0x10 : 0) |
+                       (m_bGo ? 0x20 : 0) | (m_bRomRead ? 0x40 : 0));
+    }
     Uint8 GetProgramBank() const { return m_PBR; }
     Uint8 GetRomBank() const { return m_ROMBR; }
     Uint8 GetRamBank() const { return m_RAMBR; }
@@ -154,8 +162,28 @@ public:
 #endif
     // Read-only diagnostics for the next cache line and loop target.
     Uint16 SampleLoopDistance() const { return (Uint16)(m_R[15] - m_R[13]); }
+    // Validated physical trace bytes; never read ROM/RAM or fill cache.
+    Uint8 SampleLoopTrace(Uint8 *bytes) const
+    {
+        if (m_Pipeline != 0xd1 && m_Pipeline != 0x3c) return 0;
+        const Uint16 anchor = (Uint16)(m_R[15] - 1 - m_R[13]);
+        const Uint32 branch = (Uint32)anchor + (m_Pipeline == 0xd1);
+        if (branch > 6) return 0;
+        const Uint32 width = branch + 2;
+        const Uint32 off = (Uint16)(m_R[13] - m_CBR);
+        if (off >= 512 || off + width > 512) return 0;
+        const Uint32 mask = (1u << (off >> 4)) | (1u << ((off + width - 1) >> 4));
+        if ((m_CacheValid & mask) != mask || m_Cache[off + anchor] != m_Pipeline ||
+            m_Cache[off + branch] != 0x3c) return 0;
+        for (Uint32 i = 0; i < width; ++i) bytes[i] = m_Cache[off + i];
+        return (Uint8)width;
+    }
     Uint32 BlockInstructions() const { return m_BlockInstructions; }
     Uint32 BlockRuns() const { return m_BlockRuns; }
+    Uint32 WideBlockInstructions() const { return m_WideBlockInstructions; }
+    Uint32 WideBlockRuns() const { return m_WideBlockRuns; }
+    Uint32 StoreBlockInstructions() const { return m_StoreBlockInstructions; }
+    Uint32 StoreBlockRuns() const { return m_StoreBlockRuns; }
     Uint32 WindowInstructions() const { return m_DiagRetiredBase + m_Runaway; }
     Bool SampleRomPending() const { return m_RomDelay > 0; }
     Bool SampleRamPending() const { return m_RamDelay > 0; }
@@ -178,13 +206,15 @@ private:
     }
     Bool   m_bGo;                      // bit 5 (rodando)
     Bool   m_bRomRead;                 // bit 6 (lendo ROM via R14)
-    Bool   m_bAlt1, m_bAlt2;           // bits 8-9 (prefixos)
     Bool   m_bIL, m_bIH;               // bits 10-11 (internos)
-    Bool   m_bB;                       // bit 12 (prefixo WITH)
     Bool   m_bIrq;                     // bit 15
 
-    // prefixo source/dest (resetam para R0 apos op nao-prefixo)
-    Uint8  m_Sreg, m_Dreg;
+    // Group reset-together prefix bytes for a single aligned EE word
+    // store plus the WITH latch. No change to the emulated SFR encoding.
+    alignas(4) Uint8 m_Sreg;
+    Uint8  m_Dreg;
+    Bool   m_bAlt1, m_bAlt2;           // bits 8-9 (prefixos)
+    Bool   m_bB;                       // bit 12 (prefixo WITH)
 
     // bancos / config
     Uint8  m_PBR;            // program bank
@@ -257,11 +287,23 @@ private:
     // Derived host bindings, rebuilt only when cartridge memory changes.
     // Not part of emulated state; no serialized pointers.
     Uint8 *m_pRamFast;
+    const Uint8 *m_pRomFast;
+#if SNGSU_CACHED_BLOCKS
+    // Host-only cached trace metadata; byte key is checked on every use.
+    struct CachedTrace {
+        Uint64 bytes;
+        Uint8 ordered[8];
+        Uint8 width, anchor, kind, lastFlag;
+    };
+    CachedTrace m_TraceDecode[16];
+#endif
 #if SNDBG_LOG
     // Accumulates completed jobs, with a window-relative bias. Updated
     // only on GO start and report; not in the instruction/slice hotpath.
     Uint32 m_DiagRetiredBase;
     Uint32 m_BlockInstructions, m_BlockRuns;
+    Uint32 m_WideBlockInstructions, m_WideBlockRuns;
+    Uint32 m_StoreBlockInstructions, m_StoreBlockRuns;
 #if SNDBG_DEEP
     SNGSUProfile m_Profile;
 #endif
@@ -280,6 +322,7 @@ private:
     Uint8  Pipe();                                       // consome byte do pipeline
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
     void   AdvancePendingClocks(Int32 nClocks);
+    void   AdvanceFetchEvents(Int32 nClocks);
     void   SyncRomBuffer();                             // espera o prefetch pendente
     void   SyncRamBuffer();                             // espera a escrita pendente
     Uint8  RamBufferRead(Uint32 uAddr);                 // leitura apos drenar escrita
@@ -313,6 +356,8 @@ private:
 
     Int32  RunActiveCycles(Int32 remaining);
     Int32  RunCachedLoop(Int32 remaining);
+    Int32  RunCachedWideLoop(Int32 remaining);
+    Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
     Bool   TryPairFetch(Int32 &remaining, Uint16 pc);
     Bool   Step(Int32 &remaining);           // executes one or more clock-bounded opcodes; false only on STOP
 };

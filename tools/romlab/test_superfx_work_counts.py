@@ -8,6 +8,7 @@ from pathlib import Path
 from test_superfx_batched_events import make_event_rom
 from test_superfx_ram_pages import fixture as shared_ram_fixture
 from test_superfx_pipeline_pairs import pair_rom
+from test_superfx_wide_loops import wide_rom, BODIES
 
 
 def main():
@@ -24,6 +25,9 @@ def main():
                     for speed in (0, 1)]
         for speed in (0, 1):
             fixtures.append((f"cached-loop CLSR={speed}", pair_rom(speed, False, False)))
+        for speed in (0, 1):
+            for name in BODIES:
+                fixtures.append((f"wide {name} CLSR={speed}", wide_rom(speed, name)))
         for title in (b"STAR FOX SYNTH TEST", b"SUPERFX SYNTH TEST"):
             data, _, _ = shared_ram_fixture(title)
             fixtures.append((title.decode(), data))
@@ -48,6 +52,11 @@ def main():
                            for (_, runs, retired), count in zip(block, counts))
                 if name.startswith("cached-loop") and block[0][0]:
                     assert sum(row[2] for row in block) > 100, block
+                wide = [tuple(map(int, row)) for row in re.findall(
+                    r"\[snes-gsu-wide\] runs=(\d+) retired=(\d+) store-runs=(\d+) store-retired=(\d+)", log)]
+                assert len(wide) == len(counts)
+                assert all(0 <= sr <= wr <= br and sn <= wn <= bn
+                           for (wn, wr, sn, sr), (_, bn, br) in zip(wide, block))
                 if exe == a.deep:
                     assert deep_counts == counts, (deep_counts, counts)
                     opcode_counts = list(map(int, re.findall(r"\[snes-gsu-opcode-total\] retired=(\d+)", log)))
@@ -55,9 +64,9 @@ def main():
                     stages = re.findall(r"\[snes-gsu-stage\] name=([\w-]+) calls=(\d+) samples=(\d+) ticks=(\d+)", log)
                     assert len(stages) == 11 * len(counts), len(stages)
                     assert all(int(samples) <= int(calls) for _, calls, samples, _ in stages)
-                results.append(counts)
+                results.append((counts, block, wide))
             assert results[0] == results[1], (name, results)
-            total += sum(results[0])
+            total += sum(results[0][0])
         print(f"PASS: {total} retired GSU instructions counted exactly in diag1 and diag2")
 
 

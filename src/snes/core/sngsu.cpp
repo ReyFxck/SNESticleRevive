@@ -79,6 +79,7 @@ SNGSU::SNGSU()
     m_pRom = NULL; m_uRomSize = 0; m_uRomMask = 0;
     m_pRam = NULL; m_uRamSize = 0; m_uRamMask = 0;
     m_pRamFast = NULL;
+    m_pRomFast = NULL;
     m_ConfigVCR = 0x04;
     Reset();
 }
@@ -88,6 +89,7 @@ void SNGSU::SetMemory(Uint8 *pRom, Uint32 uRomSize, Uint8 *pRam, Uint32 uRamSize
     m_pRom = pRom; m_uRomSize = uRomSize; m_uRomMask = uRomSize ? uRomSize - 1 : 0;
     m_pRam = pRam; m_uRamSize = uRamSize; m_uRamMask = uRamSize ? uRamSize - 1 : 0;
     m_pRamFast = pRam && uRamSize && !(uRamSize & m_uRamMask) ? pRam : NULL;
+    m_pRomFast = pRom && uRomSize && !(uRomSize & m_uRomMask) ? pRom : NULL;
     UpdateRomBuffer();
 }
 
@@ -126,6 +128,8 @@ void SNGSU::Reset()
     memset(&m_Diag, 0, sizeof(m_Diag));
     m_DiagRetiredBase = 0;
     m_BlockInstructions = m_BlockRuns = 0;
+    m_WideBlockInstructions = m_WideBlockRuns = 0;
+    m_StoreBlockInstructions = m_StoreBlockRuns = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
 #endif
@@ -140,19 +144,15 @@ void SNGSU::Reset()
     m_PixOffset[0] = m_PixOffset[1] = 0xFFFF;
     memset(m_Cache, 0, sizeof(m_Cache));
     m_CacheValid = 0;
+#if SNGSU_CACHED_BLOCKS
+    memset(m_TraceDecode, 0, sizeof(m_TraceDecode));
+#endif
 }
 
 //  SFR (Status/Flag Register)
 Uint8 SNGSU::SfrLow() const
 {
-    Uint8 v = 0;
-    if (FlagZ())       v |= 0x02;
-    if (m_bCY)      v |= 0x04;
-    if (FlagS())       v |= 0x08;
-    if (m_bOV)      v |= 0x10;
-    if (m_bGo)      v |= 0x20;
-    if (m_bRomRead) v |= 0x40;
-    return v;
+    return ReadStatusLow();
 }
 
 Uint8 SNGSU::SfrHigh() const
@@ -190,7 +190,7 @@ Uint8 SNGSU::RomReadByte(Uint8 uBank, Uint16 uAddr) const
     // ROMBR e' ligado ao barramento de Game Pak ROM: bancos validos $00-$5F.
     // Nao reutilizar aqui a decodificacao de RAM do PBR; ROMB fora desse
     // intervalo nao transforma um banco RAM em ROM de dados.
-    if (uBank > 0x5F || !m_pRom || !m_uRomSize) return 0xFF;
+    if (uBank > 0x5F) return 0xFF;
     // Nos bancos $00-$3F a metade inferior ($0000-$7FFF) espelha a superior
     // ($8000-$FFFF) na visao do GSU (ver RomOffset). Star Fox depende disso: a
     // tabela de saltos em $8000 e' acessada com R15=$0004 etc.
@@ -198,8 +198,8 @@ Uint8 SNGSU::RomReadByte(Uint8 uBank, Uint16 uAddr) const
     // Todos os cartuchos SuperFX comerciais tem ROM com tamanho potencia de
     // dois. Evitar a divisao de 32 bits aqui reduz bastante o custo na EE do
     // PS2; imagens homebrew de tamanho irregular conservam o fallback.
-    if ((m_uRomSize & m_uRomMask) == 0)
-        return m_pRom[off & m_uRomMask];
+    if (m_pRomFast) return m_pRomFast[off & m_uRomMask];
+    if (!m_pRom || !m_uRomSize) return 0xFF;
     return m_pRom[off % m_uRomSize];
 }
 
@@ -320,6 +320,8 @@ void SNGSU::ClearDiagWindow()
     Uint32 current = m_Diag.CurrentJobInstructions;
     m_DiagRetiredBase = 0u - m_Runaway;
     m_BlockInstructions = m_BlockRuns = 0;
+    m_WideBlockInstructions = m_WideBlockRuns = 0;
+    m_StoreBlockInstructions = m_StoreBlockRuns = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
 #endif
@@ -399,9 +401,30 @@ void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
     // byte and immediately waits for it before queuing the second.
     // The first byte need not be materialized as a temporary buffer:
     // advance the exact latency (including ROM prefetch) then commit it.
-    SyncRamBuffer();
-    AdvanceClocks(latency);
-    RamWriteByte(addr, (Uint8)v);
+    if (!m_RomDelay && m_pRamFast)
+    {
+        // No ROM event can interleave with the write-buffer drain. Commit
+        // the old pending byte before the new low byte, including aliases.
+        const Int32 delay = m_RamDelay;
+        m_LastStepClocks += delay + latency;
+        if (delay > 0 && m_RamBufValid)
+        {
+            m_pRamFast[m_RamPendingAddr & m_uRamMask] = m_RamPendingData;
+#if SNDBG_DEEP
+            ++m_Diag.RamWrites;
+#endif
+        }
+        m_pRamFast[addr & m_uRamMask] = (Uint8)v;
+#if SNDBG_DEEP
+        ++m_Diag.RamWrites;
+#endif
+    }
+    else
+    {
+        SyncRamBuffer();
+        AdvanceClocks(latency);
+        RamWriteByte(addr, (Uint8)v);
+    }
     m_RamPendingAddr = addr + 1;
     m_RamPendingData = (Uint8)(v >> 8);
     m_RamDelay = latency;
@@ -1009,6 +1032,31 @@ inline void SNGSU::ColorWrite(Uint8 src)
 // really can begin. Its prefetch must be a cache hit, with any delayed
 // memory events handled exactly as in Step. The caller supplies the PC
 // after the first instruction retires (possibly a branch target).
+SNGSU_ALWAYS_INLINE void SNGSU::AdvanceFetchEvents(Int32 clocks)
+{
+    if ((m_RomDelay | m_RamDelay) == 0) return;
+    if (!m_RomDelay)
+    {
+        const Int32 delay = m_RamDelay - clocks;
+        if (delay > 0) { m_RamDelay = delay; return; }
+        // The common SRAM mapping is already validated in SetMemory.
+        if (m_pRamFast)
+        {
+            m_RamDelay = 0;
+            if (m_RamBufValid)
+            {
+                m_pRamFast[m_RamPendingAddr & m_uRamMask] = m_RamPendingData;
+#if SNDBG_DEEP
+                ++m_Diag.RamWrites;
+#endif
+            }
+            m_RamBufValid = FALSE;
+            return;
+        }
+    }
+    AdvancePendingClocks(clocks);
+}
+
 SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
 {
     if (remaining <= m_LastStepClocks || m_LastStepClocks <= 0 ||
@@ -1023,13 +1071,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
     remaining -= m_LastStepClocks;
     const Int32 fetch = m_PipelineFetchClocks;
     m_LastStepClocks = fetch;
-    if ((m_RomDelay | m_RamDelay) != 0)
-    {
-        if (!m_RomDelay && m_RamDelay > fetch)
-            m_RamDelay -= fetch;
-        else
-            AdvancePendingClocks(fetch);
-    }
+    AdvanceFetchEvents(fetch);
 #if SNDBG_DEEP
     ++m_Profile.opcode[m_Pipeline];
 #endif
@@ -1096,15 +1138,7 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
     // Pipeline de um byte do GSU: executa o byte que ja estava prebuscado e
     // busca o byte apontado por R15. Uma escrita posterior em R15 conserva
     // esse byte como delay slot e muda somente a proxima origem de fetch.
-    if (fetch > 0 && ((m_RomDelay | m_RamDelay) != 0))
-    {
-        // RAM-only countdown without a completion: no callback or memory
-        // observer yet. Let the regular helper handle every completion.
-        if (!m_RomDelay && m_RamDelay > fetch)
-            m_RamDelay -= fetch;
-        else
-            AdvancePendingClocks(fetch);
-    }
+    if (fetch > 0) AdvanceFetchEvents(fetch);
     Uint8 op = m_Pipeline;
     m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
 
@@ -1118,7 +1152,8 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
     case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
     case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: // TO Rn / MOVE
     {
-        if (!m_bB) { m_Dreg = n; goto retire_pc; }
+    to_body:
+        if (!m_bB) { m_Dreg = n; goto prefix_retire; }
         else       { WriteRegister(n, sr); } // MOVE (B): Rn = Rsreg
     }
         break;
@@ -1126,13 +1161,14 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
     case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: // WITH Rn (Sreg=Dreg=n, B=1)
     {
         m_Sreg = n; m_Dreg = n; m_bB = TRUE;
-        goto retire_pc;
+        goto prefix_retire;
     }
         break;
     case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
     case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD: case 0xBE: case 0xBF: // FROM Rn / MOVES
     {
-        if (!m_bB) { m_Sreg = n; goto retire_pc; }
+    from_body:
+        if (!m_bB) { m_Sreg = n; goto prefix_retire; }
         else
         {
             Uint16 res = m_R[n];
@@ -1143,13 +1179,16 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
     }
         break;
     case 0x3D:
-    { m_bB = FALSE; m_bAlt1 = TRUE; goto retire_pc; }   // ALT1
+    {
+        m_bB = FALSE; m_bAlt1 = TRUE;
+        goto prefix_retire;
+    }   // ALT1
         break;
     case 0x3E:
-    { m_bB = FALSE; m_bAlt2 = TRUE; goto retire_pc; }   // ALT2
+    { m_bB = FALSE; m_bAlt2 = TRUE; goto prefix_retire; }   // ALT2
         break;
     case 0x3F:
-    { m_bB = FALSE; m_bAlt1 = TRUE; m_bAlt2 = TRUE; goto retire_pc; } // ALT3
+    { m_bB = FALSE; m_bAlt1 = TRUE; m_bAlt2 = TRUE; goto prefix_retire; } // ALT3
         break;
     case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
     case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F: // ADD / ADC / ADD#imm / ADC#imm
@@ -1424,10 +1463,13 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
             m_R[1] = value;
             SetZSfromWord(value);
         }
+        else if (m_Pipeline == 0x01)
+            TryPairFetch(remaining, (Uint16)(m_R[15] + 1));
     }
         break;
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
     case 0x38: case 0x39: case 0x3A: case 0x3B: // STW (Rn) / STB (Rn) [ALT1]
+    store_body:
     {
         Uint16 addr = m_R[n];
         if (m_bAlt1) RamBufferWrite(RamLinear(addr), (Uint8)(m_R[m_Sreg] & 0xFF)); // STB
@@ -1522,6 +1564,24 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
     }
 
     ResetPrefix();
+    goto retire_pc;
+prefix_retire:
+    {
+        // All prefix handlers share one bounded cached successor path.
+        // Only fuse a store or a MOVE/MOVES; no recursive prefix chain.
+        const Uint8 next = m_Pipeline;
+        const Bool store = next >= 0x30 && next <= 0x3b;
+        const Uint8 family = next >> 4;
+        if ((store || (m_bB && (family == 1 || family == 0xb))) &&
+            TryPairFetch(remaining, (Uint16)(m_R[15] + 1)))
+        {
+            n = next & 15;
+            if (store) goto store_body;
+            sr = m_R[m_Sreg]; // R15 source must see second opcode's PC
+            if (family == 1) goto to_body;
+            goto from_body;
+        }
+    }
 retire_pc:
 
     // Every instruction retires with one increment. Taken branches and
@@ -1649,16 +1709,324 @@ Int32 SNGSU::RunCachedLoop(Int32 remaining)
 #endif
 }
 
+
+// At a LOOP (or its immediately preceding INC R1), inspect the actual
+// cached target through the delay slot. The anchor can be in the middle
+// of the loop. Pure INC/DEC/NOP iterations can be reduced arithmetically.
+// Memory-bearing traces use the same byte-buffer semantics as Step.
+Int32 SNGSU::RunCachedWideLoop(Int32 remaining)
+{
+#if SNGSU_CACHED_BLOCKS
+    const Uint32 clock = 2u - (m_CLSR & 1u);
+    if (remaining < (Int32)(clock * 6) || m_PipelineFetchClocks != (Int32)clock)
+        return remaining;
+    const Uint16 target = m_R[13];
+    const Uint16 anchor = (Uint16)(m_R[15] - 1 - target);
+    const Uint32 branch = anchor + (m_Pipeline == 0xD1);
+    const Uint32 width = branch + 2;
+    if (width < 2 || width > 8) return remaining;
+    const Uint32 off = (Uint16)(target - m_CBR);
+    if (off >= 512 || off + width > 512) return remaining;
+    const Uint32 firstLine = off >> 4, lastLine = (off + width - 1) >> 4;
+    const Uint32 mask = (1u << firstLine) | (1u << lastLine);
+    if ((m_CacheValid & mask) != mask) return remaining;
+    const Uint8 *code = m_Cache + off;
+    if (code[anchor] != m_Pipeline || code[branch] != 0x3c) return remaining;
+    // Revalidate code bytes even on a metadata hit: cache MMIO writes,
+    // CACHE/LJMP, bank changes and self-modifying programs cannot reuse
+    // stale decode. At the end of cache use only the bounded width.
+    Uint64 key = 0;
+    if (off <= 504) memcpy(&key, code, 8);
+    else memcpy(&key, code, width);
+    CachedTrace &trace = m_TraceDecode[(off ^ (anchor << 2)) & 15u];
+    if (trace.width != width || trace.anchor != anchor || trace.bytes != key)
+    {
+        trace.bytes = key;
+        trace.width = (Uint8)width;
+        trace.anchor = (Uint8)anchor;
+        trace.kind = 0; // also cache negative classifications
+        trace.lastFlag = 0x3c;
+        Uint32 pos = anchor, storeCount = 0;
+        Bool prefixes = FALSE;
+        for (Uint32 k = 0; k < width; ++k)
+        {
+            const Uint8 op = code[pos];
+            trace.ordered[k] = op;
+            pos = (pos + 1 == width) ? 0 : pos + 1;
+            if (op == 0x3c)
+            {
+                if (k != branch - anchor) return remaining;
+                trace.lastFlag = op;
+            }
+            else if ((op >= 0xd0 && op <= 0xdb) || (op >= 0xe0 && op <= 0xeb))
+                trace.lastFlag = op;
+            else if (op == 0x01) {}
+            else if (op >= 0x30 && op <= 0x3b) ++storeCount;
+            else if (op == 0x3d || (op >= 0x20 && op <= 0x2e)) prefixes = TRUE;
+            else return remaining;
+        }
+        if (storeCount == 1) trace.kind = 2;
+        else if (!storeCount && !prefixes) trace.kind = 1;
+    }
+    const Uint8 *ordered = trace.ordered;
+    const Uint8 lastFlag = trace.lastFlag;
+    // Memory-bearing traces still must prove runtime bus state.
+    if (trace.kind == 2 && !m_RomDelay && m_pRamFast)
+        return RunCachedStoreLoop(remaining, ordered, width, clock);
+    if (trace.kind != 1) return remaining;
+    const Uint32 cost = width * clock;
+    Uint32 iterations = (Uint32)remaining / cost;
+    const Uint32 taken = (Uint16)(m_R[12] - 1);
+    if (iterations > taken) iterations = taken;
+#if SNDBG_LOG
+    if (m_Runaway <= 2000000u)
+    {
+        const Uint32 limit = (2000000u - m_Runaway) / width;
+        if (iterations > limit) iterations = limit;
+    }
+    if (iterations * width > 0xffffffffu - m_Runaway) return remaining;
+#endif
+    if (iterations < 2) return remaining;
+    GSU_PROFILE(GSU_PROF_BLOCK);
+    if (m_RomDelay | m_RamDelay)
+    {
+        Int32 elapsed = (Int32)(iterations * cost);
+        // The ordinary decoder resolves ROM before RAM within one fetch.
+        // If RAM completes on an earlier fetch, retain that order too
+        // (even when a test cartridge aliases its ROM and RAM pointers).
+        if (m_RamDelay > 0 && m_RomDelay > m_RamDelay)
+        {
+            const Int32 boundary = clock == 1 ? m_RamDelay : (m_RamDelay + 1) & ~1;
+            if (boundary < m_RomDelay && boundary < elapsed)
+            {
+                AdvancePendingClocks(boundary);
+                elapsed -= boundary;
+            }
+        }
+        AdvancePendingClocks(elapsed);
+    }
+    for (Uint32 k = 0; k < width; ++k)
+    {
+        const Uint8 op = ordered[k];
+        if (op >= 0xd0 && op <= 0xdb)
+            m_R[op & 15] = (Uint16)(m_R[op & 15] + iterations);
+        else if (op >= 0xe0 && op <= 0xeb)
+            m_R[op & 15] = (Uint16)(m_R[op & 15] - iterations);
+#if SNDBG_DEEP
+        m_Profile.opcode[op] += iterations;
+#endif
+    }
+    m_R[12] = (Uint16)(m_R[12] - iterations);
+    SetZSfromWord(lastFlag == 0x3c ? m_R[12] : m_R[lastFlag & 15]);
+    ResetPrefix();
+    m_LastStepClocks = clock;
+    const Uint32 retired = iterations * width;
+#if SNDBG_LOG
+    m_Runaway += retired;
+    m_BlockInstructions += retired;
+    ++m_BlockRuns;
+    m_WideBlockInstructions += retired;
+    ++m_WideBlockRuns;
+#endif
+#if SNDBG_DEEP
+    m_Diag.Instructions += retired;
+    m_Diag.CurrentJobInstructions += retired;
+    if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
+        m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+    m_Diag.CacheHits += retired;
+    m_Diag.Branches += iterations;
+    m_Diag.BranchesTaken += iterations;
+#endif
+    return remaining - (Int32)(iterations * cost);
+#else
+    return remaining;
+#endif
+}
+
+
+// Exact single-store trace. No ROM callbacks, no uncached fetches and no
+// PC-as-source. Keep the write latch in local integer values for the
+// duration of this slice; never cross the final non-taken LOOP.
+Int32 SNGSU::RunCachedStoreLoop(Int32 remaining, const Uint8 *code,
+                                  Uint32 width, Uint32 clock)
+{
+    const Int32 latency = clock == 1 ? 5 : 6;
+    Int32 delay = m_RamDelay;
+    const Int32 worst = (Int32)(width * clock) + latency +
+                        (delay > latency ? delay : latency);
+    if (remaining < worst) return remaining;
+    Uint32 limit = (Uint16)(m_R[12] - 1);
+#if SNDBG_LOG
+    if (m_Runaway <= 2000000u)
+    {
+        const Uint32 quota = (2000000u - m_Runaway) / width;
+        if (limit > quota) limit = quota;
+    }
+    const Uint32 wrap = (0xffffffffu - m_Runaway) / width;
+    if (limit > wrap) limit = wrap;
+#endif
+    if (!limit) return remaining;
+
+    GSU_PROFILE(GSU_PROF_BLOCK);
+    Uint8 *const ram = m_pRamFast;
+    const Uint32 mask = m_uRamMask;
+    const Uint32 bank = (Uint32)(m_RAMBR & 1) << 16;
+    Uint32 pending = m_RamPendingAddr;
+    Uint8 data = m_RamPendingData;
+    Bool valid = m_RamBufValid;
+    Uint8 sreg = m_Sreg, dreg = m_Dreg;
+    Bool alt1 = m_bAlt1, alt2 = m_bAlt2, b = m_bB;
+    Uint16 zs = 0;
+    Int32 last = 0;
+    Uint32 loops = 0;
+#if SNDBG_DEEP
+    Uint32 writes = 0;
+#endif
+    do
+    {
+        for (Uint32 k = 0; k < width; ++k)
+        {
+            // This is precisely the fetch-time write-buffer advancement
+            // performed by Step, including completion on the boundary.
+            last = (Int32)clock;
+            if (delay > 0)
+            {
+                delay -= (Int32)clock;
+                if (delay <= 0)
+                {
+                    delay = 0;
+                    if (valid)
+                    {
+                        ram[pending & mask] = data;
+#if SNDBG_DEEP
+                        ++writes;
+#endif
+                    }
+                    valid = FALSE;
+                }
+            }
+            const Uint8 op = code[k];
+            const Uint8 n = op & 15;
+            if (op >= 0xd0) // only INC/DEC 0..11 admitted by validator
+            {
+                zs = (Uint16)(m_R[n] + (op < 0xe0 ? 1 : -1));
+                m_R[n] = zs;
+            }
+            else if (op == 0x3c)
+            {
+                zs = --m_R[12];
+            }
+            else if (op == 0x3d)
+            {
+                alt1 = TRUE;
+                b = FALSE;
+                remaining -= last;
+                continue;
+            }
+            else if (op >= 0x20 && op <= 0x2e)
+            {
+                sreg = dreg = n;
+                b = TRUE;
+                remaining -= last;
+                continue;
+            }
+            else if (op >= 0x30 && op <= 0x3b)
+            {
+                // Store source and address are read before draining.
+                const Uint16 addr = m_R[n];
+                Uint16 value = m_R[sreg];
+                m_LastRamAddr = addr;
+                if (delay > 0)
+                {
+                    last += delay;
+                    if (valid)
+                    {
+                        ram[pending & mask] = data;
+#if SNDBG_DEEP
+                        ++writes;
+#endif
+                    }
+                }
+                if (alt1)
+                {
+                    pending = bank | addr;
+                    data = (Uint8)value;
+                }
+                else
+                {
+                    pending = bank | (addr & 0xfffe);
+                    if (addr & 1) value = (Uint16)((value >> 8) | (value << 8));
+                    last += latency;
+                    ram[pending & mask] = (Uint8)value;
+#if SNDBG_DEEP
+                    ++writes;
+#endif
+                    ++pending;
+                    data = (Uint8)(value >> 8);
+                }
+                delay = latency;
+                valid = TRUE;
+            }
+            // NOP and stores preserve Z/S; every non-prefix clears ALT.
+            sreg = dreg = 0;
+            alt1 = alt2 = b = FALSE;
+            remaining -= last;
+        }
+        ++loops;
+    } while (loops < limit && remaining >= worst);
+
+    m_RamDelay = delay;
+    m_RamPendingAddr = pending;
+    m_RamPendingData = data;
+    m_RamBufValid = valid;
+    m_Sreg = sreg; m_Dreg = dreg;
+    m_bAlt1 = alt1; m_bAlt2 = alt2; m_bB = b;
+    SetZSfromWord(zs);
+    m_LastStepClocks = last;
+    const Uint32 retired = loops * width;
+#if SNDBG_LOG
+    m_Runaway += retired;
+    m_BlockInstructions += retired;
+    ++m_BlockRuns;
+    m_WideBlockInstructions += retired;
+    ++m_WideBlockRuns;
+    m_StoreBlockInstructions += retired;
+    ++m_StoreBlockRuns;
+#endif
+#if SNDBG_DEEP
+    m_Diag.Instructions += retired;
+    m_Diag.CurrentJobInstructions += retired;
+    if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
+        m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+    m_Diag.CacheHits += retired;
+    m_Diag.Branches += loops;
+    m_Diag.BranchesTaken += loops;
+    m_Diag.RamWrites += writes;
+    for (Uint32 k = 0; k < width; ++k) m_Profile.opcode[code[k]] += loops;
+#endif
+    return remaining;
+}
+
 // One interpreter loop, shared by normal slices and GO polling batches.
 Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
-    if (m_bGo)
+    if (remaining > 0 && m_bGo)
     {
 #if SNGSU_CACHED_BLOCKS
         // Check only at slice entry, not for every decoded opcode.
-        if ((m_Pipeline == 0xD1 || m_Pipeline == 0x3C) &&
-            m_R[13] == (Uint16)(m_R[15] - 1))
-            remaining = RunCachedLoop(remaining);
+        if (m_Pipeline == 0xD1 || m_Pipeline == 0x3C)
+        {
+            const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
+            if (distance == 1)
+            {
+                const Int32 before = remaining;
+                remaining = RunCachedLoop(remaining);
+                if (remaining == before && remaining >= 6 && m_R[12] != 1)
+                    remaining = RunCachedWideLoop(remaining);
+            }
+            else if (distance >= 2 && distance <= 7 && remaining >= 6)
+                remaining = RunCachedWideLoop(remaining);
+        }
 #endif
         while (remaining > 0)
         {
