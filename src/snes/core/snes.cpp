@@ -258,6 +258,7 @@ Uint32 g_DbgVideoRenderedFrames = 0;
 Uint32 g_DbgVideoSkippedFrames = 0;
 Uint32 g_DbgHostRefreshHz = 60;
 Uint32 g_DbgFrameReportCycles = 0;
+Uint32 g_DbgFrameCoreCycles = 0;
 Uint32 g_DbgSessionId = 0;
 Uint32 g_DbgObjEnabledLines = 0;
 Uint32 g_DbgObjOamRefs = 0;
@@ -3462,6 +3463,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	// --- timing: fecha o frame e resume a janela ---
 	{
 		Uint32 cyc = ProfCtrGetCycle() - g_TmgFrameStart;  // ciclos de emulacao deste frame
+        g_DbgFrameCoreCycles += cyc;
 		Uint32 uBudget = SnesDbgFrameBudget(g_DbgHostRefreshHz);
         if (m_bSuperFX) {
             GSUMotionWindow &w = g_GSUMotion[motion];

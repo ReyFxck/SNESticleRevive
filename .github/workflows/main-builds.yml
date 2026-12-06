@@ -127,10 +127,26 @@ jobs:
       - name: Build and validate packed ELF
         env:
           CI_BUILD_JOBS: ${{ vars.CI_BUILD_JOBS }}
+          CI_GSU_OPT_LEVEL: ${{ vars.CI_GSU_OPT_LEVEL }}
         shell: bash
         run: |
           ccache --zero-stats
           bash tools/ci/build-variant.sh "${{ matrix.variant }}"
+
+      - name: Collect native SuperFX and PPU assembly
+        id: ee_report
+        continue-on-error: true
+        run: bash tools/ci/report_superfx_ee.sh "${{ matrix.variant }}"
+
+      - name: Upload native assembly report
+        if: steps.ee_report.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Native-EE-${{ matrix.variant }}
+          path: ee-report/${{ matrix.variant }}/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Compiler cache statistics
         if: always()

@@ -100,6 +100,7 @@ void SNGSU::SetMemory(Uint8 *pRom, Uint32 uRomSize, Uint8 *pRam, Uint32 uRamSize
         }
     else
         memset(m_FastRomBank, 0, sizeof(m_FastRomBank));
+    BindProgramBank();
     UpdateRomBuffer();
 }
 
@@ -107,6 +108,7 @@ void SNGSU::SetVersion(Uint8 uVersion)
 {
     m_ConfigVCR = (uVersion == 0x01) ? 0x01 : 0x04;
     m_VCR = m_ConfigVCR;
+    BindProgramBank();
 }
 
 void SNGSU::Reset()
@@ -123,6 +125,7 @@ void SNGSU::Reset()
     m_PBR = 0; m_ROMBR = 0; m_RAMBR = 0;
     m_CFGR = 0; m_SCBR = 0; m_CLSR = 0; m_SCMR = 0;
     m_VCR = m_ConfigVCR;
+    BindProgramBank();
     m_CBR = 0;
     m_RomBuffer = 0; m_RomBufValid = FALSE;
     m_RomPendingBank = 0; m_RomPendingAddr = 0; m_RomDelay = 0;
@@ -215,6 +218,21 @@ Uint8 SNGSU::RomReadByte(Uint8 uBank, Uint16 uAddr) const
     // PS2; imagens homebrew de tamanho irregular conservam o fallback.
     if (!m_pRom || !m_uRomSize) return 0xFF;
     return m_pRom[off % m_uRomSize];
+}
+
+// Resolve the current program bank only when its mapping changes.
+// Cached instruction bytes remain independent of the underlying RAM contents.
+void SNGSU::BindProgramBank()
+{
+    m_CodeFast.base = NULL;
+    m_CodeFast.mask = 0;
+    if (m_PBR < 0x60 && m_pRomFast)
+        m_CodeFast = m_FastRomBank[m_PBR];
+    else if (m_pRamFast && IsProgramRamBank())
+    {
+        m_CodeFast.base = m_pRamFast + ((((Uint32)m_PBR & 1) << 16) & m_uRamMask);
+        m_CodeFast.mask = m_uRamMask & 0xffffu;
+    }
 }
 
 Uint8 SNGSU::ProgramReadByte(Uint16 uAddr) const
@@ -509,11 +527,7 @@ inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
         ++m_OutsideFetches;
 #endif
         nFetchClocks = 6 - (m_CLSR & 1);
-        const Uint8 bank = m_PBR;
-        if (bank < 0x60 && m_pRomFast)
-            return FastRomRead(bank, pc);
-        if (m_pRamFast && IsProgramRamBank())
-            return m_pRamFast[(((Uint32)(bank & 1) << 16) | pc) & m_uRamMask];
+        if (m_CodeFast.base) return m_CodeFast.base[pc & m_CodeFast.mask];
         return RawCodeRead(pc);
     }
     return CodeReadSlow(pc, offset, nFetchClocks);
@@ -617,16 +631,16 @@ inline Uint16 SNGSU::PipeWord()
     }
     const Uint16 next = (Uint16)(pc + 1);
     if (offset >= 512 && (Uint16)(next + 1 - m_CBR) >= 512 &&
-        !(m_RomDelay | m_RamDelay) && m_pRomFast && m_PBR < 0x60)
+        !(m_RomDelay | m_RamDelay) && m_CodeFast.base)
     {
         // The two new fetches cannot trigger a refill or a delayed
-        // write here. Read through the same bank mirror as CodeRead.
+        // write here. Read through the same program-bank mirror as CodeRead.
         const Uint8 lo = m_Pipeline;
         const Int32 clocks = 6 - (m_CLSR & 1);
         const Int32 first = m_PipelineFetchClocks;
         m_LastStepClocks += (first > 0 ? first : 0) + clocks;
-        const Uint8 hi = FastRomRead(m_PBR, next);
-        m_Pipeline = FastRomRead(m_PBR, (Uint16)(next + 1));
+        const Uint8 hi = m_CodeFast.base[next & m_CodeFast.mask];
+        m_Pipeline = m_CodeFast.base[(Uint16)(next + 1) & m_CodeFast.mask];
         m_PipelineFetchClocks = clocks;
         m_R[15] = (Uint16)(pc + 2);
 #if SNDBG_LOG
@@ -775,7 +789,7 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
         // esse chip adicional; a Game Pak RAM/bateria em $70-$71 nao e
         // protegida por BRAMR. Portanto, nao alterar m_pRam nem RAN aqui.
         break;
-    case 0x3034: m_PBR  = uData & 0x7F; FlushCodeCache(); break;
+    case 0x3034: m_PBR  = uData & 0x7F; BindProgramBank(); FlushCodeCache(); break;
     case 0x3037: m_CFGR = uData; break;
     case 0x3038: m_SCBR = uData; break;
     case 0x3039: m_CLSR = uData & 1; break;
@@ -1154,6 +1168,33 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::TryPairFetch(Int32 &remaining, Uint16 pc)
     return TRUE;
 }
 
+#if SNDBG_LOG
+__attribute__((cold,noinline)) void SNGSU::ReportWatchdog()
+{
+    // Desenvolvimento: uma captura curta e unica permite identificar o
+    // laço real caso algum jogo ainda alcance esta rede de seguranca.
+    // Em execucao correta nada e' impresso e nao existe custo de SIO.
+    if (!m_WatchdogReported)
+    {
+        m_WatchdogReported = TRUE;
+#if SNDBG_DEEP
+        SnesDbgRequestCapture(SNDBG_CAPTURE_CHIP);
+#endif
+        DLog("[gsu-watchdog] PBR=%02X PC=%04X CBR=%04X PIPE=%02X NEXT=%02X SFR=%02X%02X",
+             (unsigned)m_PBR, (unsigned)m_R[15], (unsigned)m_CBR,
+             (unsigned)m_Pipeline, (unsigned)RawCodeRead(m_R[15]),
+             (unsigned)SfrHigh(), (unsigned)SfrLow());
+        DLog("[gsu-watchdog] R0=%04X R1=%04X R2=%04X R3=%04X R4=%04X R5=%04X R6=%04X R7=%04X",
+             (unsigned)m_R[0], (unsigned)m_R[1], (unsigned)m_R[2], (unsigned)m_R[3],
+             (unsigned)m_R[4], (unsigned)m_R[5], (unsigned)m_R[6], (unsigned)m_R[7]);
+        DLog("[gsu-watchdog] R8=%04X R9=%04X R10=%04X R11=%04X R12=%04X R13=%04X R14=%04X R15=%04X",
+             (unsigned)m_R[8], (unsigned)m_R[9], (unsigned)m_R[10], (unsigned)m_R[11],
+             (unsigned)m_R[12], (unsigned)m_R[13], (unsigned)m_R[14], (unsigned)m_R[15]);
+    }
+    m_Diag.Watchdogs++;
+}
+#endif
+
 SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
 {
 #if SNDBG_DEEP
@@ -1172,30 +1213,8 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining)
     // RunCycles() already bounds each slice. A long-running guest program must
     // remain running: an instruction quota is not a hardware STOP or IRQ.
     // Keep the one-shot diagnostic without changing architectural state.
-    if (++m_Runaway == 2000001)
-    {
-        // Desenvolvimento: uma captura curta e unica permite identificar o
-        // laço real caso algum jogo ainda alcance esta rede de seguranca.
-        // Em execucao correta nada e' impresso e nao existe custo de SIO.
-        if (!m_WatchdogReported)
-        {
-            m_WatchdogReported = TRUE;
-#if SNDBG_DEEP
-            SnesDbgRequestCapture(SNDBG_CAPTURE_CHIP);
-#endif
-            DLog("[gsu-watchdog] PBR=%02X PC=%04X CBR=%04X PIPE=%02X NEXT=%02X SFR=%02X%02X",
-                 (unsigned)m_PBR, (unsigned)m_R[15], (unsigned)m_CBR,
-                 (unsigned)m_Pipeline, (unsigned)RawCodeRead(m_R[15]),
-                 (unsigned)SfrHigh(), (unsigned)SfrLow());
-            DLog("[gsu-watchdog] R0=%04X R1=%04X R2=%04X R3=%04X R4=%04X R5=%04X R6=%04X R7=%04X",
-                 (unsigned)m_R[0], (unsigned)m_R[1], (unsigned)m_R[2], (unsigned)m_R[3],
-                 (unsigned)m_R[4], (unsigned)m_R[5], (unsigned)m_R[6], (unsigned)m_R[7]);
-            DLog("[gsu-watchdog] R8=%04X R9=%04X R10=%04X R11=%04X R12=%04X R13=%04X R14=%04X R15=%04X",
-                 (unsigned)m_R[8], (unsigned)m_R[9], (unsigned)m_R[10], (unsigned)m_R[11],
-                 (unsigned)m_R[12], (unsigned)m_R[13], (unsigned)m_R[14], (unsigned)m_R[15]);
-        }
-        m_Diag.Watchdogs++;
-    }
+    if (__builtin_expect(++m_Runaway == 2000001, 0))
+        ReportWatchdog();
 #endif
 
     // Pipeline de um byte do GSU: executa o byte que ja estava prebuscado e
@@ -1573,6 +1592,7 @@ dispatch:
 #endif
         if (m_bAlt1) {                         // LJMP: R15=Rsreg, PBR=Rn
             m_PBR = (Uint8)(m_R[n] & 0x7F);
+            BindProgramBank();
             m_R[15] = m_R[m_Sreg];
             m_CBR = (Uint16)(m_R[15] & 0xFFF0);
             FlushCodeCache();

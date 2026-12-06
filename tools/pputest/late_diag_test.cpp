@@ -13,5 +13,13 @@ int main() {
     assert(d.Late==5 && d.WorkOver==3 && d.WorkUnder==2);
     assert(d.ReportCross==1 && d.IRQMultiple==3 && d.IRQInvalid==1);
     assert(d.ReportTotal==133 && d.ReportMax==102);
+    MainLoopLateDiagT a = {};
+    a.Add(200,100,140,3,2,115); // core alone already exceeds deadline
+    a.Add(200,100,140,3,2,95); // frontend crosses the deadline
+    a.Add(200,100,105,8,2,95); // report crosses the deadline
+    a.Add(200,100,100,0,2,80); // work under deadline
+    a.Add(200,100,110,20,2,100); // inconsistent nesting
+    assert(a.CoreOver==1 && a.FrontOver==1 && a.CoreInvalid==1);
+    assert(a.ReportCross==2 && a.WorkUnder==1);
     std::puts("Paired cadence diagnostic: PASS");
 }

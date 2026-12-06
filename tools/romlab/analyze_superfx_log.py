@@ -63,6 +63,26 @@ def analyze(log):
                       f"{core/n:12.1f} {gsu/n:12.1f} {ppu/n:12.1f} "
                       f"{ops/n:12.1f} {outside/n:12.1f} {fills/n:12.1f}")
         print("Direction held does not guarantee that the ship moved; menus and cutscenes are included.")
+    attribution = [tuple(map(int, row)) for row in re.findall(
+        r"\[ps2-late-attribution\] session=\d+ intervals=(\d+) core-over=(\d+) frontend-cross=(\d+) invalid=(\d+)", log)]
+    if attribution:
+        n, core, front, invalid = sum_tuples(attribution)
+        print(f"Host deadline attribution: {n:,} intervals, core alone over={core:,}, "
+              f"frontend crossed budget={front:,}, invalid nesting={invalid:,}")
+    # Only compare direction-held and neutral frames within the same 120-frame
+    # reporting window. Cross-scene averages can reverse the result.
+    if len(motion.get(0, [])) == len(motion.get(1, [])):
+        paired = [(a, b) for a, b in zip(motion.get(0, []), motion.get(1, []))
+                  if a[0] and b[0]]
+        if paired:
+            n = sum(b[0] for _, b in paired)
+            core_neutral = sum(a[3] / a[0] * b[0] for a, b in paired)
+            core_held = sum(b[3] for _, b in paired)
+            gsu_neutral = sum(a[4] / a[0] * b[0] for a, b in paired)
+            gsu_held = sum(b[4] for _, b in paired)
+            print(f"Same-window direction comparison: {len(paired)} windows, {n} held frames; "
+                  f"core held/neutral={core_held/max(core_neutral,1):.3f}, "
+                  f"GSU held/neutral={gsu_held/max(gsu_neutral,1):.3f}")
     raw_ops = collections.Counter()
     fetch_samples = re.findall(r"\[snes-gsu-fetch-sample\] outside=(\d+) fill=(\d+) top=([^\n]+)", log)
     if fetch_samples:

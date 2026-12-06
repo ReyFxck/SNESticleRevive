@@ -190,6 +190,7 @@ extern Uint32 g_DbgVideoRenderedFrames;
 extern Uint32 g_DbgVideoSkippedFrames;
 extern Uint32 g_DbgHostRefreshHz;
 extern Uint32 g_DbgFrameReportCycles;
+extern Uint32 g_DbgFrameCoreCycles;
 extern Uint32 g_DbgSessionId;
 extern Uint32 g_DbgObjEnabledLines;
 extern Uint32 g_DbgObjOamRefs;

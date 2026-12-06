@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Keep native EE evidence separate from the downloadable packed ELF.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+variant=${1:?usage: report_superfx_ee.sh release|diag1|diag2}
+case "$variant" in release|diag1|diag2) ;; *) exit 2;; esac
+build="$PWD/build/ci-$variant"
+out="$PWD/ee-report/$variant"
+mkdir -p "$out"
+pick() {
+    for name in "mips64r5900el-ps2-elf-$1" "ee-$1"; do
+        if command -v "$name" >/dev/null 2>&1; then command -v "$name"; return; fi
+        if [[ -x "${PS2DEV:-/nonexistent}/ee/bin/$name" ]]; then
+            echo "$PS2DEV/ee/bin/$name"; return
+        fi
+    done
+    echo "EE $1 not found" >&2
+    return 1
+}
+cxx=$(pick g++)
+objdump=$(pick objdump)
+nm=$(pick nm)
+size=$(pick size)
+obj="$build/snes/core/sngsu.o"
+test -s "$obj"
+{
+    git rev-parse HEAD
+    "$cxx" --version
+    "$objdump" --version
+    "$size" -A "$obj"
+} > "$out/toolchain.txt"
+cp "$build/.meta/compile-mode.txt" "$out/compile-mode.txt"
+"$objdump" -drC "$obj" > "$out/sngsu-disassembly.txt"
+"$nm" -S --size-sort -C "$obj" > "$out/sngsu-symbols.txt"
+# Include scheduler and compositor assembly without enlarging the release ELF.
+for part in snes/core/snes snes/ppu/snppurender8; do
+    "$objdump" -drC "$build/$part.o" > "$out/${part##*/}-disassembly.txt"
+done
+test -s "$out/sngsu-disassembly.txt"

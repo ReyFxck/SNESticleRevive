@@ -8,6 +8,7 @@ CXX=${CXX:-c++}
 SANITIZE=${ROMLAB_SANITIZE:-0}
 DIAGNOSTICS=${ROMLAB_DIAGNOSTICS:-0}
 GSU_BLOCKS=${ROMLAB_GSU_BLOCKS:-1}
+GSU_OPT_LEVEL=${ROMLAB_GSU_OPT_LEVEL:-2}
 BG_CACHE=${ROMLAB_BG_CACHE:-1}
 BG_CACHE_OPT=${ROMLAB_BG_CACHE_OPT:-1}
 BG_CACHE_MODE2_NORMAL=${ROMLAB_BG_CACHE_MODE2_NORMAL:-1}
@@ -23,6 +24,9 @@ if [[ "$BG_CACHE" != 0 && "$BG_CACHE" != 1 ]]; then
 fi
 if [[ ! "$BG_CACHE_OPT" =~ ^[01]$ || ! "$BG_CACHE_MODE2_NORMAL" =~ ^[01]$ ]]; then
     echo "Mode 2 cache options must be 0 or 1" >&2; exit 2
+fi
+if [[ ! "$GSU_OPT_LEVEL" =~ ^[23]$ ]]; then
+    echo "ROMLAB_GSU_OPT_LEVEL must be 2 or 3" >&2; exit 2
 fi
 if [[ "$GSU_BLOCKS" != 0 && "$GSU_BLOCKS" != 1 ]]; then
     echo "ROMLAB_GSU_BLOCKS must be 0 or 1" >&2
@@ -196,7 +200,11 @@ done
 
 for source in "${CPP_SOURCES[@]}"; do
     object="$BUILD/${source//\//_}.o"
-    launch "$CXX" "${CXXFLAGS[@]}" "${DEFS[@]}" "${INCLUDES[@]}" \
+    extra_flags=()
+    if [[ "$source" == src/snes/core/sngsu.cpp && "$SANITIZE" == 0 ]]; then
+        extra_flags+=("-O$GSU_OPT_LEVEL")
+    fi
+    launch "$CXX" "${CXXFLAGS[@]}" "${extra_flags[@]}" "${DEFS[@]}" "${INCLUDES[@]}" \
         -c "$ROOT/$source" -o "$object"
     OBJECTS+=("$object")
 done

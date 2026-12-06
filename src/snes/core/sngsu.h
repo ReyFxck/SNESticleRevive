@@ -30,6 +30,7 @@
 #ifndef _SNGSU_H
 #define _SNGSU_H
 #define SNGSU_LAZY_ZS 1
+#define SNGSU_BOUND_CODE 1
 #ifndef SNGSU_CACHED_BLOCKS
 #define SNGSU_CACHED_BLOCKS 1
 #endif
@@ -330,6 +331,7 @@ private:
     // address masks retain LoROM/HiROM and tiny power-of-two mirrors.
     struct FastRomBank { const Uint8 *base; Uint32 mask; };
     FastRomBank m_FastRomBank[96];
+    FastRomBank m_CodeFast; // current PBR binding, not part of guest state
 #if SNGSU_CACHED_BLOCKS
     // Host-only cached trace metadata; byte key is checked on every use.
     struct CachedTrace {
@@ -380,6 +382,7 @@ private:
     }
     Uint8  RomReadByte(Uint8 uBank, Uint16 uAddr) const; // ROMBR: somente bancos Game Pak ROM
     Bool IsProgramRamBank() const { return m_VCR == 0x01 ? (m_PBR >= 0x60 && m_PBR <= 0x7D) : (m_PBR == 0x70 || m_PBR == 0x71); }
+    void   BindProgramBank();
     Uint8  ProgramReadByte(Uint16 uAddr) const;          // PBR: ROM ou RAM conforme revisao do chip
     Uint8  RamReadByte(Uint32 uAddr) const;
     void   RamWriteByte(Uint32 uAddr, Uint8 v);
@@ -416,6 +419,9 @@ private:
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
     Bool   TryPairFetch(Int32 &remaining, Uint16 pc);
+#if SNDBG_LOG
+    void ReportWatchdog();
+#endif
     Bool   Step(Int32 &remaining);           // executes one or more clock-bounded opcodes; false only on STOP
 };
 

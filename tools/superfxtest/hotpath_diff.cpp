@@ -93,6 +93,9 @@ static void compareFixture()
         g.m_R[15] = (Uint16)(0x8000 + (next() & 0x1ff));
         g.m_CBR = trial == 3 ? 0 : 0x8000;
         g.m_PBR = (Uint8)(trial == 2 ? 0x70 : (next() & 0x7f));
+#if SNGSU_BOUND_CODE
+        g.BindProgramBank();
+#endif
         g.m_CacheValid = next();
         for (auto &v : g.m_Cache) v = (Uint8)next();
         g.m_bGo = TRUE;
@@ -213,6 +216,9 @@ static void compareOperandEdges()
         g.m_CBR = 0xfff0;
         g.m_R[15] = (Uint16)(g.m_CBR + off);
         g.m_PBR = (Uint8)bank;
+#if SNGSU_BOUND_CODE
+        g.BindProgramBank();
+#endif
         g.m_CacheValid = valid;
         for (auto &v : g.m_Cache) v = (Uint8)next();
         for (unsigned i = 0; i < 15; ++i) g.m_R[i] = (Uint16)next();
@@ -626,6 +632,9 @@ static void compareRomBankEdges()
         for (unsigned addr : {0u,1u,0x7ffeu,0x7fffu,0x8000u,0x8001u,0xfffeu,0xffffu})
         {
             g.m_PBR = bank;
+#if SNGSU_BOUND_CODE
+            g.BindProgramBank();
+#endif
             Uint8 code = g.RawCodeRead(addr);
             Uint8 data = g.RomReadByte(bank, addr);
             digest(&code, 1); digest(&data, 1);
@@ -633,6 +642,52 @@ static void compareRomBankEdges()
         }
     }
     printf("ROM bank edges: %u cases, %016llx\n", count, (unsigned long long)hash);
+}
+
+// Exercise the actual byte fetch after public PBR and revision writes,
+// not merely the raw reference mapping. Bank switches must invalidate the
+// host binding but must not invent a guest cache fill or change fetch timing.
+static void compareProgramBinding()
+{
+    static Uint8 rom[0x20000], ram[0x20000];
+    for (auto &v : rom) v = (Uint8)next();
+    for (auto &v : ram) v = (Uint8)next();
+    SNGSU g;
+    unsigned cases = 0;
+    for (unsigned romSize : {0u, 1u, 17u, 0x8000u, 0x20000u})
+    for (unsigned ramSize : {0u, 1u, 17u, 0x8000u, 0x10000u, 0x20000u})
+    {
+        g.SetMemory(romSize ? rom : NULL, romSize, ramSize ? ram : NULL, ramSize);
+        g.Reset();
+        for (unsigned revision : {1u, 4u})
+        {
+            g.SetVersion(revision); // also changes RAM decoding
+            for (unsigned bank = 0; bank < 128; ++bank)
+            for (unsigned addr : {0u, 0x7fffu, 0x8000u, 0xffffu})
+            for (unsigned speed : {0u, 1u})
+            {
+                g.WriteReg(0x3034, bank);
+                g.WriteReg(0x3039, speed);
+                g.m_CBR = (Uint16)((addr + 0x1000u) & 0xfff0u);
+                g.m_R[15] = addr;
+                g.m_Pipeline = 1; // NOP, retire exactly one instruction
+                g.m_PipelineFetchClocks = 2 - speed;
+                g.m_bGo = TRUE;
+                const Uint8 expected = g.RawCodeRead(addr);
+                g.Run(1);
+                if (g.m_Pipeline != expected || g.m_PipelineFetchClocks != (Int32)(6-speed) ||
+                    g.m_R[15] != (Uint16)(addr+1) || g.m_CacheValid)
+                {
+                    fprintf(stderr, "PBR binding mismatch bank=%02x addr=%04x rev=%u rom=%u ram=%u\n",
+                            bank, addr, revision, romSize, ramSize);
+                    exit(1);
+                }
+                digest(&g.m_Pipeline, sizeof(g.m_Pipeline));
+                ++cases;
+            }
+        }
+    }
+    printf("Program bank binding: %u cases, %016llx\n", cases, (unsigned long long)hash);
 }
 
 static void benchmark()
@@ -696,6 +751,6 @@ static void benchmark()
 }
 int main(int argc, char **)
 {
-    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); }
+    if (argc == 1) { compareFixture(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
 }

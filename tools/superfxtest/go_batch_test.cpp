@@ -54,6 +54,9 @@ int main()
         a.m_CBR = 0x8000;
         for (int i = 0; i < 15; ++i) a.m_R[i] = (Uint16)rnd();
         a.m_PBR = n % 8 == 0 ? 0x70 : 0;
+#if SNGSU_BOUND_CODE
+        a.BindProgramBank();
+#endif
         a.m_bGo = TRUE;
         a.m_PipelineFetchClocks = 1 + rnd() % 6;
         a.m_RomPendingBank = 0;
@@ -75,6 +78,9 @@ int main()
         memcpy(&b, &a, sizeof(a));
         b.m_pRam = other;
         b.m_pRamFast = a.m_pRamFast ? other : NULL;
+#if SNGSU_BOUND_CODE
+        b.BindProgramBank();
+#endif
         // Include odd clock boundaries to verify the half-cycle carry.
         const Int32 periods[3] = {24 + (Int32)(rnd() % 9),
                                   12 + (Int32)(rnd() % 9),

@@ -195,6 +195,7 @@ Bool MainLoopProcess()
 #if SNDBG_LOG
     const Uint32 uStartVR = (Uint32)TestVRstart();
     g_DbgFrameReportCycles = 0;
+    g_DbgFrameCoreCycles = 0;
 #endif
 #if SNES_TARGET_PROFILE
     if (SnesTargetProfileIsEnabled())
@@ -536,7 +537,7 @@ Bool MainLoopProcess()
     struct CadenceWindowT
     {
         Uint32 Session, HostHz, PrevStart, PrevLoop, HavePrev;
-        Uint32 PrevWork, PrevReport, PrevVR;
+        Uint32 PrevWork, PrevReport, PrevVR, PrevCore;
         MainLoopLateDiagT Late;
         Uint32 Count, Max, Over105, Over150;
         Uint64 Total, Tail;
@@ -594,7 +595,7 @@ Bool MainLoopProcess()
             const Uint32 budget = PROFCTR_COUNT_HZ / cadence.HostHz;
             cadence.Total += interval;
             cadence.Late.Add(interval, budget, cadence.PrevWork,
-                cadence.PrevReport, uStartVR - cadence.PrevVR);
+                cadence.PrevReport, uStartVR - cadence.PrevVR, cadence.PrevCore);
             if (interval > cadence.PrevLoop)
                 cadence.Tail += interval - cadence.PrevLoop;
             if (interval > cadence.Max) cadence.Max = interval;
@@ -615,6 +616,10 @@ Bool MainLoopProcess()
                     (unsigned)cadence.Late.IRQMultiple, (unsigned)cadence.Late.IRQInvalid,
                     (unsigned)(cadence.Late.ReportTotal / cadence.Count),
                     (unsigned)cadence.Late.ReportMax);
+                DLog("[ps2-late-attribution] session=%u intervals=%u core-over=%u frontend-cross=%u invalid=%u",
+                    (unsigned)cadence.Session, (unsigned)cadence.Count,
+                    (unsigned)cadence.Late.CoreOver, (unsigned)cadence.Late.FrontOver,
+                    (unsigned)cadence.Late.CoreInvalid);
                 memset(&cadence.Late, 0, sizeof(cadence.Late));
                 cadence.Count = cadence.Max = cadence.Over105 = cadence.Over150 = 0;
                 cadence.Total = cadence.Tail = 0;
@@ -624,6 +629,7 @@ Bool MainLoopProcess()
         cadence.PrevLoop = uLoop;
         cadence.PrevWork = uWork;
         cadence.PrevReport = g_DbgFrameReportCycles;
+        cadence.PrevCore = g_DbgFrameCoreCycles;
         cadence.PrevVR = uStartVR;
         cadence.HavePrev = 1;
         if (!window.nFrames || uWork < window.uMinWork) window.uMinWork = uWork;

@@ -81,6 +81,15 @@ SNGSU_CACHED_BLOCKS ?= 1
 ifeq ($(filter $(SNGSU_CACHED_BLOCKS),0 1),)
 $(error SNGSU_CACHED_BLOCKS must be 0 or 1)
 endif
+# Localized compiler experiment: preserve the normal safety flags and
+# leave every other translation unit at its established optimization level.
+SNGSU_OPT_LEVEL ?= 2
+ifneq ($(words $(SNGSU_OPT_LEVEL)),1)
+$(error SNGSU_OPT_LEVEL must be 2 or 3)
+endif
+ifneq ($(filter 2 3,$(SNGSU_OPT_LEVEL)),$(SNGSU_OPT_LEVEL))
+$(error SNGSU_OPT_LEVEL must be 2 or 3)
+endif
 SNES_DIAGNOSTICS ?= 0
 ifneq ($(filter 0 1 2,$(SNES_DIAGNOSTICS)),$(SNES_DIAGNOSTICS))
 $(error SNES_DIAGNOSTICS must be 0, 1 or 2)
@@ -741,7 +750,7 @@ FORCE_COMPILE_MODE:
 
 $(BUILD_CONFIG_FILE): FORCE_COMPILE_MODE | $(OBJ_DIR)
 	@mkdir -p "$(BUILD_META_DIR)"; \
-	mode='CC=$(EE_CC) CXX=$(EE_CXX) APP_VERSION=$(APP_VERSION) CFLAGS=$(CFLAGS) CXXFLAGS=$(CXXFLAGS) INCS=$(INCS) LIBDIRS=$(LIBDIRS) LIBS=$(LIBS) SRCS=$(SRCS) MESENCE_FLAGS=$(MESENCE_FLAGS) DEPFLAGS=$(DEPFLAGS)'; \
+	mode='CC=$(EE_CC) CXX=$(EE_CXX) SNGSU_OPT_LEVEL=$(SNGSU_OPT_LEVEL) APP_VERSION=$(APP_VERSION) CFLAGS=$(CFLAGS) CXXFLAGS=$(CXXFLAGS) INCS=$(INCS) LIBDIRS=$(LIBDIRS) LIBS=$(LIBS) SRCS=$(SRCS) MESENCE_FLAGS=$(MESENCE_FLAGS) DEPFLAGS=$(DEPFLAGS)'; \
 	if [ ! -f "$@" ] || [ "$$(cat "$@")" != "$$mode" ]; then \
 		printf '%s\n' "$$mode" > "$@"; \
 	fi
@@ -1371,6 +1380,10 @@ iso-build-image:
 	fi
 
 # ---- /ISO ----
+
+# Keep the SuperFX optimization level isolated from the rest of the emulator.
+$(OBJ_DIR)/snes/core/sngsu.o: src/snes/core/sngsu.cpp | $(OBJ_DIR)
+	$(call RUN_COMPILE,CXX,$<,$(COMPILER_LAUNCHER) $(EE_CXX) $(CXXFLAGS) $(DEPFLAGS) -O$(SNGSU_OPT_LEVEL) $(INCS) -c "$<" -o "$@")
 
 # GCC 15.2 -O2 corrompe asm 128-bit do _MixChannel (audio direito quebrado).
 # Fix do hugorsgarcia/PS2SNESticle (PORTING.md Bug 7).

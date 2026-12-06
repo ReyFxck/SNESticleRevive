@@ -25,7 +25,7 @@ start=$SECONDS
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
 make -j"$jobs" --output-sync=target OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}" strip \
     SNES_DIAGNOSTICS="$diagnostics" SNES_VU0_SHADOW=0 PS2_BOOT_RECOVERY=0 \
-    SNES_TARGET_PROFILE="$target_profile" PROFILE=0 PACK=0
+    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="${CI_GSU_OPT_LEVEL:-2}" PROFILE=0 PACK=0
 
 echo "[ci] compile/link/strip: $((SECONDS-start))s"
 make OBJ_DIR="$build_dir" COLOR=0 JOBS="$jobs" build-summary
