@@ -41,6 +41,9 @@ int32_t nibble(int32_t v) { return asr(int64_t(s16(v)) * 1365, 16) & 15; }
 
 void Dsp4::reset() {
 	m = State{};
+#if defined(SNDBG_LOG) && SNDBG_LOG
+    debug = DebugCounters{};
+#endif
 	m.dr = 0xffff;
 }
 
@@ -67,6 +70,9 @@ uint8_t Dsp4::readData() {
 void Dsp4::writeWord(uint16_t word) {
 	if(!m.busy) return start(word);
 	if(!m.want) {  // a write where an output is due: the output is skipped
+#if defined(SNDBG_LOG) && SNDBG_LOG
+        ++debug.writeWhileOutput;
+#endif
 		m.dr = m.out;
 		return step();
 	}
@@ -78,6 +84,9 @@ void Dsp4::writeWord(uint16_t word) {
 uint16_t Dsp4::readWord() {
 	if(!m.busy) return uint16_t(m.dr);
 	if(m.want) {  // a read where an input is due: the data register's word is that input
+#if defined(SNDBG_LOG) && SNDBG_LOG
+        ++debug.readWhileInput;
+#endif
 		m.in = m.dr;
 		step();
 		return uint16_t(m.dr);
@@ -91,6 +100,9 @@ uint16_t Dsp4::readWord() {
 void Dsp4::start(uint16_t word) {
 	int32_t c = word & 0xff;
 	if(c >= 0x20) c = 0x10 | (c & 0x0f);
+#if defined(SNDBG_LOG) && SNDBG_LOG
+    ++debug.commands[c];
+#endif
 	switch(c) {
 	case 0x00: case 0x01: case 0x03: case 0x06: case 0x07: case 0x08: case 0x09: case 0x0a:
 	case 0x0b: case 0x11: case 0x14:
@@ -100,6 +112,9 @@ void Dsp4::start(uint16_t word) {
 		step();
 		return;
 	default:  // not measured (the game doesn't use it): taken as doing nothing
+#if defined(SNDBG_LOG) && SNDBG_LOG
+        ++debug.unknown;
+#endif
 		return;
 	}
 }

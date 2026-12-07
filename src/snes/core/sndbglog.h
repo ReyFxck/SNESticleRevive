@@ -229,6 +229,8 @@ extern Uint32 g_DbgDMACGRAMBytes;
 extern Uint32 g_DbgDMAOtherBytes;
 extern Uint32 g_DbgDMAWraps;
 extern Uint32 g_DbgDMAMaxBytes;
+extern Uint32 g_DbgDMALargeCGRAMStarts;
+extern Uint32 g_DbgDMAFixedTrapBytes;
 extern Uint32 g_DbgDMAModes[8];
 extern Uint32 g_DbgHDMAScrollBytes;
 extern Uint32 g_DbgHDMACGRAMBytes;

@@ -296,6 +296,8 @@ Uint32 g_DbgDMACGRAMBytes = 0;
 Uint32 g_DbgDMAOtherBytes = 0;
 Uint32 g_DbgDMAWraps = 0;
 Uint32 g_DbgDMAMaxBytes = 0;
+Uint32 g_DbgDMALargeCGRAMStarts = 0;
+Uint32 g_DbgDMAFixedTrapBytes = 0;
 Uint32 g_DbgDMAModes[8] = {0,0,0,0,0,0,0,0};
 Uint32 g_DbgHDMAScrollBytes = 0;
 Uint32 g_DbgHDMACGRAMBytes = 0;
@@ -519,6 +521,8 @@ static void SnesDbgResetWindow(void)
 	g_DbgDMAOtherBytes = 0;
 	g_DbgDMAWraps = 0;
 	g_DbgDMAMaxBytes = 0;
+	g_DbgDMALargeCGRAMStarts = 0;
+	g_DbgDMAFixedTrapBytes = 0;
 	memset(g_DbgDMAModes, 0, sizeof(g_DbgDMAModes));
 	g_DbgHDMAScrollBytes = 0;
 	g_DbgHDMACGRAMBytes = 0;
@@ -3802,6 +3806,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned long long)g_TmgDSP4Ticks,
                     (unsigned)(g_TmgDSP4Ticks * 64u / g_TmgWinFrames),
                     (unsigned)m_DSP4.ReadStatus(0));
+            if (m_pDsp == &m_DSP4)
+                m_DSP4.ReportDebug();
             DLog("[snes-ppu-stage] schema=%s pct sync/info/off/map/chr/main/sub/cmath=%u/%u/%u/%u/%u/%u/%u/%u",
 				SNDBG_SCHEMA,
 				(unsigned)pPPUSync, (unsigned)pBGInfo,
@@ -3995,6 +4001,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgPPUSyncCalls, (unsigned)g_DbgPPURenderLines,
 				(unsigned)g_DbgDMAStarts, (unsigned)g_DbgDMAReadBytes,
 				(unsigned)g_DbgDMAWraps, (unsigned)g_DbgDMAMaxBytes);
+            DLog("[snes-dma-source] large-cgram-starts=%u fixed-trap-bytes=%u",
+                (unsigned)g_DbgDMALargeCGRAMStarts, (unsigned)g_DbgDMAFixedTrapBytes);
 			DLog("[snes-dma] bytes oam/vram/cgram/other=%u/%u/%u/%u modes=%u/%u/%u/%u/%u/%u/%u/%u",
 				(unsigned)g_DbgDMAOAMBytes, (unsigned)g_DbgDMAVRAMBytes,
 				(unsigned)g_DbgDMACGRAMBytes, (unsigned)g_DbgDMAOtherBytes,

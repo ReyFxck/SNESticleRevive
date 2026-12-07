@@ -12,6 +12,9 @@ public:
     void WriteData(Uint32 addr, Uint8 data);
     Uint8 ReadData(Uint32 addr);
     Uint8 ReadStatus(Uint32 addr);
+#if defined(SNDBG_LOG) && SNDBG_LOG
+    void ReportDebug();
+#endif
 private:
     dsp4::Dsp4 chip;
 };

@@ -816,6 +816,38 @@ static bool CheckDSP4Bus()
         read()!=0xffff) return false;
     write(0); write(100); write(3);
     if (read()!=300 || read()!=0) return false;
+    // A fixed A-bus address can be a streaming cartridge register, not
+    // a constant. Transfer a full multiply result to CGRAM using the real
+    // MDMA controller and DSP-4 mapping, including both fixed-address modes.
+    for (unsigned mode : {0x08u, 0x0au, 0x0eu, 0x18u, 0x1au, 0x1eu})
+    {
+        write(0); write(0x1234); write(0x0102);
+        SnesPPU *ppu = system.GetPPU();
+        ppu->Write8(0x2100, 0x80);
+        ppu->Write8(0x2121, 0);
+        SnesDMAC dma;
+        dma.SetCPU(cpu);
+        dma.SetPPU(ppu);
+        dma.SetVideoLine(225);
+        dma.Write8(0,0,Uint8(mode));
+        dma.Write8(0,1,0x22);
+        dma.Write8(0,2,0);
+        dma.Write8(0,3,0x80);
+        dma.Write8(0,4,0x30);
+        dma.Write8(0,5,4);
+        dma.Write8(0,6,0);
+        cpu->Cycles = 1000;
+        dma.SetMDMAEnable(1);
+        dma.ProcessMDMA();
+        const Uint32 product = 0x1234u * 0x0102u;
+        if (dma.GetMDMAEnable() || ppu->GetCGData()[0] != (product & 0x7fffu) ||
+            ppu->GetCGData()[1] != ((product >> 16) & 0x7fffu)) {
+            fprintf(stderr, "DSP-4 fixed DMA mode %02X: CGRAM %04X/%04X\n",
+                    mode, ppu->GetCGData()[0], ppu->GetCGData()[1]);
+            return false;
+        }
+    }
+    puts("DSP-4 fixed-address DMA stream into CGRAM: PASS");
     // SR writes are ignored; changing cartridge clears partial commands.
     SNCPUWrite8(cpu,0x30ffff,0x99);
     if (SNCPURead8(cpu,0xbfc000)!=0x80) return false;

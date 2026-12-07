@@ -8,3 +8,17 @@ void SNDSP4::Reset() { chip.reset(); }
 void SNDSP4::WriteData(Uint32, Uint8 data) { chip.writeData(data); }
 Uint8 SNDSP4::ReadData(Uint32) { return chip.readData(); }
 Uint8 SNDSP4::ReadStatus(Uint32) { return chip.readStatus(); }
+
+#if defined(SNDBG_LOG) && SNDBG_LOG
+#include "sndbglog.h"
+void SNDSP4::ReportDebug()
+{
+    const auto d = chip.takeDebugCounters();
+    DLog("[snes-dsp4-protocol] cmd00/01/03/06/07/08/09/0A/0B/11/14=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u unknown=%u read-while-input=%u write-while-output=%u",
+        (unsigned)d.commands[0], (unsigned)d.commands[1], (unsigned)d.commands[3],
+        (unsigned)d.commands[6], (unsigned)d.commands[7], (unsigned)d.commands[8],
+        (unsigned)d.commands[9], (unsigned)d.commands[10], (unsigned)d.commands[11],
+        (unsigned)d.commands[17], (unsigned)d.commands[20], (unsigned)d.unknown,
+        (unsigned)d.readWhileInput, (unsigned)d.writeWhileOutput);
+}
+#endif

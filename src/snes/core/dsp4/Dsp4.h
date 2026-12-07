@@ -69,6 +69,19 @@ private:
 	void entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int32_t tile);
 	void addSprite(int32_t x, bool big);
 
+#if defined(SNDBG_LOG) && SNDBG_LOG
+public:
+    struct DebugCounters {
+        uint32_t commands[32], unknown, readWhileInput, writeWhileOutput;
+    };
+    DebugCounters takeDebugCounters() {
+        DebugCounters result = debug;
+        debug = DebugCounters{};
+        return result;
+    }
+private:
+    DebugCounters debug{};
+#endif
 	State m{};
 };
 

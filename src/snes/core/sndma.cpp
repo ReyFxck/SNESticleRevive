@@ -454,6 +454,17 @@ void SnesDMAC::SetMDMAEnable(Uint8 uData)
 
 		g_DbgDMAStarts++;
 		g_DbgDMAModes[uMode]++;
+		/* The normal racing palette upload is at most 512 bytes. Capture
+		   oversized requests without printing every transfer or changing it.
+		   Report only the first four requests per diagnostic window. */
+		if (pChan->bbadx == 0x22 && uBytes > 512u &&
+		    (++g_DbgDMALargeCGRAMStarts <= 4u))
+			DLog("[snes-dma-large] pc=%06X line=%u ch=%u dmap=%02X src=%02X:%04X count=%u raw-das=%04X cgadd=%04X hdmamask=%02X",
+				(unsigned)m_pCPU->Regs.rPC, (unsigned)m_uVideoLine,
+				(unsigned)uChan, (unsigned)pChan->dmapx,
+				(unsigned)pChan->a1bx, (unsigned)pChan->a1tx,
+				(unsigned)uBytes, (unsigned)pChan->dasx,
+				(unsigned)m_pPPU->GetRegs()->cgadd.w, (unsigned)m_HDMAEnable);
 		if (uBytes > g_DbgDMAMaxBytes)
 			g_DbgDMAMaxBytes = uBytes;
 
@@ -844,6 +855,20 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
 					? TRUE : FALSE;
 			if (bSystemBank && uLow >= 0x1F00 && uLow <= 0x4500)
 				bExactBus = TRUE;
+
+			/* A fixed address is not necessarily a constant byte. Cartridge
+			   registers (notably DSP-4 DR) advance on EACH bus read. The
+			   buffered memset path is valid only for direct mapped memory.
+			   Preserve byte-by-byte bus order and timing for trapped sources. */
+			const Uint32 uStepMode = (pChan->dmapx >> 3) & 3;
+			if ((uStepMode & 1u) &&
+			    !m_pCPU->Bank[((uBank << 16) | uLow) >> SNCPU_BANK_SHIFT].pMem)
+            {
+                bExactBus = TRUE;
+#if SNDBG_LOG
+                if (!bSA1CC1) g_DbgDMAFixedTrapBytes += (Uint32)nBytes;
+#endif
+            }
 
 			if (bExactBus && !bSA1CC1)
 			{
