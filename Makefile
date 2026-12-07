@@ -542,6 +542,7 @@ SRCS := \
 	src/snes/core/sndsp1.cpp \
 	src/snes/core/sndsp2.cpp \
 	src/snes/core/sndsp4.cpp \
+	src/snes/core/dsp4/Dsp4.cpp \
 	src/snes/core/sngsu.cpp \
 	src/snes/core/snsa1.cpp \
 	src/snes/core/snobc1.cpp \

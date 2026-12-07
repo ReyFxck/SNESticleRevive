@@ -794,36 +794,37 @@ static bool CheckDSP4Bus()
         !(rom.m_Flags & SNROM_FLAG_DSP4)) return false;
     SnesSystem system;
     system.SetSnesRom(&rom);
-    Uint8 fw[SNDSP4::FirmwareBytes] = {};
-    // LD DR=1234; JRQM self; LD DR=5678; JRQM self; LJMP 0.
-    const Uint32 ops[] = {0xc48d06, 0x97c004, 0xd59e06, 0x97c00c, 0xa00000};
-    for (unsigned n=0;n<sizeof(ops)/sizeof(ops[0]);++n)
-        for (unsigned b=0;b<3;++b) fw[n*3+b] = Uint8(ops[n]>>(8*b));
-    if (!system.LoadDSP4Firmware(fw,sizeof(fw))) return false;
     system.Reset();
     SNCpuT *cpu = system.GetCpu();
-    SNCPUConsumeCycles(cpu, 100);
-    if (SNCPURead8(cpu, 0x30c000)!=0x80 ||
-        SNCPURead8(cpu, 0xb08000)!=0x34 ||
-        SNCPURead8(cpu, 0xbfc000)!=0x90 ||
-        SNCPURead8(cpu, 0x3f9fff)!=0x12 ||
-        SNCPURead8(cpu, 0x30ffff)!=0x00) return false;
-    SNCPUConsumeCycles(cpu, 100);
-    if (SNCPURead8(cpu, 0xbfc000)!=0x80 ||
-        SNCPURead8(cpu, 0x3fa000)!=0x78 ||
-        SNCPURead8(cpu, 0xbfbfff)!=0x56) return false;
-    Emu::SysInputT input = {};
-    for (size_t i=1;i<EMUSYS_DEVICE_NUM;++i)
-        input.uPad[i]=EMUSYS_DEVICE_DISCONNECTED;
-    system.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
-    if (SNCPURead8(cpu, 0x30c000)!=0x80 ||
-        SNCPURead8(cpu, 0x308000)!=0x34) return false;
-    // Ejecting a cart must not leak its firmware or partial data register.
+    auto write = [&](Uint16 v) {
+        SNCPUWrite8(cpu,0x308000,Uint8(v));
+        SNCPUWrite8(cpu,0xbfbfff,Uint8(v>>8));
+    };
+    auto read = [&]() -> Uint16 {
+        Uint16 low = SNCPURead8(cpu,0xb08000);
+        Uint16 high = SNCPURead8(cpu,0x3f9fff);
+        return low | (high << 8);
+    };
+    if (SNCPURead8(cpu,0x30c000)!=0x80) return false;
+    SNCPUWrite8(cpu,0x308000,0x14);
+    if (SNCPURead8(cpu,0xbfc000)!=0x90) return false;
+    SNCPUWrite8(cpu,0xbfbfff,0);
+    if (SNCPURead8(cpu,0x30c000)!=0x80 ||
+        SNCPURead8(cpu,0xb08000)!=0 ||
+        SNCPURead8(cpu,0x30ffff)!=0x90 ||
+        SNCPURead8(cpu,0x3f9fff)!=4 ||
+        read()!=0xffff) return false;
+    write(0); write(100); write(3);
+    if (read()!=300 || read()!=0) return false;
+    // SR writes are ignored; changing cartridge clears partial commands.
+    SNCPUWrite8(cpu,0x30ffff,0x99);
+    if (SNCPURead8(cpu,0xbfc000)!=0x80) return false;
+    SNCPUWrite8(cpu,0x308000,0x11);
     system.SetSnesRom(NULL);
     system.SetSnesRom(&rom);
     system.Reset();
-    if (SNCPURead8(cpu, 0x308000)!=0xff) return false;
-    puts("DSP-4 integrated mapper, bus, clock, unload: PASS");
+    if (read()!=0xffff || SNCPURead8(cpu,0x30c000)!=0x80) return false;
+    puts("DSP-4 integrated mapper, mirrored bus, direct HLE, unload: PASS");
     return true;
 }
 

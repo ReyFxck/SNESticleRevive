@@ -151,6 +151,7 @@ CPP_SOURCES=(
     src/snes/core/sndsp1.cpp
     src/snes/core/sndsp2.cpp
     src/snes/core/sndsp4.cpp
+    src/snes/core/dsp4/Dsp4.cpp
     src/snes/core/snes.cpp
     src/snes/core/snesreg.cpp
     src/snes/core/sngsu.cpp

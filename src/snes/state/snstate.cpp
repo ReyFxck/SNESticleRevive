@@ -86,7 +86,7 @@ void SnesSystem::SaveState(SnesStateT *pState)
 
 Bool SnesSystem::RestoreState(SnesStateT *pState)
 {
-	// DSP-4 firmware/DR/RAM/clock phase are not in the legacy state ABI.
+	// DSP-4 command/DR/line state are not in the legacy state ABI.
     // The PS2 UI already rejects these states; guard direct callers too.
     if (m_pRom && (m_pRom->m_Flags & SNROM_FLAG_DSP4))
         return FALSE;

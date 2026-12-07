@@ -9,11 +9,12 @@ Project-authored SNESticleRevive changes are distributed under the GNU General
 Public License, version 3 or (at your option) any later version. See LICENSE.
 
 The current source tree does not include the former ZSNES-derived DSP-4 HLE.
-The current DSP-4 NEC uPD7725 executor is adapted from ares, revision
-99a40a48677075c4b6b120ef69c656fe48fbed98 (ISC license), by the SNESticle
-Revive contributors. Copyright (c) 2004-2025 ares team, Near et al.
-The full ISC notice is retained in src/snes/core/sndsp4.cpp.
-No original cartridge firmware is distributed.
+DSP-4 HLE implementation: Copyright (c) StackBlender LLC.
+Adapted from https://github.com/StackBlender/snes-dsp4 at revision
+3155961302d89b7af215d23f0089574ed1de896e, GPL-3.0-or-later.
+Original notices retained in src/snes/core/dsp4 and tools/dsp4test.
+Revive changes: measured identity command, integer arithmetic optimization
+and bus integration. No original cartridge firmware is distributed.
 
 Super FX contribution
 ---------------------
