@@ -208,7 +208,7 @@ void Dsp4::c01() {
 			m.rowB = s16(asr(int64_t(m.D) * m.m7, 15));
 			m.nf = m.prevRow - m.rowA;
 			m.U = asr(int64_t(s16(m.st[10])) * m.D, 15) - s16(m.st[10]);
-			m.n = std::max(0, std::min(m.prevRow, m.top) - m.rowA);
+			m.n = std::max(int32_t(0), std::min(m.prevRow, m.top) - m.rowA);
 			GIVE(6, m.m7);
 			GIVE(7, m.rowB);
 			GIVE(8, m.m1);
@@ -261,7 +261,7 @@ void Dsp4::c07() {
 			m.e3 = s16(m.inp[5]);
 			m.nf = m.prevRow - m.rowA;
 			m.U = asr(int64_t(s16(m.st[10])) * m.D, 15) - s16(m.st[10]);
-			m.n = std::max(0, std::min(m.prevRow, m.top) - m.rowA);
+			m.n = std::max(int32_t(0), std::min(m.prevRow, m.top) - m.rowA);
 			GIVE(4, m.rowB);
 			GIVE(5, m.rowA);
 			GIVE(6, m.n);
@@ -310,7 +310,7 @@ void Dsp4::c08() {
 			for(m.side = 0; m.side < 2; m.side++) {
 				m.rowA = s16(m.inp[2 + 2 * m.side]);
 				m.nf = m.sPrev[m.side] - m.rowA;
-				m.n = std::max(0, std::min(m.sPrev[m.side], m.sTop[m.side]) - m.rowA);
+				m.n = std::max(int32_t(0), std::min(m.sPrev[m.side], m.sTop[m.side]) - m.rowA);
 				GIVE(6, m.n);
 				for(m.row = std::min(m.sPrev[m.side], m.sTop[m.side]); m.row > m.rowA; m.row--) {
 					GIVE(7, m.sLv[m.side]);
