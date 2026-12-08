@@ -664,10 +664,11 @@ Bool MainLoopProcess()
                     audio.backpressure_waits, audio.missed_refills);
                 DLog("[ps2-audio-queue] capacity/min/max=%u/%u/%u",
                     audio.iop_capacity_frames, audio.iop_min_frames, audio.iop_max_frames);
-                DLog("[ps2-audio-rpc] session=%u submitted/accepted=%u/%u zero/partial=%u/%u stats/service=%u/%u flight/pending=%u/%u",
+                DLog("[ps2-audio-rpc] session=%u submitted/accepted=%u/%u zero/partial=%u/%u stats/service=%u/%u flight/pending=%u/%u rebuffer/count-active=%u/%u",
                     (unsigned)window.uSession, audio.submitted_frames, audio.accepted_frames,
                     audio.zero_accepts, audio.partial_accepts, audio.stats_launches,
-                    audio.pending_services, audio.inflight_frames, audio.rpc_pending);
+                    audio.pending_services, audio.inflight_frames, audio.rpc_pending,
+                    audio.rebuffer_count, audio.rebuffering);
             } else
                 DLog("[ps2-audio] session=%u stats=unavailable", (unsigned)window.uSession);
             memset(&window, 0, sizeof(window));

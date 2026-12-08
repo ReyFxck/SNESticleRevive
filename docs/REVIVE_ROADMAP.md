@@ -1,0 +1,105 @@
+# SNESticle Revive — ongoing compatibility and performance backlog
+
+Living checklist, not a claim that every game can eventually run at 60 FPS
+on the original PS2. Priorities can change as evidence arrives. Work on
+main in small independently testable commits. Preserve SNES timing, PCM
+and raster output; do not use ROM-specific shortcuts to hide core bugs.
+Never commit retail ROMs, user logs or private saves.
+
+## Audio and presentation
+
+- [x] Diagnose the Top Gear 3000 transport starvation in diag1.
+- [x] Implement a gameplay-only recovery buffer after confirmed starvation;
+      test its FIFO and pause/resume behavior on host.
+- [ ] Validate the recovery on ARMSX2 and physical PS2, measure silence,
+      underruns, rebuffer count, latency and any audible discontinuity.
+- [ ] Investigate steady-state cadence drift separately from slow EE frames
+      and frontend/VBlank stalls; compare source vs actual output rate.
+- [ ] Audit SPC700 cycle clocks, timer/ports and S-DSP voices, BRR, envelope,
+      interpolation, echo, mute and output against independent references.
+- [ ] Profile mixer, resampler and transport separately. Test NTSC/PAL,
+      menu music, pause, transitions and multiple game loads; avoid dropping
+      samples or changing emulated audio clocks to hide slow frames.
+
+## Cartridge chips and mapping
+
+- [ ] DSP-1/1B: audit commands, maps and timing; Pilotwings / Mario Kart.
+- [ ] DSP-2: audit commands and timing; Dungeon Master.
+- [ ] DSP-3: implement, not the current inert mapping; SD Gundam GX.
+- [ ] DSP-4: retain the working raster IRQ fix; audit command protocol,
+      arithmetic, race/track/split-screen coverage and serialization.
+- [ ] ST010, ST011, ST018: identify board mapping, firmware requirements
+      and reference vectors; implement separately and test per chip.
+- [ ] Audit SA-1, Super FX, CX4, OBC1, S-DD1, S-RTC. Measure representative
+      scenes; verify save states before enabling per-chip support.
+- [ ] Inventory remaining unsupported enhancement hardware and cartridges;
+      do not silently classify an unsupported chip as ordinary LoROM.
+
+## PPU mode and hardware coverage
+
+For each Mode 0–7, compare independent reference pixel output and registers,
+then measure cold/warm cache and target EE cycles per line. Include legal
+variants of tile size, scroll and map wrap, priorities/OBJ, transparency,
+windows, color math, fixed color, direct color, mosaic, raster writes,
+forced blank, HDMA and hires/interlace/EXTBG as applicable.
+
+| Mode | Specific focus | Status |
+| --- | --- | --- |
+| 0 | Four 2bpp backgrounds, palette offsets and priority | Audit pending |
+| 1 | Common 2/4bpp backgrounds, 16x16 tiles, per-line scroll | Audit pending |
+| 2 | Offset-per-tile scroll and dependencies | Audit pending |
+| 3 | 8bpp BG, direct color, priority | Audit pending |
+| 4 | 8bpp with offset-per-tile | Audit pending |
+| 5 | Native hires, mosaic, interlace | Audit pending |
+| 6 | Hires and offset-per-tile | Audit pending |
+| 7 | Affine rounding, wrapping, outside-screen modes, EXTBG | Existing tests; expansion pending |
+
+- [ ] Audit CPU 65C816 (native/emulation, interrupts, WAI, DMA bus timing,
+      memory maps), HDMA scheduling and render synchronization.
+- [ ] Add comparable per-mode synthetic benchmarks and target timing output
+      so static instruction counts are not mistaken for measured speed.
+- [ ] Review instruction/cache footprints from Native-EE, especially
+      FetchLineBackgrounds, RenderLine8, and the Super FX execution path.
+- [ ] Optimize common paths without removing timing or pixel correctness.
+- [ ] Audit GS transfers, CPU/VU utilization, IOP memory and frontend cost.
+
+## Game tracking (reported, not all freshly reproduced)
+
+| Game | Symptom / workload | Next verification |
+| --- | --- | --- |
+| Top Gear 3000 | Raster corruption fixed and confirmed; frame drops still present | Match same track/input, audio and frame cadence |
+| Top Gear 2 | Comparison workload | Intro, selection, race |
+| Super Mario Kart | Starts set to player 2 instead of player 1 | Cold boot, controller 1/2, manual/automatic joypad reads, saved settings; no game-specific input swap |
+| Star Fox / Yoshi's Island | Super FX performance/compatibility | Representative boot and gameplay; separate release/diag1 |
+| Super Mario RPG / Kirby Super Star | SA-1 performance/compatibility | Boot and heavy scenes |
+| Final Fight 2 | Previously reported rendering issue | Re-test scene after existing OBJ/DMA/CPU fixes |
+| Final Fight 3 / First Samurai | Previously reported rendering issue | Re-test scene after existing scroll/VRAM ordering fixes |
+| Wild Guns | Previously reported flicker after selection | Re-test NMI/HDMA timing |
+| Trials of Mana | Previously reported post-intro wait | Re-test ExHiROM fix, performance |
+| SD Gundam GX | DSP-3 missing | Implement chip and test boot/gameplay |
+| Other known broken/heavy games | User to add names and symptoms as recalled | Capture ROM identity and reproducible scenario |
+
+## Acceptance per change
+
+1. Baseline commit, ROM identity (CRC, not ROM contents), display/region,
+   input/movie, scene and diagnostics variant.
+2. Host unit tests and deterministic video/PCM/state comparison when the
+   change is intended to be equivalent. Use independent references for
+   accuracy corrections; a previous bug is not the oracle.
+3. PS2 build passes. Repeat target test, compare median and p95/worst frame
+   cost, missed VBlanks, audio starvation, visible output and controls.
+4. Mark verified only with evidence and keep remaining limitations explicit.
+   Aim for stable native NTSC/PAL speed, no sustained underruns and no
+   forced frameskip. Hardware limitations and untested titles remain open.
+
+## 2026-12-08 capture notes
+
+Comparison of two diag1 Top Gear 3000 logs (same cartridge CRC, but no
+controlled input replay): median core capacity over windows ending at
+frames 600–1680 increased from 65.1 to 72.45 FPS (~11%). In windows ending
+7200–9960 it changed from 65.4 to 64.6 FPS; no racing gain demonstrated.
+The newer log reached 1,538 underruns and 407,811 silent stereo frames
+(~8.5 s at 48 kHz), with no missed IOP refills and zero/partial RPC
+admissions. In its last window 7,968,795 submitted frames were accepted.
+A slow producer, not an identified RPC data loss, starves the IOP queue.
+Native-EE static disassembly counts are clues to code shape, not CPU time.
