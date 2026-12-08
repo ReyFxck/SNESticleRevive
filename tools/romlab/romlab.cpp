@@ -52,6 +52,8 @@ extern "C" void DLog(const char *format, ...)
 }
 
 extern Bool g_RomLabSCPUPollFastPath;
+extern Bool g_RomLabWRAMPollFastPath;
+extern Uint64 g_RomLabWRAMPollSkipped;
 extern Uint64 g_RomLabSCPUPollSkipped;
 extern Uint64 g_RomLabSCPUPollExecuted;
 
@@ -1846,6 +1848,78 @@ static bool CheckEmptyMathRendering()
     return true;
 }
 
+static bool CheckWRAMPollDifferential()
+{
+    // Taken/non-taken, E/M modes, branch entry, program and data page
+    // boundaries, MMIO exclusion and an NMI that changes the polled flag.
+    for (unsigned fixture = 0; fixture < 11; ++fixture)
+    {
+        std::unique_ptr<SnesStateT> states[2];
+        Uint32 machine[2]; Uint8 openBus[2];
+        const Bool wide = fixture == 2 || fixture == 5;
+        const Bool beq = fixture == 1 || fixture == 2 || fixture == 5 || fixture == 7;
+        const Uint16 addr = fixture == 5 ? 0x1FFF : fixture == 7 ? 0x4212 : 0x00B8;
+        const Uint32 program = fixture == 4 ? 0x1FFD : fixture == 9 ? 0x00FD : 0;
+        const Bool shouldSkip = fixture == 0 || fixture == 1 || fixture == 2 ||
+                                fixture == 3 || fixture == 8 || fixture == 9 || fixture == 10;
+        for (int fast = 0; fast < 2; ++fast)
+        {
+            auto image = BuildSelfTestRom();
+            const Uint8 code[] = {0x2C, (Uint8)addr, (Uint8)(addr >> 8),
+                                  (Uint8)(beq ? 0xF0 : 0xD0), 0xFB, 0x80, 0xFE};
+            memcpy(image.data()+program, code, sizeof(code));
+            const Uint8 nmi[] = {0x9C, 0xB8, 0x00, 0x40}; // STZ flag; RTI
+            memcpy(image.data()+0x200, nmi, sizeof(nmi));
+            image[0x7FEA] = 0; image[0x7FEB] = 0x82;
+            image[0x7FFA] = 0; image[0x7FFB] = 0x82;
+            if (fixture == 10) ((SNRomInfoT *)&image[0x7FC0])->RomMakeup = 0x30;
+            CMemFileIO file; file.Open(image.data(), (Uint32)image.size());
+            SnesRom rom;
+            if (rom.LoadRom(&file) != Emu::Rom::LOADERROR_NONE) return false;
+            SnesSystem system; system.SetSnesRom(&rom); system.Reset();
+            SNCpuT *cpu = system.GetCpu();
+            cpu->Regs.rPC = 0x808000 + program + (fixture == 3 ? 3 : 0);
+            cpu->Regs.rE = fixture == 0 || fixture == 9;
+            cpu->Regs.rP = SNCPU_FLAG_X | SNCPU_FLAG_I | (wide ? 0 : SNCPU_FLAG_M);
+            cpu->Regs.rA.w = wide ? 0x8000 : 1;
+            cpu->Regs.rDB = fixture == 2 ? 0x7E0000 : 0;
+            cpu->Regs.rDP = 0; cpu->Regs.rS.w = 0x01FF; cpu->uSignal = 0;
+            if (fixture != 7)
+                SNCPUWrite8(cpu, 0x7E0000 + addr, beq || fixture == 6 ? 0 : 1);
+            if (fixture == 8)
+                SNCPUWrite8(cpu, 0x004200, 0x80);
+            if (fixture == 10)
+                SNCPUWrite8(cpu, 0x00420D, 1);
+            Emu::SysInputT input = {};
+            for (size_t i = 1; i < EMUSYS_DEVICE_NUM; ++i)
+                input.uPad[i] = EMUSYS_DEVICE_DISCONNECTED;
+            g_RomLabWRAMPollFastPath = (Bool)fast; g_RomLabWRAMPollSkipped = 0;
+            for (int f = 0; f < 3; ++f)
+                system.ExecuteFrame(&input, NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
+            if (fixture == 8 && SNCPUPeek8(cpu, 0x7E00B8) != 0) return false;
+            if (fast && (g_RomLabWRAMPollSkipped != 0) != (shouldSkip != 0))
+            {
+                fprintf(stderr, "WRAM poll unexpected skip count (%u): %llu\n", fixture,
+                        (unsigned long long)g_RomLabWRAMPollSkipped);
+                return false;
+            }
+            if (fast) printf("WRAM polling fixture %u: %llu iterations skipped\n", fixture,
+                            (unsigned long long)g_RomLabWRAMPollSkipped);
+            states[fast].reset(new SnesStateT); system.SaveState(states[fast].get());
+            machine[fast] = cpu->uCpuCycleCount; openBus[fast] = cpu->uOpenBus;
+        }
+        if (memcmp(states[0].get(), states[1].get(), sizeof(SnesStateT)) ||
+            machine[0] != machine[1] || openBus[0] != openBus[1])
+        {
+            fprintf(stderr, "WRAM poll differential mismatch (%u): machine %u/%u, bus %02x/%02x\n",
+                    fixture, machine[0], machine[1], openBus[0], openBus[1]);
+            return false;
+        }
+    }
+    g_RomLabWRAMPollFastPath = TRUE;
+    puts("WRAM polling differential: PASS"); return true;
+}
+
 static bool CheckSCPUPollDifferential()
 {
     // Compare against the real portable interpreter, not a synthetic cycle formula.
@@ -1951,7 +2025,7 @@ static int SelfTestCommand()
 {
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
-    if (!CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
+    if (!CheckWRAMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
     if (!CheckMappedVRAMDMA()) return 1;
@@ -2208,6 +2282,9 @@ int main(int argc, char **argv)
         Usage(argv[0]);
         return 2;
     }
+    const char *disableWRAMPoll = getenv("ROMLAB_DISABLE_WRAM_POLL");
+    if (disableWRAMPoll && strcmp(disableWRAMPoll, "1") == 0)
+        g_RomLabWRAMPollFastPath = FALSE;
     std::string command = argv[1];
     if (command == "self-test")
         return SelfTestCommand();

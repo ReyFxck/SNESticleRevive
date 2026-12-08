@@ -225,6 +225,7 @@ private:
     void    ExecuteWithIRQ(Int32 nCycles, Int32 &nIRQCycles);
     Bool    TryExecuteGSUPoll();
     Bool    TryFastForwardSCPUPoll();
+    Bool    TryFastForwardWRAMPoll();
     Bool    TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank);
     void    ExecuteCPU(Int32 nExecCycles);
 };

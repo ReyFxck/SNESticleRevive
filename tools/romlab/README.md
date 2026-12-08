@@ -173,3 +173,25 @@ blob is stored in unused SRAM-snapshot space, preserving the existing
 state size and bank format. Old incomplete DSP-4 snapshots are rejected.
 Frame state hashes now cover the internal DSP-4 state as well; debug
 dumps contain a restorable `.state`, framebuffer and opcode trace.
+
+### CPU: polling de WRAM
+
+O caminho rápido da CPU principal reconhece apenas `BIT abs` seguido de
+`BEQ/BNE` de volta ao BIT, em ROM diretamente mapeada, lendo WRAM privada.
+Não se aplica a SA-1, SuperFX, MMIO ou SRAM. Preserva os ciclos e deixa
+uma iteração real antes de qualquer evento do scheduler. O trace mantém a
+contagem e a ordem das instruções emuladas mesmo quando o trabalho repetido
+é eliminado. A linha `[snes-cpu-wram-poll] iterations=N` no DIAG1 informa
+quantas iterações (duas instruções cada) foram eliminadas na janela.
+
+Para comparar a mesma cena com o caminho desligado:
+
+```sh
+ROMLAB_DISABLE_WRAM_POLL=1 ./tools/romlab/romlab run --rom jogo.sfc \
+  --state cena.state --frames 1200 --trace antes.jsonl
+./tools/romlab/romlab run --rom jogo.sfc \
+  --state cena.state --frames 1200 --reference antes.jsonl
+```
+
+O self-test cobre modos de 8/16 bits, FastROM, páginas, entrada pelo branch,
+NMI que altera a flag, branch não tomado e exclusão de MMIO.
