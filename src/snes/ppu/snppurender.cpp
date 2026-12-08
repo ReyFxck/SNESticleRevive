@@ -560,6 +560,20 @@ static Bool bPrint = TRUE;
 		// render line
 		RenderLine8(iLine, pRenderInfo);
 
+#if CODE_PLATFORM == CODE_PS2
+        /* Palette entry zero is the real backdrop, not transparent RGB.
+           Guard its shadow against a stale transient palette after a
+           mode/fade transition. Do not substitute black or change CGRAM. */
+        const Uint16 backdrop = m_pPPU->GetCGData()[0];
+        if (pBlendInfo->Pal->Color32[0] != SNPPUColorConvert15to32(backdrop))
+        {
+            m_pBlend->UpdatePaletteEntry(pBlendInfo, 0, backdrop, m_pPPU->GetIntensity());
+#if SNDBG_LOG
+            ++g_DbgCGRAMBackdropRepairs;
+#endif
+        }
+#endif
+
 #if SNDBG_LOG
 		Uint32 _tColorMath = ProfCtrGetCycle();
 #endif

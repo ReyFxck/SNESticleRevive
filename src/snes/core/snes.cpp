@@ -265,6 +265,7 @@ Uint32 g_DbgCGRAMWrites = 0;
 Uint32 g_DbgCGRAMCommits = 0;
 Uint32 g_DbgCGRAMUnchanged = 0;
 Uint32 g_DbgCGRAMBackdropDirect = 0, g_DbgCGRAMBackdropRedirect = 0;
+Uint32 g_DbgCGRAMBackdropRepairs = 0;
 Uint32 g_DbgCGRAMBackdropLastHV = 0, g_DbgCGRAMBackdropLastAddr = 0;
 Uint32 g_DbgVideoRenderedFrames = 0;
 Uint32 g_DbgVideoSkippedFrames = 0;
@@ -502,7 +503,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgCGRAMWrites = 0;
 	g_DbgCGRAMCommits = 0;
 	g_DbgCGRAMUnchanged = 0;
-	g_DbgCGRAMBackdropDirect = g_DbgCGRAMBackdropRedirect = 0;
+	g_DbgCGRAMBackdropDirect = g_DbgCGRAMBackdropRedirect = g_DbgCGRAMBackdropRepairs = 0;
 	g_DbgCGRAMBackdropLastHV = g_DbgCGRAMBackdropLastAddr = 0;
 	g_DbgVideoRenderedFrames = 0;
 	g_DbgVideoSkippedFrames = 0;
@@ -4075,12 +4076,13 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgCGRAMWrites,
 				(unsigned)g_DbgCGRAMCommits,
 				(unsigned)g_DbgCGRAMUnchanged);
-            DLog("[snes-backdrop] cgram0=%04X fixed=%04X changed-direct/redirect=%u/%u last-request=%02X last-v/h=%u/%u",
+            DLog("[snes-backdrop] cgram0=%04X fixed=%04X changed-direct/redirect=%u/%u last-request=%02X last-v/h=%u/%u shadow-repairs=%u",
                 (unsigned)m_PPU.GetCGData()[0], (unsigned)m_PPU.GetRegs()->coldata,
                 (unsigned)g_DbgCGRAMBackdropDirect, (unsigned)g_DbgCGRAMBackdropRedirect,
                 (unsigned)g_DbgCGRAMBackdropLastAddr,
                 (unsigned)(g_DbgCGRAMBackdropLastHV >> 16),
-                (unsigned)(g_DbgCGRAMBackdropLastHV & 0xffffu));
+                (unsigned)(g_DbgCGRAMBackdropLastHV & 0xffffu),
+                (unsigned)g_DbgCGRAMBackdropRepairs);
 			DLog("[snes-video] rendered/skipped=%u/%u",
 				(unsigned)g_DbgVideoRenderedFrames,
 				(unsigned)g_DbgVideoSkippedFrames);

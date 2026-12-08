@@ -99,6 +99,22 @@ int main()
             if(j%8==2) {on[j]=255; math[j]=255; half[j]=0;}
             if(j%8==3) {on[j]=255; math[j]=255; half[j]=255;}
         }
+        // Exercise uniform transparent/opaque subscreen cells, mixed
+        // main indices, flat main cells and zero operands at all levels.
+        palette[0] = 0x00000000;
+        palette[1] = 0x80000000;
+        for (unsigned j=0; (scenario&2) && j<32;++j)
+        {
+            if (j%4 == 0 || j%4 == 2)
+                memset(index+j*8, (j+scenario)&255u, 8);
+            if (j%4 != 1)
+                memset(sub+j*8, j%3 == 0 ? 0 : j%3 == 1 ? 1 : 9, 8);
+            if (j%4 == 2 || j%4 == 3)
+            {
+                on[j]=math[j]=255;
+                half[j]=(scenario&1)?255:0;
+            }
+        }
         for(unsigned j=0;j<256;++j) packed[j]=SnesPPUProbePack(SnesPPUProbePalette(palette,j));
         for(unsigned carrier=0;carrier<2;++carrier)
         for(unsigned fixed=0;fixed<2;++fixed)
@@ -121,6 +137,29 @@ int main()
         else SnesPPUProbeComposeFast<false>(out+1,index,sub,lut,packed,0,0,0,0,false,false,intensity);
         for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
     }
+    // A corrupted shadow LUT must restore the actual backdrop, including
+    // intentionally blue/nonblack skies, never force palette index zero to black.
+    for(unsigned carrier=0;carrier<2;++carrier)
+    {
+        SnesPPUProbePaletteTables tables;
+        SnesPPUProbeFixedCache bound;
+        bound.Reset();
+        tables.Rebuild(palette,carrier,bound);
+        const Uint32 colors[] = {0,0x00fa3234u,0x00123456u};
+        for(Uint32 c : colors)
+        {
+            tables.Set(0,c,carrier,bound);
+            assert(!tables.RepairBackdrop(c,carrier,bound));
+            tables.lut[0] ^= 0x1234;
+            assert(tables.RepairBackdrop(c,carrier,bound));
+            assert(tables.lut[0] == SnesPPUProbeCarrier(c,carrier));
+            tables.packed[0] ^= 0x1234;
+            assert(tables.RepairBackdrop(c,carrier,bound));
+            assert(tables.packed[0] == SnesPPUProbePack(c));
+            assert(!tables.RepairBackdrop(c,carrier,bound));
+        }
+    }
+    std::puts("backdrop shadow coherence: both carriers, black and colored backgrounds PASS");
     // Persistent effect cache: repeated lines, same palette index after
     // CGRAM changes, collisions, half flag, effect and format changes.
     SnesPPUProbeFixedCache cache;

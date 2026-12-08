@@ -91,10 +91,19 @@ static inline void SnesPPUProbeFill8(Uint32 *out, Uint32 color);
 
 static inline bool SnesPPUProbeFlat8(const Uint8 *indices)
 {
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    // The indexed main/sub rows are aligned to at least 16 bytes and all
+    // callers pass eight-pixel cell boundaries. One native EE load and
+    // a 64-bit adjacent-byte comparison avoid a second word load/branch.
+    Uint64 v;
+    memcpy(&v, __builtin_assume_aligned(indices, 8), sizeof(v));
+    return ((v ^ (v << 8)) >> 8) == 0;
+#else
     Uint32 lo, hi;
     memcpy(&lo, indices, sizeof(lo));
     memcpy(&hi, indices + 4, sizeof(hi));
     return lo == hi && ((lo ^ (lo >> 8)) & 0x00ffffffu) == 0;
+#endif
 }
 
 static inline void SnesPPUProbeFastDirect(Uint32 *out, const Uint8 *indices,
@@ -270,6 +279,15 @@ struct SnesPPUProbePaletteTables
         cache.BindPaletteEntry(index, packed[index]);
     }
 
+    bool RepairBackdrop(Uint32 rgba, bool carrier16, SnesPPUProbeFixedCache &cache)
+    {
+        if (lut[0] == SnesPPUProbeCarrier(rgba, carrier16) &&
+            packed[0] == SnesPPUProbePack(rgba))
+            return false;
+        Set(0, rgba, carrier16, cache);
+        return true;
+    }
+
     void Rebuild(const Uint32 *palette, bool carrier16,
                  SnesPPUProbeFixedCache &cache)
     {
@@ -402,6 +420,15 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
            mask decoding or subscreen reads. Select the half rule once. */
         if (FixedSub && m == 255 && b == 255 && (h == 0 || h == 255))
         {
+            // Flat backgrounds and large tiles often use the same index
+            // for the entire cell. One cache lookup, two EE qword stores.
+            if (SnesPPUProbeFlat8(main + x))
+            {
+                SnesPPUProbeFill8(out+x,
+                    SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16,Bound>(
+                        cache,main[x],packed,fixedColor,h != 0,brightness));
+                continue;
+            }
             if (h == 0)
                 for (unsigned j=0;j<8;++j)
                 {
@@ -423,6 +450,38 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             // Uniform subscreen math: decode only the actual palette indices.
             // Sub index zero still selects fixed color, as in the scalar path.
             const bool half = h != 0;
+            if (SnesPPUProbeFlat8(sub + x))
+            {
+                const unsigned si = sub[x];
+                const Uint32 operand = si ? packed[si] : fixedColor;
+                if (FullIntensity && !half && operand == 0)
+                {
+                    if (SnesPPUProbeFlat8(main + x))
+                        SnesPPUProbeFill8(out+x, lut[main[x]] | alpha);
+                    else
+                        for (unsigned j=0;j<8;++j)
+                            out[x+j] = lut[main[x+j]] | alpha;
+                    continue;
+                }
+                if (SnesPPUProbeFlat8(main + x))
+                {
+                    Uint32 rgba = SnesPPUProbeUnpack(
+                        SnesPPUProbePackedMath<Subtract>(packed[main[x]],operand,half));
+                    if (!FullIntensity) rgba = SnesPPUProbeScale(rgba,brightness);
+                    SnesPPUProbeFill8(out+x,SnesPPUProbeCarrier(rgba,Carrier16));
+                    continue;
+                }
+                // The operand no longer needs eight palette lookups or
+                // transparent-index checks on a uniform subscreen cell.
+                for (unsigned j=0;j<8;++j)
+                {
+                    Uint32 rgba = SnesPPUProbeUnpack(
+                        SnesPPUProbePackedMath<Subtract>(packed[main[x+j]],operand,half));
+                    if (!FullIntensity) rgba = SnesPPUProbeScale(rgba,brightness);
+                    out[x+j] = SnesPPUProbeCarrier(rgba,Carrier16);
+                }
+                continue;
+            }
             for (unsigned j=0;j<8;++j)
             {
                 const unsigned si = sub[x+j];
