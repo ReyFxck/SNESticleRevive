@@ -30,9 +30,8 @@ selected backend as `[dsp4-load] backend=hle firmware=none`.
 - Diagnostic builds sample one in 64 DR byte transfers and report count,
   sampled ticks and estimated ticks per frame. This is an estimate and is
   included in existing CPU/HDMA timing, not an additional exclusive category.
-- DSP-4 save states remain disabled at the system/UI layer until a
-  compatible, versioned integration is implemented. The existing system-wide
-  state format is unchanged.
+- DSP-4 save states now include the versioned HLE chip blob; the system-wide
+  payload size and other cartridges' state layout are unchanged.
 
 ## Accuracy and validation
 
@@ -76,10 +75,9 @@ ROM patch, CGRAM filter, zero-length DMA suppression or DSP-4 arithmetic
 change. Other cartridge scheduling is unchanged; a blanket enable needs
 broader timing and EE profiling before adoption.
 
-ROM Lab can now boot DSP-4 carts from reset, including an optional battery
-SRAM file, without restoring an incomplete legacy state. `--state` and
-`--checkpoint` remain unavailable for DSP-4. Debug dumps use `.snapshot`
-for incomplete core state, while image and opcode dumps remain usable.
+ROM Lab supports reset, optional battery SRAM, and complete DSP-4
+checkpoints and restores. Legacy incomplete DSP-4 snapshots remain
+unrestorable (missing chip marker); image and opcode dumps remain usable.
 
 Validation: the synthetic same-line H+V IRQ/WAI test fails with the old
 scheduler and passes with this change. The host ROM Lab reproduced the
@@ -116,3 +114,28 @@ Diag1/2 adds `[snes-dsp4-sprites]`: raised vehicle clip limits, candidate
 mask sprites, entries rejected by the existing tile budget and entries
 hidden by the clip. No counters in release. The counters help distinguish
 projection/occlusion from sprite overflow in subsequent target reports.
+
+
+## Complete DSP-4 save states and sprite budget correction
+
+The v1 DSP4 blob is 4721 bytes, including command/resume label, both
+byte phases, data register, road interpolation, output packet, high OAM
+table and scanline counters. Store it inside the last 8192 bytes of the
+legacy SRAM snapshot, which is reserved for DSP4 only after checking that
+no addressable cartridge SRAM overlaps. Never copy the reserved tail into
+live SRAM or battery saves. The PS2 bank header, CRC, compression and
+payload size are unchanged; other cartridges' saved bytes are unchanged.
+Reject missing/invalid chip data before changing CPU or other core state.
+The existing audio mixer legacy-state limitations remain.
+
+Command 09 used to check a mask and its overlapping vehicle sprite
+individually against the same old line count. Both could pass but jointly
+exceed the 33-tile HLE budget. Check the combined interval before emitting
+either sprite, without raising/removing SNES limits, changing the hill
+clip rule or patching the ROM. Synthetic tests fill an overlap to 32
+tiles then reject an additional mask+sprite pair of two 8px entries;
+the old check admitted both. The 9000-frame private-cart replay showed
+PPU range/time counts changing from 5500/330 to 5016/0. Counts are
+scanline diagnostics, not unique frames or cars. The observed overflow
+is fixed; the user's distant-vehicle flicker and ramp behavior still
+need target visual confirmation.

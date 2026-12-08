@@ -48,5 +48,18 @@ int main()
     d.WriteData(0,0x11);
     assert(other.ReadStatus(0)==0x80);
     assert(recv(other)==0xffff);
+    // Invalid resume indices must be rejected without changing the live chip.
+    other.Reset();
+    send(other, 0x03);
+    Uint8 snapshot[SNDSP4::StateBytes], broken[SNDSP4::StateBytes];
+    assert(other.SaveState(snapshot, sizeof(snapshot)));
+    for (size_t i=0; i<sizeof(snapshot); ++i) broken[i]=snapshot[i];
+    const size_t kOffset = 5 + offsetof(dsp4::Dsp4::State,k);
+    broken[kOffset] = 0xff;
+    assert(!other.RestoreState(broken, sizeof(broken)));
+    assert(!other.RestoreState(snapshot, sizeof(snapshot)-1));
+    assert(other.RestoreState(snapshot, sizeof(snapshot)));
+    send(other,5); send(other,11); send(other,64); send(other,32); send(other,0x1000);
+    assert(recv(other)==1 && recv(other)==0x2040 && recv(other)==0x1000);
     puts("DSP-4 direct HLE adapter: version, signed multiplication, status, reset PASS");
 }

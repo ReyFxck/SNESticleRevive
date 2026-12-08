@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <cstring>
 
 namespace dsp4 {
 
@@ -449,10 +450,21 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 			int32_t i = at + LineBase;
 			return i >= 0 && i < LineSpan ? &m.lines[i] : nullptr;
 		};
-		bool fits = true;
-		for(int s = 0; s < count && fits; s++)
-			for(int32_t l = sy[s]; l < sy[s] + h; l++)
-				if(int32_t* c = line(l); c && *c + h / 8 > 33) fits = false;
+		// The mask is itself an OAM sprite. The two intervals overlap;
+		// checking each against the old count independently can admit
+		// both even when their combined charge exceeds the budget.
+		const int32_t tiles = h / 8;
+		auto fitsRange = [&](int32_t from, int32_t to, int32_t charge) {
+			const int32_t start = std::max(int32_t(0), from + LineBase);
+			const int32_t end = std::min(int32_t(LineSpan), to + LineBase);
+			for(int32_t i = start; i < end; ++i)
+				if(m.lines[i] + charge > 33) return false;
+			return true;
+		};
+		const bool fits = count == 1 ? fitsRange(y, y + h, tiles) :
+			(fitsRange(y, clip, tiles) &&
+			 fitsRange(clip, y + h, 2 * tiles) &&
+			 fitsRange(y + h, clip + h, tiles));
 #if defined(SNDBG_LOG) && SNDBG_LOG
 		if(!fits) ++debug.spriteBudgetRejected;
 #endif
@@ -587,28 +599,68 @@ void Dsp4::c09() {
 #undef GIVE
 
 std::vector<uint8_t> Dsp4::saveState() const {
-	static_assert(sizeof(State) % 4 == 0, "State holds 32-bit integers only");
-	const int32_t* v = reinterpret_cast<const int32_t*>(&m);
-	size_t n = sizeof(State) / 4;
-	std::vector<uint8_t> s = {'D', 'S', 'P', '4', 1};
-	for(size_t i = 0; i < n; i++)
-		for(int b = 0; b < 4; b++) s.push_back(uint8_t(uint32_t(v[i]) >> (8 * b)));
+	std::vector<uint8_t> s(StateBytes);
+	saveState(s.data(), s.size());
 	return s;
 }
 
+bool Dsp4::saveState(uint8_t* data, size_t size) const {
+	static_assert(sizeof(State) % 4 == 0, "State holds 32-bit integers only");
+	if(!data || size != StateBytes) return false;
+	std::memcpy(data, "DSP4", 4);
+	data[4] = 1;
+	const auto* bytes = reinterpret_cast<const uint8_t*>(&m);
+	for(size_t i = 0; i < sizeof(State); i += 4) {
+		uint32_t v;
+		std::memcpy(&v, bytes + i, 4);
+		for(int b = 0; b < 4; ++b) data[5 + i + b] = uint8_t(v >> (8*b));
+	}
+	return true;
+}
+
 bool Dsp4::loadState(const uint8_t* data, size_t size) {
-	size_t n = sizeof(State) / 4;
-	if(!data || size != 5 + 4 * n || data[0] != 'D' || data[1] != 'S' || data[2] != 'P' || data[3] != '4' || data[4] != 1)
+	if(!data || size != StateBytes || std::memcmp(data, "DSP4", 4) || data[4] != 1)
 		return false;
 	State s{};
-	int32_t* v = reinterpret_cast<int32_t*>(&s);
-	for(size_t i = 0; i < n; i++) {
-		const uint8_t* p = data + 5 + 4 * i;
-		v[i] = int32_t(uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24);
+	auto* bytes = reinterpret_cast<uint8_t*>(&s);
+	for(size_t i = 0; i < sizeof(State); i += 4) {
+		const uint8_t* p = data + 5 + i;
+		uint32_t v = uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+		std::memcpy(bytes+i, &v, 4);
 	}
-	if(s.pc < 0 || s.pc > 20 || s.olen < 0 || s.olen > 8 || s.opos < 0 || s.opos > 8 || s.side < 0 || s.side > 2)
+	if(s.pc < 0 || s.pc > 20 || s.olen < 0 || s.olen > 8 || s.opos < 0 || s.opos > 8 ||
+	   s.side < 0 || s.side > 2 || unsigned(s.busy) > 1 || unsigned(s.want) > 1 ||
+	   unsigned(s.highByte) > 1 || unsigned(s.readHigh) > 1 || unsigned(s.spriteCount) > 65535u)
 		return false;
+	for(int32_t count : s.lines)
+		if(unsigned(count) > 35u) return false;
+	if(s.busy) {
+		// Validate resume labels and array indices before allowing the next DR transfer.
+		auto range = [&](int lo, int hi) { return s.k >= lo && s.k < hi; };
+		bool valid = false;
+		switch(s.command) {
+		case 0x00: valid = s.pc >= 1 && s.pc <= 4; break;
+		case 0x01: valid = s.pc >= 1 && s.pc <= 13 && (s.pc != 1 || range(0,22)) && (s.pc < 11 || s.nf > 0); break;
+		case 0x03: valid = s.pc >= 1 && s.pc <= 4 && (s.pc != 1 || range(0,5)); break;
+		case 0x06: valid = s.pc == 1 && range(0,16); break;
+		case 0x07: valid = s.pc >= 1 && s.pc <= 9 && (s.pc != 1 || range(0,17)) && (s.pc != 3 || range(1,6)) && (s.pc < 7 || s.nf > 0); break;
+		case 0x08: valid = s.pc >= 1 && s.pc <= 8 && (s.pc != 1 || range(0,45)) &&
+			(s.pc != 5 || range(1,9)) && (s.pc < 6 || s.side < 2) && (s.pc < 7 || s.nf > 0); break;
+		case 0x09: valid = s.pc >= 1 && s.pc <= 20 && (s.pc != 1 || range(0,7)) &&
+			(s.pc != 14 || range(1,8)) && ((s.pc != 6 && s.pc != 11) || s.opos < s.olen); break;
+		case 0x0a: valid = s.pc >= 1 && s.pc <= 4 && (s.pc != 4 || range(0,4)); break;
+		case 0x0b: valid = s.pc >= 1 && s.pc <= 4 && (s.pc != 1 || range(0,3)); break;
+		case 0x11: valid = s.pc >= 1 && s.pc <= 2 && (s.pc != 1 || range(0,4)); break;
+		case 0x14: valid = s.pc == 1; break;
+		}
+		if(!valid) return false;
+	}
 	m = s;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+    debug = DebugCounters{};
+    debugOriginalViewClip = m.vClip;
+    debugOriginalClip = m.clip;
+#endif
 	return true;
 }
 

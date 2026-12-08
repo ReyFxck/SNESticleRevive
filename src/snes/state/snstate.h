@@ -78,6 +78,14 @@ struct SnesStateT
 	Uint8			SRam[SNES_SRAMSIZE];
 };
 
+/* DSP-4 carts have at most a small battery SRAM. Reserve the last 8 KiB
+   of the legacy 256 KiB SRAM snapshot for a versioned chip-only blob.
+   This is NOT copied into live/battery SRAM. Other cartridges retain
+   their entire original payload, layout and bytes. */
+static constexpr size_t SNStateDSP4StorageBytes = 8192;
+static constexpr size_t SNStateDSP4Offset = SNES_SRAMSIZE - SNStateDSP4StorageBytes;
+static_assert(SNDSP4::StateBytes <= SNStateDSP4StorageBytes, "DSP4 state slot too small");
+
 void SNStateCompare(SnesStateT *pStateA, SnesStateT *pStateB);
 
 #endif

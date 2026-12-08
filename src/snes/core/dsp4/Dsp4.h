@@ -37,6 +37,7 @@ public:
 	// platform. loadState returns false (and changes nothing) if the blob isn't one this class
 	// wrote.
 	std::vector<uint8_t> saveState() const;
+	bool saveState(uint8_t* data, size_t size) const;
 	bool loadState(const uint8_t* data, size_t size);
 
 	// Lines the per-line sprite budget covers (screen lines -384 to 639).
@@ -60,6 +61,9 @@ public:
 		int32_t X, Y, clip, attr, group, gmin, vX, vY, vClip, w1, t, dy, dx, mode, obuf[8], olen, opos;
 		int32_t a, c, outs[4];
 	};
+
+	static_assert(sizeof(State) == 4716, "DSP4 v1 binary layout changed; bump the version");
+	static constexpr size_t StateBytes = 5 + sizeof(State);
 
 private:
 	void start(uint16_t command);

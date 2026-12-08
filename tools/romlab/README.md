@@ -167,9 +167,9 @@ envia esses arquivos para nenhum serviço.
 
 ### DSP-4 cartridges
 
-DSP-4 supports running from reset (`--rom`, optional `--sram`, `--input`,
-`--verify-determinism`). The legacy state format has no DSP-4 command state,
-so `--state` and `--checkpoint` are rejected. Debug dumps contain a
-non-restorable `.snapshot`, framebuffer and opcode trace instead. The
-frame checkpoint comparison covers the legacy core state and rendered
-video, not the internal DSP-4 state in isolation.
+DSP-4 supports running from reset, optional `--sram`, `--input`,
+`--verify-determinism`, `--state`, and `--checkpoint`. The versioned DSP4
+blob is stored in unused SRAM-snapshot space, preserving the existing
+state size and bank format. Old incomplete DSP-4 snapshots are rejected.
+Frame state hashes now cover the internal DSP-4 state as well; debug
+dumps contain a restorable `.state`, framebuffer and opcode trace.

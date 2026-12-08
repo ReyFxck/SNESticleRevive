@@ -27,7 +27,8 @@ Never commit retail ROMs, user logs or private saves.
 - [ ] DSP-2: audit commands and timing; Dungeon Master.
 - [ ] DSP-3: implement, not the current inert mapping; SD Gundam GX.
 - [ ] DSP-4: retain the working raster IRQ fix; audit command protocol,
-      arithmetic, race/track/split-screen coverage and serialization.
+      arithmetic and race/track/split-screen coverage. DSP-4 serialization
+      implemented and host replay tested; PS2 slot validation pending.
 - [ ] ST010, ST011, ST018: identify board mapping, firmware requirements
       and reference vectors; implement separately and test per chip.
 - [ ] Audit SA-1, Super FX, CX4, OBC1, S-DD1, S-RTC. Measure representative

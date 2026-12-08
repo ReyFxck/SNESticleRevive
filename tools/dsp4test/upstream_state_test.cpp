@@ -114,6 +114,36 @@ int main() {
 		expect(vehicle(16, -24) == std::vector<uint16_t>{0x9080, 0x00ee, 0x8880, 0x3000},
 		       "09: vehicle crossing crest clipped by mask");
 	}
+	{
+		// Seven 16px clipped sprites use 28 slots on their overlapping
+		// rows. Two 8px clipped sprites bring that to 32. A third 8px
+		// pair cannot be admitted: each alone fits (33), together 34.
+		Dsp4 chip;
+		auto words = [&](std::initializer_list<uint16_t> v) {
+			for(auto w : v) put(chip, w);
+		};
+		auto masked = [&]() {
+			expect(get(chip) == 1, "09: mask present");
+			get(chip); expect(get(chip) == 0x00ee, "09: mask tile");
+			expect(get(chip) == 1, "09: sprite present");
+			get(chip); get(chip); expect(get(chip) == 0, "09: packet end");
+		};
+		words({0x03, 5, 11, 0, 0, 0});
+		for(int i=0;i<3;++i) get(chip);
+		words({0x09,128,128,0,0,256,4,192,48,0x9000,0,0,64,0,0,0x4000,0});
+		expect(get(chip) == 0, "09: budget fixture view");
+		words({0,0x1000});
+		for(int i=0;i<7;++i) { words({0x2000,8,0}); masked(); }
+		words({0,0x2000,12,0}); masked();
+		words({0x2000,12,0}); masked();
+		words({0x2000,12,0});
+		expect(get(chip) == 0, "09: overlapping mask+sprite must fit together");
+		words({0,0x8000,0x06});
+		uint16_t table[16];
+		for(auto &w : table) w = get(chip);
+		expect(table[0] == 0xaaa8 && table[1] == 0x2aaa && table[2] == 0,
+		       "06: rejected pair must not consume high-table entries");
+	}
 	std::printf("%s\n", failures ? "dsp4: FAILED" : "dsp4: ok");
 	return failures ? 1 : 0;
 }

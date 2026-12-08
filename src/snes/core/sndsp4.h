@@ -8,6 +8,9 @@
 class SNDSP4 : public ISNDSP
 {
 public:
+    static constexpr size_t StateBytes = dsp4::Dsp4::StateBytes;
+    bool SaveState(Uint8 *data, size_t bytes) const { return chip.saveState(data, bytes); }
+    bool RestoreState(const Uint8 *data, size_t bytes) { return chip.loadState(data, bytes); }
     void Reset();
     void WriteData(Uint32 addr, Uint8 data);
     Uint8 ReadData(Uint32 addr);

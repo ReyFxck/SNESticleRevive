@@ -74,7 +74,17 @@ void SnesSystem::SaveState(SnesStateT *pState)
 
 	// save memory state
 	memcpy(pState->Ram, m_Ram, sizeof(pState->Ram));
-	memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
+	if (m_pDsp == &m_DSP4)
+	{
+		// Refuse to overwrite any addressable SRAM, even on unusual ROM headers.
+		if (m_uSramSize <= SNStateDSP4Offset)
+		{
+			memcpy(pState->SRam, m_SRam, SNStateDSP4Offset);
+			m_DSP4.SaveState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes);
+		}
+	}
+	else
+		memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
 
     // copy spc ram
     pState->SPC.bRomEnable = m_Spc.bRomEnable;
@@ -86,14 +96,17 @@ void SnesSystem::SaveState(SnesStateT *pState)
 
 Bool SnesSystem::RestoreState(SnesStateT *pState)
 {
-	// DSP-4 command/DR/line state are not in the legacy state ABI.
-    // The PS2 UI already rejects these states; guard direct callers too.
-    if (m_pRom && (m_pRom->m_Flags & SNROM_FLAG_DSP4))
-        return FALSE;
-    if (memcmp(pState->Tag, "SNS", 4))
+    if (!pState || memcmp(pState->Tag, "SNS", 4))
 	{
 		return FALSE;
 	}
+
+	// Validate the chip extension before altering CPU, RAM or PPU. Legacy
+	// DSP4 snapshots have no marker and are never silently resumed.
+	if (m_pDsp == &m_DSP4 &&
+	    (m_uSramSize > SNStateDSP4Offset ||
+	     !m_DSP4.RestoreState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes)))
+		return FALSE;
 
 	m_uFrame = pState->uFrame;
 	m_uLine  = pState->uLine;
@@ -141,7 +154,8 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	// Restore shared RAM before rebuilding the SA-1 maps, because BW-RAM is
 	// backed by m_SRam and the coprocessor keeps only that live pointer.
 	memcpy(m_Ram, pState->Ram, sizeof(m_Ram));
-	memcpy(m_SRam, pState->SRam, sizeof(m_SRam));
+	memcpy(m_SRam, pState->SRam,
+	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset : sizeof(m_SRam));
 	if (m_bSA1)
 	{
 		m_SA1.SetMemory(m_pRom ? m_pRom->GetData() : NULL,

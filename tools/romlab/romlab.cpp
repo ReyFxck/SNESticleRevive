@@ -379,15 +379,7 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
     SnesSystem system;
     system.SetSnesRom(&rom);
     system.Reset();
-    if (rom.m_Flags & SNROM_FLAG_DSP4)
-    {
-        // The reset already initializes every other subsystem, including DSP-4.
-        // Preserve optional battery SRAM without pretending the legacy snapshot
-        // contains the DSP-4 command state.
-        if (system.GetSRAMBytes() > 0)
-            memcpy(system.GetSRAMData(), initial.SRam, (size_t)system.GetSRAMBytes());
-    }
-    else if (!system.RestoreState(const_cast<SnesStateT *>(&initial)))
+    if (!system.RestoreState(const_cast<SnesStateT *>(&initial)))
     {
         *error = "cannot restore initial state";
         return result;
@@ -471,7 +463,7 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
                 }
                 if (firstDivergence &&
                     !DumpArtifacts(options, "divergence", index,
-                                   *result.FinalState, video, !(rom.m_Flags & SNROM_FLAG_DSP4), error))
+                                   *result.FinalState, video, true, error))
                     return result;
                 if (!options.ContinueOnDivergence)
                     break;
@@ -558,13 +550,6 @@ static int RunCommand(const Options &options)
         return 1;
     }
     RomLabStateIO::RomIdentity identity = RomLabStateIO::Identify(rom);
-    if ((rom.m_Flags & SNROM_FLAG_DSP4) &&
-        (!options.StatePath.empty() || !options.CheckpointPath.empty()))
-    {
-        fprintf(stderr, "ROM Lab: DSP-4 legacy states cannot be restored or saved; start from reset\n");
-        return 1;
-    }
-
     InputMovie movie;
     if (!options.InputPath.empty() && !movie.Load(options.InputPath, &error))
     {
@@ -650,7 +635,7 @@ static int RunCommand(const Options &options)
     if (!result.Diverged && !options.DumpDirectory.empty() &&
         result.FinalState && !result.Records.empty() &&
         !DumpArtifacts(options, "final", result.Records.back().Index,
-                       *result.FinalState, result.LastVideo, !(rom.m_Flags & SNROM_FLAG_DSP4), &error))
+                       *result.FinalState, result.LastVideo, true, &error))
     {
         if (trace) fclose(trace);
         fprintf(stderr, "ROM Lab: %s\n", error.c_str());
@@ -803,6 +788,7 @@ static bool CheckDSP4Bus()
     memset(header->Title, ' ', sizeof(header->Title));
     memcpy(header->Title, "TOP GEAR 3000", 13);
     header->RomType = 3;
+    header->SRAMSize = 3; // exercise real battery SRAM alongside the chip blob
     CMemFileIO file;
     file.Open(image.data(), (Uint32)image.size());
     SnesRom rom;
@@ -832,6 +818,41 @@ static bool CheckDSP4Bus()
         read()!=0xffff) return false;
     write(0); write(100); write(3);
     if (read()!=300 || read()!=0) return false;
+    // Save in both halves of a word, with a command and its output pending.
+    // The core must reject old/incomplete or damaged snapshots atomically.
+    auto saved = std::make_unique<SnesStateT>();
+    auto corrupt = std::make_unique<SnesStateT>();
+    auto current = std::make_unique<SnesStateT>();
+    system.GetSRAM()[0] = 0x57;
+    system.GetSRAM()[SNStateDSP4Offset] = 0xA4; // unused, never receives chip bytes
+    write(0); write(0x1234);
+    SNCPUWrite8(cpu, 0x308000, 0x02);
+    system.SaveState(saved.get());
+    if (memcmp(saved->SRam + SNStateDSP4Offset, "DSP4", 4) ||
+        saved->SRam[0] != 0x57) return false;
+    SNCPUWrite8(cpu, 0xbfbfff, 0x01);
+    Uint16 lo = read(), hi = read();
+    system.GetSRAM()[0] = 0x99;
+    if (!system.RestoreState(saved.get()) ||
+        system.GetSRAM()[0] != 0x57 ||
+        system.GetSRAM()[SNStateDSP4Offset] != 0xA4 ||
+        SNCPURead8(cpu,0x30c000)!=0x90) return false;
+    SNCPUWrite8(cpu, 0xbfbfff, 0x01);
+    Uint16 firstByte = SNCPURead8(cpu,0xb08000);
+    system.SaveState(saved.get());
+    Uint16 secondByte = SNCPURead8(cpu,0x3f9fff);
+    if ((firstByte | (secondByte << 8)) != lo || read() != hi) return false;
+    if (!system.RestoreState(saved.get()) ||
+        SNCPURead8(cpu,0x30c000)!=0x90) return false;
+    system.SaveState(current.get());
+    *corrupt = *saved;
+    memset(corrupt->SRam + SNStateDSP4Offset, 0, SNDSP4::StateBytes);
+    corrupt->Ram[0] ^= 0xff;
+    if (system.RestoreState(corrupt.get())) return false;
+    system.SaveState(corrupt.get());
+    if (memcmp(current.get(), corrupt.get(), sizeof(SnesStateT)) ||
+        SNCPURead8(cpu,0x3f9fff)!=secondByte || read()!=hi) return false;
+    puts("DSP-4 complete system save/restore: half input/output, SRAM, legacy reject PASS");
     // A fixed A-bus address can be a streaming cartridge register, not
     // a constant. Transfer a full multiply result to CGRAM using the real
     // MDMA controller and DSP-4 mapping, including both fixed-address modes.
@@ -912,7 +933,7 @@ static bool CheckDSP4RasterIRQ()
     Options options;
     options.Frames = 1;
     options.Video = false;
-    // Exercise the reset-only ROM Lab path, not an incomplete DSP-4 save.
+    // Exercise the complete DSP-4 save/restore path.
     auto initial = std::make_unique<SnesStateT>();
     std::string error;
     if (!PrepareInitialState(rom, options, initial.get(), &error)) return false;
@@ -924,7 +945,7 @@ static bool CheckDSP4RasterIRQ()
                 error.c_str(), result.FinalState->Ram[0], result.FinalState->Ram[1]);
         return false;
     }
-    puts("DSP-4 same-line timer rearm and reset-only ROM Lab: PASS");
+    puts("DSP-4 same-line timer rearm and restored ROM Lab: PASS");
     return true;
 }
 
