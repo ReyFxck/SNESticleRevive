@@ -180,6 +180,11 @@ SNES_WINDOW_MASK_CACHE ?= 1
 # Reuse the GS 3-plane color-math attribute expansion when the exact three
 # resolved color masks for a scanline repeat.
 SNES_COLORMATH_ATTR_CACHE ?= 1
+# Renderer-owned 2 KiB palette LUTs in scratchpad; 0 keeps the EE RAM path.
+SNES_GS_SCRATCH_LUT ?= 1
+ifneq ($(filter 0 1,$(SNES_GS_SCRATCH_LUT)),$(SNES_GS_SCRATCH_LUT))
+$(error SNES_GS_SCRATCH_LUT must be 0 or 1)
+endif
 # Iterate only programmed HDMA channels instead of scanning all eight twice per line.
 SNES_HDMA_ACTIVE_LIST ?= 1
 # 512 rows raises the combined graphics caches from 1.87 to 3.02 MiB.
@@ -256,6 +261,7 @@ CFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) $(CHARSET_FLAGS) \
 	-DSNPPU_BG_CACHE_MASKCLASS=$(SNES_BG_CACHE_MASKCLASS) -DSNPPU_BG_CACHE_FAST_COPY=$(SNES_BG_CACHE_FAST_COPY) -DSNPPU_BG_CACHE_FAST_STAMP=$(SNES_BG_CACHE_FAST_STAMP) \
 	-DSNPPU_BG_COMPOSE_MASKCLASS=$(SNES_BG_COMPOSE_MASKCLASS) \
 	-DSNPPU_WINDOW_MASK_CACHE=$(SNES_WINDOW_MASK_CACHE) -DSNPPU_COLORMATH_ATTR_CACHE=$(SNES_COLORMATH_ATTR_CACHE) \
+	-DSNPPU_GS_SCRATCH_LUT=$(SNES_GS_SCRATCH_LUT) \
 	-DSNESDMAC_HDMA_ACTIVE_LIST=$(SNES_HDMA_ACTIVE_LIST) \
 	-DSNESTICLE_SAFE_FRAMESKIP=$(SNES_SAFE_FRAMESKIP) \
 	-DSNESTICLE_MAX_CATCHUP_FRAMES=$(SNES_MAX_CATCHUP_FRAMES)
@@ -276,6 +282,7 @@ CXXFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) -Wno-narrowing -Wno-overflow -fn
 	-DSNPPU_BG_CACHE_MASKCLASS=$(SNES_BG_CACHE_MASKCLASS) -DSNPPU_BG_CACHE_FAST_COPY=$(SNES_BG_CACHE_FAST_COPY) -DSNPPU_BG_CACHE_FAST_STAMP=$(SNES_BG_CACHE_FAST_STAMP) \
 	-DSNPPU_BG_COMPOSE_MASKCLASS=$(SNES_BG_COMPOSE_MASKCLASS) \
 	-DSNPPU_WINDOW_MASK_CACHE=$(SNES_WINDOW_MASK_CACHE) -DSNPPU_COLORMATH_ATTR_CACHE=$(SNES_COLORMATH_ATTR_CACHE) \
+	-DSNPPU_GS_SCRATCH_LUT=$(SNES_GS_SCRATCH_LUT) \
 	-DSNESDMAC_HDMA_ACTIVE_LIST=$(SNES_HDMA_ACTIVE_LIST) \
 	-DSNESTICLE_SAFE_FRAMESKIP=$(SNES_SAFE_FRAMESKIP) \
 	-DSNESTICLE_MAX_CATCHUP_FRAMES=$(SNES_MAX_CATCHUP_FRAMES)
@@ -1494,6 +1501,7 @@ help:
 	printf "  SNES_BG_COMPOSE_MASKCLASS=0  Disable mask-class BG composition shortcuts for A/B\n"; \
 	printf "  SNES_WINDOW_MASK_CACHE=0      Disable per-line window-mask cache for A/B\n"; \
 	printf "  SNES_COLORMATH_ATTR_CACHE=0   Disable GS color-attribute cache for A/B\n"; \
+	printf "  SNES_GS_SCRATCH_LUT=0         Keep GS palette LUTs in EE RAM for A/B\n"; \
 	printf "  SNES_HDMA_ACTIVE_LIST=0       Disable compact HDMA channel iteration for A/B\n"; \
 	printf "  SNES_SAFE_FRAMESKIP=0        Disable missed-VBlank video recovery for A/B\n"; \
 	printf "  SNES_MAX_CATCHUP_FRAMES=3    Maximum hidden catch-up frames per presentation\n"; \

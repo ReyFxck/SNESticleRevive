@@ -235,6 +235,48 @@ int main()
             assert(out[0]==0x12345678 && out[257]==0x87654321);
         }
     }
+    // Exercise the exact GS palette-table build/update API with a scratchpad
+    // lifetime: poison the 2 KiB tables between rendered frames, but keep
+    // the cache in EE RAM. A complete rebuild must restore every entry.
+    struct PaletteScratch {
+        Uint32 before[16];
+        SnesPPUProbePaletteTables tables;
+        Uint32 after[16];
+    } scratch;
+    static_assert(sizeof(SnesPPUProbePaletteTables)==2048, "scratch layout");
+    memset(scratch.before, 0x63, sizeof(scratch.before));
+    memset(scratch.after, 0x9a, sizeof(scratch.after));
+    bound.Reset();
+    for (unsigned frame=0;frame<128;++frame) {
+        bool carrier=(frame/16)&1;
+        memset(&scratch.tables, 0xed, sizeof(scratch.tables));
+        scratch.tables.Rebuild(palette,carrier,bound);
+        for (unsigned change=0;change<32;++change) {
+            unsigned idx=(frame*32+change)&255;
+            unsigned slot=(idx&~0x18u)|((idx&0x10u)>>1)|((idx&8u)<<1);
+            seed=seed*1664525u+1013904223u;
+            palette[slot]=(seed&0xffffffu)|(idx?0x80000000u:0);
+            scratch.tables.Set(idx,palette[slot],carrier,bound);
+            SnesPPUProbeBuildLut(lut,palette,carrier);
+            for(unsigned x=0;x<256;++x) {
+                index[x]=(Uint8)(x+idx);
+                assert(scratch.tables.lut[x]==lut[x]);
+                assert(scratch.tables.packed[x]==SnesPPUProbePack(SnesPPUProbePalette(palette,x)));
+            }
+            SnesPPUProbeFastDirect(out+1,index,scratch.tables.lut);
+            for(unsigned x=0;x<256;++x) assert(out[x+1]==lut[index[x]]);
+            SnesPPUProbeCompose(reference,index,sub,palette,on,math,half,
+                0x834256,true,false,15,carrier);
+            if(carrier) SnesPPUProbeComposeFast<true,true>(out+1,index,sub,scratch.tables.lut,scratch.tables.packed,on,math,half,0x834256,true,false,15,&bound);
+            else SnesPPUProbeComposeFast<false,true>(out+1,index,sub,scratch.tables.lut,scratch.tables.packed,on,math,half,0x834256,true,false,15,&bound);
+            for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+        }
+        for(unsigned x=0;x<16;++x) {
+            assert(scratch.before[x]==0x63636363u);
+            assert(scratch.after[x]==0x9a9a9a9au);
+        }
+    }
+    std::puts("GS scratch palette tables: 128 rebuilds, 4096 live mutations, exact carriers and guards PASS");
     std::puts("bound fixed palette cache: 8192 lines, HDMA/CGRAM and epoch wrap PASS");
     std::puts("window special cases: 24576 exact lines PASS");
     std::puts("dim cache: 2048 lines with CGRAM/brightness/carrier changes PASS");

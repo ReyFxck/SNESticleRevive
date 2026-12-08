@@ -38,6 +38,25 @@ extern "C" {
 	(PS2MEM_SCRATCHPAD + SNPPU_DMA_HIRES_OFFSET)
 #define SNPPU_DMA_HIRES_BYTES (512 * sizeof(Uint16))
 
+/* The PPU render info ends below 6 KiB. These 2 KiB are exclusively
+   renderer-owned between Begin/End; the SPC mixer borrows scratchpad
+   only after End. The GIF staging region still starts at 8 KiB. */
+#define SNPPU_GS_PALETTE_OFFSET (6 * 1024)
+#if SNPPU_GS_SCRATCH_LUT
+typedef char SNPPUGSPaletteLayoutCheck[
+    (sizeof(SnesRender8pInfoT) <= SNPPU_GS_PALETTE_OFFSET &&
+     SNPPU_GS_PALETTE_OFFSET + sizeof(SnesPPUProbePaletteTables) <= SNPPU_DMA_HIRES_OFFSET) ? 1 : -1];
+#endif
+
+SnesPPUProbePaletteTables &SNPPUBlendGS::ProbeTables()
+{
+#if SNPPU_GS_SCRATCH_LUT
+    return *(SnesPPUProbePaletteTables *)(PS2MEM_SCRATCHPAD + SNPPU_GS_PALETTE_OFFSET);
+#else
+    return m_ProbeTables;
+#endif
+}
+
 /* Three contiguous carrier rows fit before the scratchpad lookup table. */
 #define SNPPU_RAW_BATCH_LINES 3u
 typedef char SNPPURawBatchLayoutCheck[
@@ -145,9 +164,7 @@ void SNPPUBlendGS::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint
 		pPal->Color32[uAddr] = uData;
         if (m_bProbeLutReady) {
             unsigned i = (uAddr & ~0x18u) | ((uAddr & 0x10u) >> 1) | ((uAddr & 8u) << 1);
-            m_ProbeLut[i] = SnesPPUProbeCarrier(uData, SNES_CARRIER_NATIVE_HIRES);
-            m_ProbePacked[i] = SnesPPUProbePack(uData);
-            m_ProbeFixedCache.BindPaletteEntry(i, m_ProbePacked[i]);
+            ProbeTables().Set(i, uData, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache);
         }
 	}
 }
@@ -353,6 +370,9 @@ void SNPPUBlendGS::End()
 	}
 #endif
 
+    // The SPC mixer can overwrite scratchpad after End; no palette access
+    // may trust those tables until the next rendered frame rebuilds them.
+    m_bProbeLutReady = FALSE;
     m_pTarget = NULL;
 }
 
@@ -362,11 +382,12 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uOutAddr)
 {
     m_ProbeFixedCache.Reset();
 #if SNDBG_LOG
-    DLog("[snes-gs-layout] renderer=ee-raw vram out=%X scratch render/stage=%08X/%08X bytes=%u/%u carrier=%ux256 psm=%u",
+    DLog("[snes-gs-layout] renderer=ee-raw vram out=%X scratch render/stage=%08X/%08X bytes=%u/%u carrier=%ux256 psm=%u scratch-lut=%u lut=%08X",
         (unsigned)uOutAddr, (unsigned)PS2MEM_SCRATCHPAD,
         (unsigned)SNPPU_DMA_HIRES_ADDR, (unsigned)sizeof(SnesRender8pInfoT),
         (unsigned)(SNPPU_RAW_BATCH_LINES * SNPPU_DMA_HIRES_BYTES),
-        SNES_CARRIER_WIDTH, SNES_CARRIER_PSM);
+        SNES_CARRIER_WIDTH, SNES_CARRIER_PSM, SNPPU_GS_SCRATCH_LUT,
+        (unsigned)(unsigned long)&ProbeTables());
 #endif
 }
 
@@ -381,23 +402,18 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 #if SNDBG_LOG
     Uint32 start = ProfCtrGetCycle();
 #endif
+    SnesPPUProbePaletteTables &tables = ProbeTables();
     if (!m_bProbeLutReady)
     {
-        for (unsigned i=0;i<256;++i)
-        {
-            Uint32 rgba = SnesPPUProbePalette(pInfo->Pal->Color32, i);
-            m_ProbeLut[i] = SnesPPUProbeCarrier(rgba, SNES_CARRIER_NATIVE_HIRES);
-            m_ProbePacked[i] = SnesPPUProbePack(rgba);
-            m_ProbeFixedCache.BindPaletteEntry(i, m_ProbePacked[i]);
-        }
+        tables.Rebuild(pInfo->Pal->Color32, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache);
         m_bProbeLutReady = TRUE;
     }
     if (bDirectMain)
-        SnesPPUProbeFastDirect(pStage, pInfo->uMain8, m_ProbeLut);
+        SnesPPUProbeFastDirect(pStage, pInfo->uMain8, tables.lut);
     else
         SnesPPUProbeComposeFast<SNES_CARRIER_NATIVE_HIRES,true>(
-            pStage, pInfo->uMain8, pInfo->uSub8, m_ProbeLut,
-            m_ProbePacked,
+            pStage, pInfo->uMain8, pInfo->uSub8, tables.lut,
+            tables.packed,
             pColorMask ? pColorMask[0].uMask8 : NULL,
             pColorMask ? pColorMask[1].uMask8 : NULL,
             pColorMask ? pColorMask[2].uMask8 : NULL,

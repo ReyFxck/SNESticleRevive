@@ -219,6 +219,30 @@ struct SnesPPUProbeFixedCache
     }
 };
 
+/* The two hot tables have the same lifetime and index ordering. On PS2
+   they can share the renderer-owned scratchpad, without competing with
+   the BG/OBJ/CPU working sets in the EE's 8 KiB data cache. */
+struct SnesPPUProbePaletteTables
+{
+    Uint32 lut[256];
+    Uint32 packed[256];
+
+    void Set(unsigned index, Uint32 rgba, bool carrier16,
+             SnesPPUProbeFixedCache &cache)
+    {
+        lut[index] = SnesPPUProbeCarrier(rgba, carrier16);
+        packed[index] = SnesPPUProbePack(rgba);
+        cache.BindPaletteEntry(index, packed[index]);
+    }
+
+    void Rebuild(const Uint32 *palette, bool carrier16,
+                 SnesPPUProbeFixedCache &cache)
+    {
+        for (unsigned i = 0; i < 256; ++i)
+            Set(i, SnesPPUProbePalette(palette, i), carrier16, cache);
+    }
+};
+
 template<bool Subtract, bool FullIntensity, bool Carrier16, bool Bound = false>
 static inline Uint32 SnesPPUProbeFixedPixel(SnesPPUProbeFixedCache *cache,
     unsigned index, const Uint32 *packed, Uint32 fixedColor, bool half,

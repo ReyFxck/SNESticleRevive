@@ -28,8 +28,13 @@ class SNPPUBlendGS : public ISNPPUBlend
     Uint32 m_nRawLines;
     Int32 m_iRawFirstLine;
     Bool m_bProbeLutReady;
-    Uint32 m_ProbeLut[256] _ALIGN(64);
-    Uint32 m_ProbePacked[256] _ALIGN(64);
+#ifndef SNPPU_GS_SCRATCH_LUT
+#define SNPPU_GS_SCRATCH_LUT 1
+#endif
+#if !SNPPU_GS_SCRATCH_LUT
+    SnesPPUProbePaletteTables m_ProbeTables _ALIGN(64);
+#endif
+    SnesPPUProbePaletteTables &ProbeTables();
     SnesPPUProbeFixedCache m_ProbeFixedCache;
     void FlushRawLines();
     Uint32 *BeginRawLine(Int32 iLine);
