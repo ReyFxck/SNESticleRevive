@@ -20,5 +20,8 @@ void SNDSP4::ReportDebug()
         (unsigned)d.commands[9], (unsigned)d.commands[10], (unsigned)d.commands[11],
         (unsigned)d.commands[17], (unsigned)d.commands[20], (unsigned)d.unknown,
         (unsigned)d.readWhileInput, (unsigned)d.writeWhileOutput);
+    DLog("[snes-dsp4-sprites] vehicle-clip-raised=%u mask-candidates=%u budget-rejected=%u hidden-by-clip=%u",
+        (unsigned)d.vehicleClipRaised, (unsigned)d.spriteMaskCandidates,
+        (unsigned)d.spriteBudgetRejected, (unsigned)d.spriteHiddenByClip);
 }
 #endif

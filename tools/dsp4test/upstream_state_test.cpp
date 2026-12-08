@@ -5,6 +5,7 @@
 #include "dsp4/Dsp4.h"
 
 #include <cstdio>
+#include <initializer_list>
 #include <vector>
 
 static int failures = 0;
@@ -68,6 +69,44 @@ int main() {
 		Dsp4 chip;
 		uint8_t junk[3] = {1, 2, 3};
 		expect(!chip.loadState(junk, 3), "a blob that isn't a state is refused");
+	}
+	{
+		// A farther vehicle must be occluded by an earlier, higher road
+		// segment, not revealed when the track descends beyond the crest.
+		// All words below are synthetic; no cart data is used.
+		auto vehicle = [](int firstRow, int dy) {
+			Dsp4 chip;
+			auto words = [&](std::initializer_list<uint16_t> v) {
+				for(auto word : v) put(chip, word);
+			};
+			words({0x03, 5, 11, 0, 0, 0});
+			for(int i = 0; i < 3; ++i) get(chip);
+			words({0x09, 128, 128, 0, 0, 256, 4, 192});
+			put(chip, uint16_t(firstRow));
+			words({0, 48, 0x9000, 0, 0, 64, 0, 0, 0x4000, 0});
+			expect(get(chip) == 0, "09: vehicle projection reply");
+			words({0, 0x1000, 0x2000});
+			put(chip, uint16_t(dy)); put(chip, 0);
+			std::vector<uint16_t> out;
+			for(int i = 0; i < 2; ++i) {
+				uint16_t flag = get(chip);
+				if(flag == 0) break;
+				expect(flag == 1, "09: valid sprite packet");
+				out.push_back(get(chip)); out.push_back(get(chip));
+			}
+			if(out.size() == 4) expect(get(chip) == 0, "09: mask and sprite terminator");
+			words({0, 0x8000, 0x06});
+			uint16_t high = get(chip);
+			for(int i = 1; i < 16; ++i) get(chip);
+			expect(high == (out.empty() ? 0 : out.size() == 2 ? 8 : 40),
+			       "06: only emitted sprites occupy high-table entries");
+			return out;
+		};
+		expect(vehicle(48, 0) == std::vector<uint16_t>{0xa080, 0x3000},
+		       "09: flat road vehicle retained");
+		expect(vehicle(16, 0).empty(), "09: distant vehicle behind hill hidden");
+		expect(vehicle(16, -24) == std::vector<uint16_t>{0x9080, 0x00ee, 0x8880, 0x3000},
+		       "09: vehicle crossing crest clipped by mask");
 	}
 	std::printf("%s\n", failures ? "dsp4: FAILED" : "dsp4: ok");
 	return failures ? 1 : 0;

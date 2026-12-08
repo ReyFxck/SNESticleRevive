@@ -32,7 +32,8 @@ descriptors:
   OBJ, palette and dynamic IRQ/HDMA ordering. No ROM-specific shortcut.
 - Keep the helper out of line to limit the main renderer's instruction
   footprint. No extra cache memory or changes to serialized state.
-- `SNES_BG_CACHE_EARLY_MODE1=0` is a compile-time A/B fallback.
+- The probe is now opt-in on PS2: `SNES_BG_CACHE_EARLY_MODE1=1` for A/B.
+  ROM Lab retains the enabled/disabled comparison.
 
 ## Validation
 
@@ -55,3 +56,24 @@ Early restoration now executes inside the measured map phase, so do
 not compare map ticks alone or sum them with nested restore timing.
 Compare audio and raster appearance as well. Host tests do not execute
 R5900-specific assembly or show target speed. No retail ROM in repo.
+
+
+## Target regression and rollback
+
+The next diag1 capture (emulog 6) regressed in the 59 matched active-race
+windows ending at frames 4680–11640, compared with emulog 5:
+
+| Metric | Previous | Early probe |
+|---|---:|---:|
+| Median estimated core capacity (FPS) | 65.30 | 63.66 |
+| Median actual presentation cadence (FPS) | 56.61 | 50.94 |
+| Late presentations (7080 frames) | 417 | 1251 |
+| Frames exceeding 105% core budget | 49 | 172 |
+| Median map reloads per window | 12876 | 5508 |
+
+This is observational, not identical controller input. The lower reload
+count did not translate into faster gameplay; the extra probe and
+descriptor invalidation may offset the saved work. Disable the early
+probe by default in both PS2 release and diagnostic builds; retain other
+cache, audio, IRQ and GS changes. A/B the same course on target before
+re-enabling it.

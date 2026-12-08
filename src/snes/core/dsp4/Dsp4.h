@@ -73,6 +73,7 @@ private:
 public:
     struct DebugCounters {
         uint32_t commands[32], unknown, readWhileInput, writeWhileOutput;
+        uint32_t vehicleClipRaised, spriteMaskCandidates, spriteBudgetRejected, spriteHiddenByClip;
     };
     DebugCounters takeDebugCounters() {
         DebugCounters result = debug;

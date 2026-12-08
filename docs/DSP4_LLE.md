@@ -89,3 +89,30 @@ and zero oversized CGRAM DMA reports. The ordinary CPU/HDMA raster A/B
 suite matched all 160 checkpoints. No cartridge data is included here.
 PS2/EE and physical-console performance and all DSP-4 geometry edge cases
 still require testing; host FPS is not PS2 FPS.
+
+
+## Vehicle clipping follow-up
+
+A report of distant cars flickering and showing incorrect fragments on
+hills matches the upstream command 09 limitation. Within the existing
+HLE implementation, road objects retain the highest projected road row
+seen so far, but the vehicle view used only the last row. Retain that
+same running minimum for vehicle clipping, so a later lower segment
+cannot reveal a car behind an earlier crest. This is a targeted
+geometric correction, not a complete reproduction of the chip's clipping
+rules. Scanline sprite limits, OAM format and PPU rendering are unchanged.
+
+Synthetic command 09 tests cover flat road, a fully occluded vehicle and
+a partially visible masked vehicle, including the command 06 high table.
+ROM Lab replay of 7200 frames with the same privately supplied cartridge
+and controller movie was deterministic across two runs. Compared with
+the previous renderer, OAM changed in 66 frames, starting at frame
+7130; video changed in 38 frames, and CGRAM was identical throughout.
+There were 39 raised vehicle clipping limits in the replay. This
+confirms the affected path is exercised, but is not an independent DSP-4
+hardware oracle or proof that every flickering vehicle is corrected.
+
+Diag1/2 adds `[snes-dsp4-sprites]`: raised vehicle clip limits, candidate
+mask sprites, entries rejected by the existing tile budget and entries
+hidden by the clip. No counters in release. The counters help distinguish
+projection/occlusion from sprite overflow in subsequent target reports.

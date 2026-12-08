@@ -151,8 +151,8 @@ SNES_BG_CACHE ?= 1
 # Per-mode A/B switches. Mode 1 is the common path; Mode 5 keeps the decoded
 # main/sub pair where avoiding the hires decoder is usually more valuable.
 SNES_BG_CACHE_MODE1 ?= 1
-# Probe warm Mode 1 decoded lines before fetching map descriptors.
-SNES_BG_CACHE_EARLY_MODE1 ?= 1
+# Experimental early probe regressed target race cadence; opt in for A/B.
+SNES_BG_CACHE_EARLY_MODE1 ?= 0
 ifneq ($(filter 0 1,$(SNES_BG_CACHE_EARLY_MODE1)),$(SNES_BG_CACHE_EARLY_MODE1))
 $(error SNES_BG_CACHE_EARLY_MODE1 must be 0 or 1)
 endif
@@ -1495,7 +1495,7 @@ help:
 	printf "  SNES_BG_CHR_REPEAT_FINAL=0   Disable final repeated-CHR row reuse for A/B\n"; \
 	printf "  SNES_BG_CACHE=0              Disable decoded BG/hires line caches for A/B\n"; \
 	printf "  SNES_BG_CACHE_MODE1=0        Disable Mode 1 decoded line cache only\n"; \
-	printf "  SNES_BG_CACHE_EARLY_MODE1=0  Disable pre-map Mode 1 line probe for A/B\n"; \
+	printf "  SNES_BG_CACHE_EARLY_MODE1=1  Enable experimental pre-map Mode 1 line probe for A/B\n"; \
 	printf "  SNES_BG_CACHE_MODE5=0        Disable Mode 5 decoded line cache only\n"; \
 	printf "  SNES_BG_CACHE_OPT=0          Disable Mode 2 decoded line cache\n"; \
 	printf "  SNES_BG_CACHE_MODE2_NORMAL=0 Disable ordinary Mode 2 cache, keep OPT\n"; \

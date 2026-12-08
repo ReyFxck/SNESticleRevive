@@ -67,7 +67,7 @@ forced blank, HDMA and hires/interlace/EXTBG as applicable.
 
 | Game | Symptom / workload | Next verification |
 | --- | --- | --- |
-| Top Gear 3000 | Raster corruption fixed and confirmed; frame drops still present | Match same track/input, audio and frame cadence |
+| Top Gear 3000 | Raster corruption fixed and confirmed; frame drops and distant vehicles flickering on hills | Re-test early-cache rollback and command 09 vehicle clip correction; match same track/input, audio and frame cadence |
 | Top Gear 2 | Comparison workload | Intro, selection, race |
 | Super Mario Kart | Starts set to player 2 instead of player 1 | Cold boot, controller 1/2, manual/automatic joypad reads, saved settings; no game-specific input swap |
 | Star Fox / Yoshi's Island | Super FX performance/compatibility | Representative boot and gameplay; separate release/diag1 |

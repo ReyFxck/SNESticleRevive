@@ -428,7 +428,12 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 	m.olen = 0;
 	if(y <= clip && x + h > 0 && x <= 256) {
 		int32_t sy[2], hi[2], count = 0;
-		if(y + h > clip) sy[count] = clip, hi[count++] = 0x00ee;
+		if(y + h > clip) {
+			sy[count] = clip, hi[count++] = 0x00ee;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+			++debug.spriteMaskCandidates;
+#endif
+		}
 		sy[count] = y, hi[count++] = (attr + tile) & 0xffff;
 		auto line = [&](int32_t at) -> int32_t* {
 			int32_t i = at + LineBase;
@@ -438,6 +443,9 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 		for(int s = 0; s < count && fits; s++)
 			for(int32_t l = sy[s]; l < sy[s] + h; l++)
 				if(int32_t* c = line(l); c && *c + h / 8 > 33) fits = false;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+		if(!fits) ++debug.spriteBudgetRejected;
+#endif
 		if(fits) {
 			for(int s = 0; s < count; s++) {
 				for(int32_t l = sy[s]; l < sy[s] + h; l++)
@@ -449,6 +457,9 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 			}
 		}
 	}
+#if defined(SNDBG_LOG) && SNDBG_LOG
+	else if(y > clip) ++debug.spriteHiddenByClip;
+#endif
 	m.obuf[m.olen++] = 0;
 }
 
@@ -522,7 +533,12 @@ void Dsp4::c09() {
 						m.a = p8 - (p6 + asr(int64_t(p5 - p6) * p2, 16));
 						m.vX = m.st[0] + asr(int64_t(m.a) * p7, 15);
 						m.vY = m.st[1] + asr(int64_t(p4) * p7, 15);
-						m.vClip = m.st[1] + m.row;
+						// Like road objects, vehicles behind a crest must retain
+						// the highest visible road row already crossed by this walk.
+						m.vClip = m.st[1] + m.gmin;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+						if(m.gmin < m.row) ++debug.vehicleClipRaised;
+#endif
 					}
 					GIVE(15, m.a);
 					m.mode = 1;
