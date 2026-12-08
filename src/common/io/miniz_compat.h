@@ -9,9 +9,9 @@
 
 /* Minimal helpers that replace the gz / zip APIs the SNESticle code
    used to call into zlib + minizip-unzip. Backed by miniz instead.
-   Both helpers go through newlib stdio (fopen / fread), which after
-   init_ps2_filesystem_driver() resolves through iomanX, so PS2 paths
-   like cdfs:/, host:/, mass:/ and mc0:/ all work transparently. */
+   Both helpers use fileXio/iomanX, including HostFS URI fallback.
+   ZIP loads synchronously from disk in bounded blocks rather than
+   allocating a copy of the compressed archive. */
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,8 +36,8 @@ int MinizReadGZToBuffer(const char *path,
 /* Opens the zip at `path`, walks the central directory and decompresses
    the first non-directory entry whose name is accepted by `name_filter`
    (or the first entry if `name_filter` is NULL) into `out_buf`.
-   Returns the uncompressed byte count (>0) or -1 if no entry matched
-   or any miniz / IO step failed. The matched file's name (within the
+   Returns the uncompressed byte count (>0) or a MINIZ_READ_* error
+   (or the original negative file-open result). The matched file's name (within the
    archive) is written into `out_filename` if non-NULL, truncated to
    `filename_max` bytes incl. NUL. */
 int MinizReadZipFirstMatch(const char *path,

@@ -21,17 +21,13 @@
 extern int MainBuildHostIOPath(const char *pGuestPath, char *pOut, int nOut);
 
 /* All ROM-source paths reachable by the project are exposed by iomanX.
-   Slurp the compressed file once and hand it to miniz's memory reader, but
-   use direct fileXio calls: one large EE->IOP read avoids the repeated small
-   stdio RPCs that made ZIP/GZ launch noticeably slower on cdfs/mass/SMB. */
+   GZIP still uses the existing bulk reader; ZIP instead uses a bounded
+   file-backed reader below so the entire compressed archive need not fit
+   in one contiguous heap allocation. */
 
-static int read_file_to_alloc(const char *path, void **out_buf, int *out_size)
+static int open_compressed_file(const char *path)
 {
         int fd;
-        int size;
-        int n;
-        void *buf;
-
         if (!path || !path[0])
                 return -1;
 
@@ -47,6 +43,15 @@ static int read_file_to_alloc(const char *path, void **out_buf, int *out_size)
                         fd = fileXioOpen(uri_path, FIO_O_RDONLY, 0);
                 }
         }
+        return fd;
+}
+
+static int read_file_to_alloc(const char *path, void **out_buf, int *out_size)
+{
+        int fd = open_compressed_file(path);
+        int size;
+        int n;
+        void *buf;
         if (fd < 0)
                 return fd;
 
@@ -166,6 +171,78 @@ int MinizReadGZToBuffer(const char *path, void *out_buf, int out_max)
         return (int)produced;
 }
 
+/* Only the main-thread ROM loader invokes this synchronous helper. Use one
+   aligned, reusable block for both miniz's deflate input and the fileXio
+   bounce buffer; during extraction miniz reads into this same block and
+   consumes it before requesting another block. Stored entries and central
+   directory reads copy from the block to their respective destinations. */
+#define ZIP_READ_BLOCK (32 * 1024)
+static unsigned char zip_read_block[ZIP_READ_BLOCK] __attribute__((aligned(64)));
+
+typedef struct ZipFileReader
+{
+        int fd;
+        int size;
+        int pos;
+        int io_failed;
+} ZipFileReader;
+
+static size_t zip_file_read(void *opaque, mz_uint64 offset, void *buffer, size_t bytes)
+{
+        ZipFileReader *reader = (ZipFileReader *)opaque;
+        unsigned char *dst = (unsigned char *)buffer;
+        size_t done = 0;
+
+        if (offset > (mz_uint64)reader->size ||
+            bytes > (mz_uint64)reader->size - offset)
+                return 0;
+        if (!bytes || (dst == zip_read_block && bytes > sizeof(zip_read_block)))
+                return 0;
+        if (reader->pos != (int)offset)
+        {
+                if (fileXioLseek(reader->fd, (int)offset, FIO_SEEK_SET) != (int)offset)
+                {
+                        reader->io_failed = 1;
+                        reader->pos = -1;
+                        return 0;
+                }
+                reader->pos = (int)offset;
+        }
+        while (done < bytes)
+        {
+                size_t remaining = bytes - done;
+                int chunk = remaining > ZIP_READ_BLOCK ? ZIP_READ_BLOCK : (int)remaining;
+                /* For inflate, miniz supplies our own input buffer. Preserve
+                   partially read bytes if the driver returns a short read.
+                   Other callers receive a bounded copy of each block. */
+                unsigned char *target = dst == zip_read_block ? dst + done : zip_read_block;
+                int n = fileXioRead(reader->fd, target, chunk);
+                if (n <= 0 || n > chunk)
+                {
+                        reader->io_failed = 1;
+                        reader->pos = -1;
+                        break;
+                }
+                if (dst != zip_read_block)
+                        memcpy(dst + done, target, (size_t)n);
+                done += (size_t)n;
+                reader->pos += n;
+        }
+        return done;
+}
+
+static int zip_error_result(const mz_zip_archive *zip, const ZipFileReader *reader, int fallback)
+{
+        if (reader->io_failed)
+                return MINIZ_READ_IO_FAIL;
+        if (zip->m_last_error == MZ_ZIP_ALLOC_FAILED)
+                return MINIZ_READ_NO_MEMORY;
+        if (zip->m_last_error == MZ_ZIP_FILE_READ_FAILED ||
+            zip->m_last_error == MZ_ZIP_FILE_SEEK_FAILED)
+                return MINIZ_READ_IO_FAIL;
+        return fallback;
+}
+
 int MinizReadZipFirstMatch(const char *path,
                            void *out_buf,
                            int out_max,
@@ -173,28 +250,41 @@ int MinizReadZipFirstMatch(const char *path,
                            int filename_max,
                            int (*name_filter)(const char *name))
 {
-        void *zip_data = NULL;
-        int zip_size = 0;
+        ZipFileReader reader;
         mz_zip_archive zip;
         mz_uint num_files;
         mz_uint i;
         int result = MINIZ_READ_NO_MATCH;
-        int read_result;
         int saw_match = 0;
         int saw_too_large = 0;
 
         if (!out_buf || out_max <= 0)
                 return -1;
 
-        read_result = read_file_to_alloc(path, &zip_data, &zip_size);
-        if (read_result <= 0)
-                return read_result;
+        reader.fd = open_compressed_file(path);
+        if (reader.fd < 0)
+                return reader.fd;
+        reader.size = fileXioLseek(reader.fd, 0, FIO_SEEK_END);
+        reader.pos = reader.size;
+        reader.io_failed = 0;
+        if (reader.size <= 0)
+        {
+                fileXioClose(reader.fd);
+                return MINIZ_READ_IO_FAIL;
+        }
 
         memset(&zip, 0, sizeof(zip));
-        if (!mz_zip_reader_init_mem(&zip, zip_data, (size_t)zip_size, 0))
+        zip.m_pRead = zip_file_read;
+        zip.m_pIO_opaque = &reader;
+        /* Walk in central-directory order; no filename sort/index needed. */
+        if (!mz_zip_reader_init(&zip, (mz_uint64)reader.size,
+                                MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
         {
-                free(zip_data);
-                return MINIZ_READ_BAD_ARCHIVE;
+                result = zip_error_result(&zip, &reader, MINIZ_READ_BAD_ARCHIVE);
+                printf("[zip-reader] init failed size=%d miniz=%d io=%d\n",
+                       reader.size, (int)zip.m_last_error, reader.io_failed);
+                fileXioClose(reader.fd);
+                return result;
         }
 
         num_files = mz_zip_reader_get_num_files(&zip);
@@ -216,9 +306,10 @@ int MinizReadZipFirstMatch(const char *path,
                         continue;
                 }
 
-                if (mz_zip_reader_extract_to_mem(
+                if (mz_zip_reader_extract_to_mem_no_alloc(
                                 &zip, i, out_buf,
-                                (size_t)st.m_uncomp_size, 0))
+                                (size_t)st.m_uncomp_size, 0,
+                                zip_read_block, sizeof(zip_read_block)))
                 {
                         result = (int)st.m_uncomp_size;
                         if (out_filename && filename_max > 0)
@@ -230,7 +321,9 @@ int MinizReadZipFirstMatch(const char *path,
                 }
                 else
                 {
-                        result = MINIZ_READ_EXTRACT_FAIL;
+                        result = zip_error_result(&zip, &reader, MINIZ_READ_EXTRACT_FAIL);
+                        if (result == MINIZ_READ_IO_FAIL || result == MINIZ_READ_NO_MEMORY)
+                                break;
                 }
         }
 
@@ -238,11 +331,14 @@ int MinizReadZipFirstMatch(const char *path,
         {
                 if (!saw_match)
                         result = MINIZ_READ_NO_MATCH;
-                else if (saw_too_large)
+                else if (saw_too_large && result == MINIZ_READ_NO_MATCH)
                         result = MINIZ_READ_TOO_LARGE;
         }
 
+        if (result <= 0)
+                printf("[zip-reader] extraction failed size=%d result=%d miniz=%d io=%d\n",
+                       reader.size, result, (int)zip.m_last_error, reader.io_failed);
         mz_zip_reader_end(&zip);
-        free(zip_data);
+        fileXioClose(reader.fd);
         return result;
 }

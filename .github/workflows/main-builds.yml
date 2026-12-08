@@ -197,6 +197,9 @@ jobs:
       - name: Verify HostFS URI and directory handling
         run: python3 tools/test_hostfs_saf.py
 
+      - name: Verify bounded ZIP loading and error recovery
+        run: bash tools/ziptest/test.sh
+
       - name: Verify boot origin and lazy storage policy
         run: python3 tools/test_boot_origin.py
 
