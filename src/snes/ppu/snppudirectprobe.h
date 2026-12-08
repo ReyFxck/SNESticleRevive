@@ -154,6 +154,41 @@ static inline Uint32 SnesPPUProbeScale(Uint32 rgba, unsigned brightness)
     const Uint32 g = ((rgba & 0x0000ff00u) * brightness >> 7) & 0x0000ff00u;
     return 0x80000000u | rb | g;
 }
+/* A dim, identity-math line uses the same output for every occurrence of
+   a palette index. Build only the active brightness, and update individual
+   CGRAM entries while it is live. No per-pixel tag lookup or RGB multiply.
+   This LUT lives in EE RAM, not the fixed 2 KiB scratch palette slab. */
+struct SnesPPUProbeDimLut
+{
+    Uint32 pixels[256];
+    unsigned intensity = 16, pending = 16;
+    bool carrier16 = false;
+    void Reset() { intensity = pending = 16; }
+    void Set(unsigned index, Uint32 packed)
+    {
+        if (intensity < 15)
+            pixels[index] = SnesPPUProbeCarrier(
+                SnesPPUProbeScale(SnesPPUProbeUnpack(packed), intensity * 128u / 15u), carrier16);
+    }
+    // Admit only after two observations of the same level. A raster
+    // effect changing brightness every line keeps the existing lazy path.
+    const Uint32 *TryGet(const Uint32 *packed, unsigned level, bool carrier)
+    {
+        if (level >= 15) return 0;
+        if (intensity != level || carrier16 != carrier) {
+            if (pending != level) {
+                pending = level;
+                return 0;
+            }
+            intensity = level;
+            carrier16 = carrier;
+            for (unsigned i = 0; i < 256; ++i) Set(i, packed[i]);
+        }
+        pending = level;
+        return pixels;
+    }
+};
+
 template<bool Subtract>
 static inline Uint32 SnesPPUProbePackedMath(Uint32 a, Uint32 b, bool half)
 {

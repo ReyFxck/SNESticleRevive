@@ -36,6 +36,7 @@ class SNPPUBlendGS : public ISNPPUBlend
 #endif
     SnesPPUProbePaletteTables &ProbeTables();
     SnesPPUProbeFixedCache m_ProbeFixedCache;
+    SnesPPUProbeDimLut m_DimLut;
     void FlushRawLines();
     Uint32 *BeginRawLine(Int32 iLine);
     void EndRawLine();

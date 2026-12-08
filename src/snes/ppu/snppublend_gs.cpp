@@ -84,6 +84,7 @@ struct SNPPUGSDiagT
 	Uint32 BlackLines;
 	Uint32 BlackSpans;
 	Uint32 DirectMainLines;
+	Uint32 DimDirectLines;
 	Uint32 FixedSubLines;
 	Uint32 StageMismatch;
 	Uint32 SourceHash;
@@ -165,6 +166,7 @@ void SNPPUBlendGS::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint
         if (m_bProbeLutReady) {
             unsigned i = (uAddr & ~0x18u) | ((uAddr & 0x10u) >> 1) | ((uAddr & 8u) << 1);
             ProbeTables().Set(i, uData, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache);
+            m_DimLut.Set(i, ProbeTables().packed[i]);
         }
 	}
 }
@@ -177,6 +179,7 @@ void SNPPUBlendGS::UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 
 	PROF_ENTER("SNPPUBlendUpdatePalette");
 
 	m_bProbeLutReady = FALSE;
+    m_DimLut.Reset();
 	pPal->Color32[0] = SNPPUColorConvert15to32(pCGRam[0]);
 	for (iEntry=1; iEntry < 256; iEntry++)
 	{
@@ -240,6 +243,7 @@ static void _GPFifoUploadTextureTracked(int TBP, int TBW, int xofs,
 void SNPPUBlendGS::Begin(CRenderSurface *pTarget)
 {
     m_bProbeLutReady = FALSE;
+    m_DimLut.Reset();
     // Fixed-effect cache is keyed by real source color and effect; it lives in EE RAM.
 #if SNDBG_LOG
 	_SNPPUGSDiagEnsureSession();
@@ -336,7 +340,7 @@ void SNPPUBlendGS::End()
 	{
 		Uint32 uLines = _SNPPUGSDiag.Lines ? _SNPPUGSDiag.Lines : 1;
 		Uint32 uSync = _SNPPUGSDiag.SyncCalls ? _SNPPUGSDiag.SyncCalls : 1;
-		DLog("[snes-gs] frames/lines=%u/%u avgcyc sync/copy/kick=%u/%u/%u avg-copy-bytes=%u pal-uploads/full/sparse=%u/%u/%u pal-gif-bytes=%u intensity-lines=%u direct-main-lines=%u fixed-sub-lines=%u black-lines=%u black-spans=%u ticks-sync/copy/kick=%u/%u/%u sync-calls=%u",
+		DLog("[snes-gs] frames/lines=%u/%u avgcyc sync/copy/kick=%u/%u/%u avg-copy-bytes=%u pal-uploads/full/sparse=%u/%u/%u pal-gif-bytes=%u intensity-lines=%u direct-main-lines=%u fixed-sub-lines=%u black-lines=%u black-spans=%u ticks-sync/copy/kick=%u/%u/%u sync-calls=%u dim-direct-lines=%u",
 			(unsigned)_SNPPUGSDiag.Frames, (unsigned)_SNPPUGSDiag.Lines,
 			(unsigned)(_SNPPUGSDiag.SyncCycles / uSync),
 			(unsigned)(_SNPPUGSDiag.CopyCycles / uLines),
@@ -354,7 +358,8 @@ void SNPPUBlendGS::End()
 			(unsigned)_SNPPUGSDiag.SyncCycles,
 			(unsigned)_SNPPUGSDiag.CopyCycles,
 			(unsigned)_SNPPUGSDiag.KickCycles,
-			(unsigned)_SNPPUGSDiag.SyncCalls);
+			(unsigned)_SNPPUGSDiag.SyncCalls,
+            (unsigned)_SNPPUGSDiag.DimDirectLines);
 		#if SNDBG_DEEP
 		DLog("[snes-gs-deep] mismatch stage/copy=%u/0",
 			(unsigned)_SNPPUGSDiag.StageMismatch);
@@ -397,7 +402,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 {
     if (!m_pTarget || iLine < 0 || iLine >= 256) return;
     const Bool bApplyIntensity = uIntensity < 15;
-    const Bool bDirectMain = pColorMask == NULL && !bApplyIntensity;
+    const Bool bDirectMain = pColorMask == NULL;
     Uint32 *pStage = BeginRawLine(iLine);
 #if SNDBG_LOG
     Uint32 start = ProfCtrGetCycle();
@@ -408,8 +413,10 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
         tables.Rebuild(pInfo->Pal->Color32, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache);
         m_bProbeLutReady = TRUE;
     }
-    if (bDirectMain)
-        SnesPPUProbeFastDirect(pStage, pInfo->uMain8, tables.lut);
+    const Uint32 *directLut = bDirectMain ?
+        (bApplyIntensity ? m_DimLut.TryGet(tables.packed, uIntensity, SNES_CARRIER_NATIVE_HIRES) : tables.lut) : NULL;
+    if (directLut)
+        SnesPPUProbeFastDirect(pStage, pInfo->uMain8, directLut);
     else
         SnesPPUProbeComposeFast<SNES_CARRIER_NATIVE_HIRES,true>(
             pStage, pInfo->uMain8, pInfo->uSub8, tables.lut,
@@ -421,7 +428,8 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
             bAddSub, uIntensity, &m_ProbeFixedCache);
 #if SNDBG_LOG
     _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
-    if (bDirectMain) ++_SNPPUGSDiag.DirectMainLines;
+    if (bDirectMain && !bApplyIntensity) ++_SNPPUGSDiag.DirectMainLines;
+    if (directLut && bApplyIntensity) ++_SNPPUGSDiag.DimDirectLines;
     if (bApplyIntensity) ++_SNPPUGSDiag.IntensityLines;
     if (bFixedSub) ++_SNPPUGSDiag.FixedSubLines;
 #endif

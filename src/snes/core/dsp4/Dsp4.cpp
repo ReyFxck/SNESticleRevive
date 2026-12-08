@@ -61,6 +61,7 @@ void Dsp4::reset() {
 	m = State{};
 #if defined(SNDBG_LOG) && SNDBG_LOG
     debug = DebugCounters{};
+    debugOriginalViewClip = debugOriginalClip = 0;
 #endif
 	m.dr = 0xffff;
 }
@@ -377,6 +378,9 @@ void Dsp4::addSprite(int32_t x, bool big) {
 		int32_t bits = (x & 0x100 ? 1 : 0) | (big ? 2 : 0);
 		m.hiTable[m.spriteCount / 8] |= bits << (2 * (m.spriteCount % 8));
 	}
+#if defined(SNDBG_LOG) && SNDBG_LOG
+    if(m.spriteCount >= 128) ++debug.oamOverflow;
+#endif
 	m.spriteCount++;
 }
 
@@ -426,6 +430,12 @@ void Dsp4::c06() {
 void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int32_t tile) {
 	int32_t h = big ? 16 : 8;
 	m.olen = 0;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+    if(clip < debugOriginalClip && x + h > 0 && x <= 256) {
+        if(y > clip && y <= debugOriginalClip) ++debug.vehicleExtraHidden;
+        else if(y <= clip && y + h > clip) ++debug.vehicleExtraMask;
+    }
+#endif
 	if(y <= clip && x + h > 0 && x <= 256) {
 		int32_t sy[2], hi[2], count = 0;
 		if(y + h > clip) {
@@ -473,6 +483,9 @@ void Dsp4::c09() {
 		for(m.k = 0; m.k < 7; m.k++) NEED(1, m.st[m.k]);
 		m.X = m.Y = m.clip = m.attr = m.group = 0;
 		m.vX = m.vY = m.vClip = 0;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+        debugOriginalViewClip = debugOriginalClip = 0;
+#endif
 		m.gmin = 0x7fff;
 		m.n = 0;  // set when the stream ends
 		NEED(2, m.w1);
@@ -508,6 +521,9 @@ void Dsp4::c09() {
 				m.X = m.vX;
 				m.Y = m.vY;
 				m.clip = m.vClip;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+                debugOriginalClip = debugOriginalViewClip;
+#endif
 				m.mode = 1;
 				continue;
 			}
@@ -537,6 +553,7 @@ void Dsp4::c09() {
 						// the highest visible road row already crossed by this walk.
 						m.vClip = m.st[1] + m.gmin;
 #if defined(SNDBG_LOG) && SNDBG_LOG
+						debugOriginalViewClip = m.st[1] + m.row;
 						if(m.gmin < m.row) ++debug.vehicleClipRaised;
 #endif
 					}
@@ -553,6 +570,9 @@ void Dsp4::c09() {
 				m.X = m.st[0] + asr(int64_t(s16(m.a)) * m.D, 15) - s16(m.rowB);
 				m.Y = m.st[1] + s16(m.rowA) + asr(int64_t(s16(m.c)) * m.D, 15);
 				m.clip = m.st[1] + std::min(m.gmin, s16(m.rowA));
+#if defined(SNDBG_LOG) && SNDBG_LOG
+                debugOriginalClip = m.clip;
+#endif
 				m.group = 0;
 				m.mode = 1;
 				break;

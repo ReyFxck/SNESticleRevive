@@ -276,6 +276,39 @@ int main()
             assert(scratch.after[x]==0x9a9a9a9au);
         }
     }
+    // Compare the new dim direct table against the old scalar compositor,
+    // including index zero alpha, both carriers, partial identity math,
+    // raster CGRAM writes and a full palette replacement between frames.
+    SnesPPUProbeDimLut dim;
+    for (unsigned frame=0;frame<64;++frame) {
+        const bool carrier = (frame / 16) & 1;
+        dim.Reset();
+        scratch.tables.Rebuild(palette,carrier,bound);
+        for (unsigned level=0;level<15;++level) {
+            for (unsigned change=0;change<4;++change) {
+                const unsigned idx = (frame*13+level*7+change)&255;
+                const unsigned slot=(idx&~0x18u)|((idx&0x10u)>>1)|((idx&8u)<<1);
+                seed=seed*1664525u+1013904223u;
+                palette[slot]=(seed&0xffffffu)|(idx?0x80000000u:0);
+                scratch.tables.Set(idx,palette[slot],carrier,bound);
+                dim.Set(idx,scratch.tables.packed[idx]);
+                for(unsigned x=0;x<256;++x) index[x]=Uint8(x+idx);
+                const Uint32 *dimLut = dim.TryGet(scratch.tables.packed,level,carrier);
+                assert((dimLut != 0) == (change != 0));
+                if (dimLut) SnesPPUProbeFastDirect(out+1,index,dimLut);
+                else if (carrier) SnesPPUProbeComposeFast<true>(out+1,index,sub,scratch.tables.lut,scratch.tables.packed,0,0,0,0,false,false,level,&bound);
+                else SnesPPUProbeComposeFast<false>(out+1,index,sub,scratch.tables.lut,scratch.tables.packed,0,0,0,0,false,false,level,&bound);
+                SnesPPUProbeCompose(reference,index,sub,palette,0,0,0,0,false,false,level,carrier);
+                for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+                memset(on,0xff,sizeof(on));
+                memset(math,0xa5,sizeof(math));
+                memset(half,0,sizeof(half));
+                SnesPPUProbeCompose(reference,index,sub,palette,on,math,half,0,true,change&1,level,carrier);
+                for(unsigned x=0;x<256;++x) assert(out[x+1]==reference[x]);
+            }
+        }
+    }
+    std::puts("dim direct LUT: 3840 lines, all dim levels, both carriers and live palette writes PASS");
     std::puts("GS scratch palette tables: 128 rebuilds, 4096 live mutations, exact carriers and guards PASS");
     std::puts("bound fixed palette cache: 8192 lines, HDMA/CGRAM and epoch wrap PASS");
     std::puts("window special cases: 24576 exact lines PASS");

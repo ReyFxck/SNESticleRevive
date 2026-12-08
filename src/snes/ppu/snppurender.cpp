@@ -567,12 +567,14 @@ static Bool bPrint = TRUE;
 #if CODE_PLATFORM == CODE_PS2
 		/* If no main-screen source is selected by CGADSUB, the sub screen and
 		   all add/sub masks are mathematically unable to change the result.
-		   With main clipping disabled and brightness at 15, the GS can expand
-		   the indexed main line directly into the output texture. */
+		   With main clipping disabled, the GS can expand the indexed main
+		   line directly using a palette at the current brightness. */
 		bDirectMain = !bPseudoHiresSimple && !bMode56HiresSimple &&
 		              (pRegs->cgadsub & 0x3F) == 0 &&
 		              (pRegs->cgwsel & 0xC0) == 0 &&
-		              m_pPPU->GetIntensity() == 15;
+                      (m_pPPU->GetIntensity() == 15 ||
+                       (!(pRegs->setini & SNESPPU_SETINI_PSEUDOHIR) &&
+                        uBGMode != 5 && uBGMode != 6));
 		/* CGWSEL.1 clear selects the fixed colour as the colour-math
 		   operand.  In normal-resolution modes TS is not part of the picture,
 		   so the PS2 backend can omit its empty texture while retaining the
@@ -644,12 +646,12 @@ static Bool bPrint = TRUE;
 
 #if CODE_PLATFORM == CODE_PS2
 		/* CGADSUB selects sources, not necessarily visible pixels. Once the
-		   effective math mask is empty, an unclipped, full-brightness normal
+		   effective math mask is empty, an unclipped normal
 		   line has exactly the same result as palette-expanded main pixels.
 		   Native/pseudo hires still need both screens as visible dots. */
 		if (!bDirectMain && !(pRegs->setini & SNESPPU_SETINI_PSEUDOHIR) &&
 		    (pRegs->bgmode & 7) != 5 && (pRegs->bgmode & 7) != 6 &&
-		    (pRegs->cgwsel & 0xC0) == 0 && m_pPPU->GetIntensity() == 15 &&
+		    (pRegs->cgwsel & 0xC0) == 0 &&
 		    (SNMaskIsEmpty(&ColorMask[1]) ||
 		     SnesPPUMathIsIdentity(&ColorMask[1], &ColorMask[2],
 		        &pRenderInfo->SubAddSubMask, (pRegs->cgwsel & 0x02u) != 0,

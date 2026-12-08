@@ -74,6 +74,7 @@ public:
     struct DebugCounters {
         uint32_t commands[32], unknown, readWhileInput, writeWhileOutput;
         uint32_t vehicleClipRaised, spriteMaskCandidates, spriteBudgetRejected, spriteHiddenByClip;
+        uint32_t vehicleExtraHidden, vehicleExtraMask, oamOverflow;
     };
     DebugCounters takeDebugCounters() {
         DebugCounters result = debug;
@@ -82,6 +83,8 @@ public:
     }
 private:
     DebugCounters debug{};
+    // Diagnostic-only counterfactual of the pre-hill clipping limit.
+    int32_t debugOriginalViewClip = 0, debugOriginalClip = 0;
 #endif
 	State m{};
 };

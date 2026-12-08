@@ -100,6 +100,12 @@ int main() {
 			for(int i = 1; i < 16; ++i) get(chip);
 			expect(high == (out.empty() ? 0 : out.size() == 2 ? 8 : 40),
 			       "06: only emitted sprites occupy high-table entries");
+#if defined(SNDBG_LOG) && SNDBG_LOG
+            const auto debug = chip.takeDebugCounters();
+            expect(debug.vehicleClipRaised == unsigned(firstRow < 48), "09: raised clip diagnostic");
+            expect(debug.vehicleExtraHidden == unsigned(firstRow == 16 && dy == 0), "09: extra hidden diagnostic");
+            expect(debug.vehicleExtraMask == unsigned(firstRow == 16 && dy == -24), "09: extra mask diagnostic");
+#endif
 			return out;
 		};
 		expect(vehicle(48, 0) == std::vector<uint16_t>{0xa080, 0x3000},
