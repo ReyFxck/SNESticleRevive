@@ -2215,8 +2215,11 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 
 	if (m_pRom)
 	{
+		/* DSP-4 racing software also rewrites HTIME inside an IRQ and
+		   waits for a second match on the same line before palette DMA.
+		   Use the existing reschedulable timer; do not modify DMA counts. */
 		m_bDynamicHVIRQ =
-			(m_pRom->m_Flags & SNROM_FLAG_PILOTWINGS_DYNAMIC_HVIRQ)
+			(m_pRom->m_Flags & (SNROM_FLAG_PILOTWINGS_DYNAMIC_HVIRQ | SNROM_FLAG_DSP4))
 				? TRUE : FALSE;
 		#ifdef SNES_DSP1
 		m_DSP1.SetTargetYSubtract(
@@ -2257,8 +2260,8 @@ Int32 SnesSystem::CalculateLineIRQCycle()
 
 void SnesSystem::RescheduleLineIRQ(Bool bAllowImmediate)
 {
-	/* Pilotwings changes $4200/$4207-$420A after ExecuteLine() already
-	   calculated the timer event. Stop the CPU batch and give its unused
+	/* Games with raster IRQ reprogramming change $4200/$4207-$420A after
+	   ExecuteLine() calculated the timer event. Stop the CPU batch and give its unused
 	   clocks back so the new compare can take effect on this scanline. */
 	if (!m_bDynamicHVIRQ || !m_bLineIRQActive)
 		return;

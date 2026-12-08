@@ -164,3 +164,12 @@ mais forte.
 
 ROMs, SRAMs e saves de usuário devem permanecer fora do Git. O ROM Lab não
 envia esses arquivos para nenhum serviço.
+
+### DSP-4 cartridges
+
+DSP-4 supports running from reset (`--rom`, optional `--sram`, `--input`,
+`--verify-determinism`). The legacy state format has no DSP-4 command state,
+so `--state` and `--checkpoint` are rejected. Debug dumps contain a
+non-restorable `.snapshot`, framebuffer and opcode trace instead. The
+frame checkpoint comparison covers the legacy core state and rendered
+video, not the internal DSP-4 state in isolation.

@@ -290,7 +290,7 @@ static bool WritePPM(const std::filesystem::path &path,
 static bool DumpArtifacts(const Options &options, const char *label,
                           uint64_t index, const SnesStateT &state,
                           const std::vector<uint8_t> &video,
-                          std::string *error)
+                          bool restorable, std::string *error)
 {
     if (options.DumpDirectory.empty())
         return true;
@@ -307,7 +307,7 @@ static bool DumpArtifacts(const Options &options, const char *label,
              (unsigned long long)index);
     std::filesystem::path directory(options.DumpDirectory);
     if (!RomLabStateIO::SaveRawState(
-            (directory / (std::string(base) + ".state")).string(),
+            (directory / (std::string(base) + (restorable ? ".state" : ".snapshot"))).string(),
             state, error))
         return false;
     if (!video.empty() && !WritePPM(
@@ -377,7 +377,15 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
     SnesSystem system;
     system.SetSnesRom(&rom);
     system.Reset();
-    if (!system.RestoreState(const_cast<SnesStateT *>(&initial)))
+    if (rom.m_Flags & SNROM_FLAG_DSP4)
+    {
+        // The reset already initializes every other subsystem, including DSP-4.
+        // Preserve optional battery SRAM without pretending the legacy snapshot
+        // contains the DSP-4 command state.
+        if (system.GetSRAMBytes() > 0)
+            memcpy(system.GetSRAMData(), initial.SRam, (size_t)system.GetSRAMBytes());
+    }
+    else if (!system.RestoreState(const_cast<SnesStateT *>(&initial)))
     {
         *error = "cannot restore initial state";
         return result;
@@ -461,7 +469,7 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
                 }
                 if (firstDivergence &&
                     !DumpArtifacts(options, "divergence", index,
-                                   *result.FinalState, video, error))
+                                   *result.FinalState, video, !(rom.m_Flags & SNROM_FLAG_DSP4), error))
                     return result;
                 if (!options.ContinueOnDivergence)
                     break;
@@ -548,6 +556,12 @@ static int RunCommand(const Options &options)
         return 1;
     }
     RomLabStateIO::RomIdentity identity = RomLabStateIO::Identify(rom);
+    if ((rom.m_Flags & SNROM_FLAG_DSP4) &&
+        (!options.StatePath.empty() || !options.CheckpointPath.empty()))
+    {
+        fprintf(stderr, "ROM Lab: DSP-4 legacy states cannot be restored or saved; start from reset\n");
+        return 1;
+    }
 
     InputMovie movie;
     if (!options.InputPath.empty() && !movie.Load(options.InputPath, &error))
@@ -634,7 +648,7 @@ static int RunCommand(const Options &options)
     if (!result.Diverged && !options.DumpDirectory.empty() &&
         result.FinalState && !result.Records.empty() &&
         !DumpArtifacts(options, "final", result.Records.back().Index,
-                       *result.FinalState, result.LastVideo, &error))
+                       *result.FinalState, result.LastVideo, !(rom.m_Flags & SNROM_FLAG_DSP4), &error))
     {
         if (trace) fclose(trace);
         fprintf(stderr, "ROM Lab: %s\n", error.c_str());
@@ -857,6 +871,58 @@ static bool CheckDSP4Bus()
     system.Reset();
     if (read()!=0xffff || SNCPURead8(cpu,0x30c000)!=0x80) return false;
     puts("DSP-4 integrated mapper, mirrored bus, direct HLE, unload: PASS");
+    return true;
+}
+
+// A masked IRQ must wake WAI twice on the same scanline when software
+// changes H compare after the first match. Static line-start scheduling
+// loses the second event; raster palette DMA then runs on the wrong line.
+static bool CheckDSP4RasterIRQ()
+{
+    auto image = BuildSelfTestRom();
+    auto *header = reinterpret_cast<SNRomInfoT *>(&image[0x7FC0]);
+    memset(header->Title, ' ', sizeof(header->Title));
+    memcpy(header->Title, "TOP GEAR 3000", 13);
+    header->RomType = 3;
+    const Uint8 code[] = {
+        0x78,                         // SEI: IRQ wakes WAI without vectoring
+        0xa9, 0x32, 0x8d, 0x07, 0x42, // HTIME = 50
+        0x9c, 0x08, 0x42,
+        0xa9, 0x64, 0x8d, 0x09, 0x42, // VTIME = 100
+        0x9c, 0x0a, 0x42,
+        0xa9, 0x30, 0x8d, 0x00, 0x42, // V+H IRQ
+        0xcb,                         // wait for H=50,V=100
+        0xad, 0x11, 0x42,             // acknowledge TIMEUP
+        0xa9, 0xff, 0x8d, 0x07, 0x42, // HTIME = 255, later on same line
+        0xcb,                         // must wake this line, not next frame
+        0xad, 0x11, 0x42,
+        0xad, 0x37, 0x21,             // latch beam counters
+        0xad, 0x3d, 0x21, 0x85, 0x00, // record V counter low byte
+        0xa9, 0x5a, 0x85, 0x01,       // completion marker
+        0xdb                          // STP
+    };
+    memcpy(image.data(), code, sizeof(code));
+    CMemFileIO file;
+    file.Open(image.data(), (Uint32)image.size());
+    SnesRom rom;
+    if (rom.LoadRom(&file) != Emu::Rom::LOADERROR_NONE ||
+        !(rom.m_Flags & SNROM_FLAG_DSP4)) return false;
+    Options options;
+    options.Frames = 1;
+    options.Video = false;
+    // Exercise the reset-only ROM Lab path, not an incomplete DSP-4 save.
+    auto initial = std::make_unique<SnesStateT>();
+    std::string error;
+    if (!PrepareInitialState(rom, options, initial.get(), &error)) return false;
+    RunResult result = RunOnce(rom, options, *initial, InputMovie{}, nullptr, nullptr, &error);
+    if (!error.empty() || result.Records.size() != 1 ||
+        result.FinalState->Ram[0] != 100 || result.FinalState->Ram[1] != 0x5a)
+    {
+        fprintf(stderr, "DSP-4 same-line IRQ: %s V=%u, completion=%02X\n",
+                error.c_str(), result.FinalState->Ram[0], result.FinalState->Ram[1]);
+        return false;
+    }
+    puts("DSP-4 same-line timer rearm and reset-only ROM Lab: PASS");
     return true;
 }
 
@@ -1766,6 +1832,7 @@ static bool CheckActiveSCPUPollDifferential()
 static int SelfTestCommand()
 {
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
+    if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;

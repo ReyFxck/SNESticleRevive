@@ -138,7 +138,8 @@ private:
 
 	Uint32		m_uSramSize;
 
-	/* Pilotwings rewrites the H/V timer while a scanline is already running.
+	/* Pilotwings and DSP-4 racing software rewrite the H/V timer while
+	   a scanline is already running.
 	   These fields are transient scheduler state and are intentionally not
 	   part of save states. */
 	Bool		m_bDynamicHVIRQ;

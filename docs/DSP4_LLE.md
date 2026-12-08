@@ -59,3 +59,33 @@ Credit: StackBlender LLC. Original source:
 https://github.com/StackBlender/snes-dsp4/tree/3155961302d89b7af215d23f0089574ed1de896e
 Original GPL-3.0-or-later notices retained in the source. No commercial
 microcode or game ROM is included.
+
+## Raster IRQ / palette DMA correction
+
+Top Gear 3000 reprograms the H/V IRQ timer within its raster handler and
+uses WAI to synchronize palette transfers. With the static line-start timer
+scheduler, a later H compare on the same scanline was missed. In racing
+scenes the following DMA requests could have DAS=0000 (65536 bytes, as on
+hardware) instead of the intended small palette transfer. The result was
+severe CGRAM corruption, horizontal colour bands and wasted emulated DMA
+cycles. DSP-4 command math was not the cause of this particular failure.
+
+DSP-4 carts now use the existing dynamically rescheduled H/V timer path
+(the same path used by Pilotwings). This is a scheduler selection, not a
+ROM patch, CGRAM filter, zero-length DMA suppression or DSP-4 arithmetic
+change. Other cartridge scheduling is unchanged; a blanket enable needs
+broader timing and EE profiling before adoption.
+
+ROM Lab can now boot DSP-4 carts from reset, including an optional battery
+SRAM file, without restoring an incomplete legacy state. `--state` and
+`--checkpoint` remain unavailable for DSP-4. Debug dumps use `.snapshot`
+for incomplete core state, while image and opcode dumps remain usable.
+
+Validation: the synthetic same-line H+V IRQ/WAI test fails with the old
+scheduler and passes with this change. The host ROM Lab reproduced the
+reported corruption with a privately supplied cartridge dump, then ran
+7200 frames (including a race) twice with identical recorded checkpoints
+and zero oversized CGRAM DMA reports. The ordinary CPU/HDMA raster A/B
+suite matched all 160 checkpoints. No cartridge data is included here.
+PS2/EE and physical-console performance and all DSP-4 geometry edge cases
+still require testing; host FPS is not PS2 FPS.
