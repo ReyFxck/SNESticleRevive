@@ -27,6 +27,9 @@
 #ifndef SNPPU_BG_LINE_CACHE_WAYS
 #define SNPPU_BG_LINE_CACHE_WAYS 2u
 #endif
+#ifndef SNPPU_BG_CACHE_EARLY_MODE1
+#define SNPPU_BG_CACHE_EARLY_MODE1 1
+#endif
 #ifndef SNPPU_BG_CACHE_PACKED_KEY
 #define SNPPU_BG_CACHE_PACKED_KEY 1
 #endif
@@ -86,6 +89,19 @@ _INLINE Uint32 SnesPPUBGLineCacheKeyState(const SnesPPUBGLineCacheKeyT *pKey)
 	return pKey->uVramState;
 }
 #endif
+
+/* Mode 1 only, ordinary non-mosaic rows. The abstract map address
+   uses the same quadrant/half/fine bits as FetchBG's tile descriptor key. */
+_INLINE Uint32 SnesPPUBGMode1FetchState(const SnesBGInfoT *info, Int32 line)
+{
+    const Uint32 x = info->uScrollX, y = info->uScrollY + line;
+    const Uint32 shift = 3u + info->uChrSize;
+    const Uint32 tx = (x >> shift) & 63u, ty = (y >> shift) & 63u;
+    return (tx & 31u) | ((ty & 31u) << 5) |
+           ((tx >> 5) << 10) | ((ty >> 5) << 11) |
+           (info->uChrSize ? (((x & 8u) << 9) | ((y & 8u) << 10)) : 0u) |
+           ((x & 7u) << 16) | ((y & 7u) << 24);
+}
 
 /* Fine X changes which 256-pixel window is selected from the decoded
    33-tile row, but not the row itself. Keep every other FetchBG state bit:

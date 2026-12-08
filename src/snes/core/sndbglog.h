@@ -258,6 +258,7 @@ extern Uint32 g_DbgBGChrCacheMisses;
 extern Uint32 g_DbgBGChrCacheBypasses;
 extern Uint32 g_DbgBGChrCacheInvalidations;
 extern Uint32 g_DbgBGLineCacheHits;
+extern Uint32 g_DbgBGLineEarlyHits;
 extern Uint32 g_DbgOptMapHits, g_DbgOptMapBypass;
 extern Uint32 g_DbgMode2Cache[2][4]; // normal/OPT: hit, store, adaptive skip, unsupported
 extern Uint32 g_DbgBGLineCacheMisses;

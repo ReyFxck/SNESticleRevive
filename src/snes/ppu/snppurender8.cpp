@@ -71,6 +71,8 @@
 
 #if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
 Bool g_RomLabOptCache = TRUE;
+Bool g_RomLabEarlyBGCache = TRUE;
+Uint32 g_RomLabEarlyBGHits = 0;
 Uint32 g_RomLabOptHits = 0, g_RomLabOptStores = 0, g_RomLabNormalMode2Hits = 0, g_RomLabOptMapHits = 0, g_RomLabOptMapBypass = 0;
 #endif
 
@@ -2472,6 +2474,63 @@ static void _ClearLinePlanar(SNMaskT *pPlanes, Int32 nPlanes)
 	}
 }
 
+#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && SNPPU_BG_CACHE_MODE1 && SNPPU_BG_CACHE_EARLY_MODE1 && SNPPU_BG_CACHE_ROWMEMO
+/* On an exact dependency-memo + decoded-line hit the tile descriptors
+   are not needed at all. Restore the existing plane and masks, then mark
+   the descriptor state invalid so a later miss refetches every tile. */
+static __attribute__((noinline)) Bool _SnesPPUTryEarlyMode1Line(
+    SnesRender8pInfoT *render, Uint32 bg, const SnesBGInfoT *info,
+    Int32 line, Uint32 config)
+{
+    const Uint32 state = SnesPPUBGMode1FetchState(info, line);
+    // Ordinary fine-X/Y reloads within an already resident descriptor
+    // row use the established cheaper path; only bypass an actual map reload.
+    if ((state & 0xffffu) == (render->uBGVramAddr[bg] & 0xffffu))
+        return FALSE;
+    Uint32 generation;
+#if SNDBG_LOG
+    const Uint32 start = ProfCtrGetCycle();
+#endif
+    if (!_SnesPPU_BGLineVram.TryBGLineGeneration(bg, state, config, 1, info, 33, generation))
+        return FALSE;
+#if SNDBG_LOG
+    const Uint32 validated = ProfCtrGetCycle();
+#endif
+    const Uint32 slot = SnesPPUBGLineCacheIndex(state, info->uChrSize);
+    SnesPPUBGLineCacheEntryT &primary = _SnesPPU_BGLineCache[bg][slot];
+    if (primary.uReady && SnesPPUBGLineCacheKeyMatches(&primary.Key, generation, state, bg, 1, info))
+    {
+        _SnesPPURestoreBGLine(&primary, render, bg, FALSE, info->uScrollX & 7u, TRUE, 0);
+#if SNPPU_BG_LINE_CACHE_WAYS > 1
+        _SnesPPU_BGLineCacheVictim[bg][slot] = 1;
+#endif
+    }
+#if SNPPU_BG_LINE_CACHE_WAYS > 1
+    else
+    {
+        SnesPPUBGLineCacheNormalEntryT &secondary = _SnesPPU_BGLineCacheNormal[bg][slot];
+        if (!secondary.uReady || !SnesPPUBGLineCacheKeyMatches(&secondary.Key, generation, state, bg, 1, info))
+            return FALSE;
+        _SnesPPURestoreBGLineNormal(&secondary, render, bg, info->uScrollX & 7u, TRUE, 0);
+        _SnesPPU_BGLineCacheVictim[bg][slot] = 0;
+    }
+#else
+    else return FALSE;
+#endif
+    render->uBGVramAddr[bg] = 0xffffffffu;
+#if SNDBG_LOG
+    ++g_DbgBGLineCacheHits;
+    ++g_DbgBGLineEarlyHits;
+    g_TmgCycBGLineValidate += validated - start;
+    g_TmgCycBGLineRestore += ProfCtrGetCycle() - validated;
+#endif
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+    ++g_RomLabEarlyBGHits;
+#endif
+    return TRUE;
+}
+#endif
+
 // Keep the BG fetch/decode working set separate from the compositor.
 __attribute__((noinline))
 void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRenderInfo,
@@ -2504,6 +2563,18 @@ void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRender
 #endif
 		}
 
+		/* Exact dependency-layout key for the rowmemo hot path. Keep the full
+		   BGMODE byte (including tile-size bits), not only its low mode bits.
+		   Full NBA bytes are intentional: an unrelated nibble can only cause
+		   an extra cold validation, never stale pixels. */
+		const Uint32 uBGDepConfig[4] =
+		{
+			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg1sc << 8) | ((Uint32)pRegs->bg12nba << 16),
+			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg2sc << 8) | ((Uint32)pRegs->bg12nba << 16),
+			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg3sc << 8) | ((Uint32)pRegs->bg34nba << 16),
+			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg4sc << 8) | ((Uint32)pRegs->bg34nba << 16)
+		};
+
 #if SNDBG_LOG
 		Uint32 _tBGMap = ProfCtrGetCycle();
 #endif
@@ -2516,6 +2587,20 @@ void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRender
 			}
 
             const Bool offsetActive = (uOffsetOR & (0x2000 << iBG)) != 0;
+#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && SNPPU_BG_CACHE_MODE1 && SNPPU_BG_CACHE_EARLY_MODE1 && SNPPU_BG_CACHE_ROWMEMO
+            if (
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+                g_RomLabEarlyBGCache &&
+#endif
+                uBGMode == 1 && iLine >= 0 && !offsetActive &&
+                !BGInfo[iBG].uMosaic &&
+                SnesPPUVramStampT::CanReuseRegion(1, &BGInfo[iBG], 33) &&
+                _SnesPPUTryEarlyMode1Line(pRenderInfo, iBG, &BGInfo[iBG], iLine, uBGDepConfig[iBG]))
+            {
+                uBGFlags[iBG] = 0;
+                continue;
+            }
+#endif
 #if SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
                 if (
 #if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
@@ -2650,17 +2735,7 @@ void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRender
 #endif
 
 		PROF_ENTER("BGCHR");
-		/* Exact dependency-layout key for the rowmemo hot path. Keep the full
-		   BGMODE byte (including tile-size bits), not only its low mode bits.
-		   Full NBA bytes are intentional: an unrelated nibble can only cause
-		   an extra cold validation, never stale pixels. */
-		const Uint32 uBGDepConfig[4] =
-		{
-			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg1sc << 8) | ((Uint32)pRegs->bg12nba << 16),
-			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg2sc << 8) | ((Uint32)pRegs->bg12nba << 16),
-			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg3sc << 8) | ((Uint32)pRegs->bg34nba << 16),
-			(Uint32)pRegs->bgmode | ((Uint32)pRegs->bg4sc << 8) | ((Uint32)pRegs->bg34nba << 16)
-		};
+
 		for (iBG=0; iBG <= 3; iBG++)
 		{
 			/* Fine X also moves opacity/priority masks. FETCHPAL is the legacy

@@ -354,6 +354,10 @@ static void _GetScreenPtrs(SnesPPUScreenT **ppScreen, SnesPPU *pPPU, Uint32 uScr
 	ppScreen[3] = (SnesPPUScreenT *)pPPU->GetVramPtr(uScrAddr + _SnesPPU_ScrSizeOffset[uScrSize][3]);
 }
 
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+Uint32 g_RomLabBGMapReloads = 0;
+#endif
+
 Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr)
 {
 	Uint32 uScrollX, uScrollY;
@@ -421,6 +425,9 @@ Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTil
 #if SNDBG_LOG
 				g_DbgBGMapReloads++;
 #endif
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+                ++g_RomLabBGMapReloads;
+#endif
 				_GetScreenPtrs(pScreen, m_pPPU, pBGInfo->uScrAddr,
 					pBGInfo->uScrSize);
 				_FetchBG8x8(uVramAddr & 0x0FFF, pTiles, nTiles, pScreen);
@@ -463,6 +470,9 @@ Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTil
 #if SNDBG_LOG
 			g_DbgBGMapReloads++;
 #endif
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+                ++g_RomLabBGMapReloads;
+#endif
 			// get pointers to screens
 			_GetScreenPtrs(pScreen, m_pPPU, pBGInfo->uScrAddr, pBGInfo->uScrSize);
 
@@ -494,6 +504,9 @@ Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTil
 		{
 #if SNDBG_LOG
 			g_DbgBGMapReloads++;
+#endif
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+                ++g_RomLabBGMapReloads;
 #endif
 			// get pointers to screens
 			_GetScreenPtrs(pScreen, m_pPPU, pBGInfo->uScrAddr, pBGInfo->uScrSize);

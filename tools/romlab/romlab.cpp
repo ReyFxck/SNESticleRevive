@@ -57,6 +57,8 @@ extern Uint64 g_RomLabSCPUPollExecuted;
 
 extern Bool SnesPPUCheckOffset8Row();
 extern Bool g_RomLabOptCache;
+extern Bool g_RomLabEarlyBGCache;
+extern Uint32 g_RomLabEarlyBGHits, g_RomLabBGMapReloads;
 extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits, g_RomLabOptMapHits, g_RomLabOptMapBypass;
 
 namespace {
@@ -1444,6 +1446,101 @@ static bool CheckBGScrollRendering()
     return true;
 }
 
+/* The new pre-map cache probe must match the established warm path and
+   a cold decoder, not merely one another. Reuse a world row on HDMA-like
+   scroll changes; include transitions that require descriptor refetch. */
+static bool CheckEarlyMode1Rendering()
+{
+    unsigned totalHits = 0;
+    unsigned mapReloads[2] = {};
+    size_t checked = 0;
+    for (unsigned large : {0u, 1u})
+    for (unsigned maps : {0u, 3u})
+    {
+        std::vector<uint8_t> expected;
+        for (unsigned pass=0;pass<3;++pass)
+        {
+            g_RomLabEarlyBGCache = pass == 1;
+            g_RomLabEarlyBGHits = 0;
+            g_RomLabBGMapReloads = 0;
+            SnesPPU ppu;
+            SnesPPURender render{};
+            render.SetPPU(&ppu);
+            ppu.SetPPURender(&render);
+            ppu.Reset();
+            uint32_t seed=0x31415926;
+            for(unsigned i=0;i<SNESPPU_VRAM_NUMWORDS;++i) {
+                seed=seed*1664525u+1013904223u;
+                *ppu.GetVramPtr(i)=(Uint16)(seed>>16);
+            }
+            for(unsigned i=0;i<256;++i) ppu.GetCGData()[i]=(Uint16)(i*317u&0x7fff);
+            render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
+            auto *r=const_cast<SnesPPURegsT *>(ppu.GetRegs());
+            r->inidisp=15;
+            r->bg1sc=0xc0|maps; r->bg2sc=0xd0|maps; r->bg3sc=0xe0|maps;
+            r->bg12nba=0x40; r->bg34nba=0x06;
+            r->tm=7; r->ts=3; r->cgwsel=2; r->cgadsub=0x63;
+            CRenderSurface surface;
+            surface.Alloc(256,64,PixelFormatGetByEnum(PIXELFORMAT_RGBA8));
+            size_t pos=0;
+            for(unsigned frame=0;frame<96;++frame)
+            {
+                const Uint8 mode=frame%16==12?5:frame%16==13?0:1;
+                ppu.Write8(0x2105, mode | (large?0x70:0));
+                ppu.Write8(0x2106,frame%16==14?0x37:0);
+                r->tm=(frame%11==0)?3:7;
+                r->ts=(frame%9==0)?0:3;
+                r->cgadsub=(frame%8==0)?0:0x63;
+                // Some frames change unrelated VRAM, others change a map
+                // row or CHR bytes. Keep the remaining repeated rows warm.
+                if(frame%9==3 || frame%9==4 || frame%9==5) {
+                    unsigned addr=frame%9==3?0x7ff0:frame%9==4?0x6000+(frame&31):frame&63;
+                    *ppu.GetVramPtr(addr)^=(Uint16)(0x3271u+frame);
+                    render.UpdateVRAM(addr);
+                }
+                render.BeginRender(&surface);
+                for(unsigned line=1;line<=64;++line)
+                {
+                    // Two alternating coarse scroll windows, fine X changes,
+                    // map quadrant wraps, plus a fixed world-Y band.
+                    const unsigned x=(line&8)?1016:248;
+                    r->bg1hofs.w=(Uint16)((x+(line&7)+((frame/24)&1)*8)&1023);
+                    r->bg2hofs.w=(Uint16)((x+16+(frame&7))&1023);
+                    r->bg3hofs.w=(Uint16)((line*3)&31);
+                    r->bg1vofs.w=(Uint16)((line<16?511-line:504)&1023);
+                    r->bg2vofs.w=7; r->bg3vofs.w=3;
+                    if(line==19 && frame%13==0) {
+                        unsigned addr=0x6800+(frame&31);
+                        *ppu.GetVramPtr(addr)^=0x5432;
+                        render.UpdateVRAM(addr);
+                    }
+                    if(pass==2) render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
+                    render.RenderLine(line);
+                    const uint8_t *pixels=surface.GetLinePtr(line-1);
+                    if(pass==0) expected.insert(expected.end(),pixels,pixels+1024);
+                    else if(memcmp(expected.data()+pos,pixels,1024)) {
+                        fprintf(stderr,"Early Mode1 mismatch pass=%u large=%u maps=%u frame=%u line=%u\n",pass,large,maps,frame,line);
+                        render.EndRender();
+                        g_RomLabEarlyBGCache=TRUE;
+                        return false;
+                    }
+                    pos+=1024;
+                    if(pass) ++checked;
+                }
+                render.EndRender();
+            }
+            if(pass<2) mapReloads[pass]+=g_RomLabBGMapReloads;
+            if(pass==1) totalHits+=g_RomLabEarlyBGHits;
+        }
+    }
+    g_RomLabEarlyBGCache=TRUE;
+#if SNPPU_BG_CACHE
+    if(!totalHits || mapReloads[1]>=mapReloads[0]) { fprintf(stderr,"Early Mode1 did not reduce map reloads\n"); return false; }
+#endif
+    printf("Early Mode1 map bypass: PASS (%zu exact warm/cold lines, %u early hits; map reloads %u -> %u)\n",checked,totalHits,mapReloads[0],mapReloads[1]);
+    return true;
+}
+
 /* Exact mapped-source versus trapped-source DMA: the latter always takes
    the old staging-buffer route. Test page/bank wraps, odd tails and
    split budgets; compare every intermediate channel/PPU/CPU state. */
@@ -1840,7 +1937,7 @@ static int SelfTestCommand()
     if (!SnesPPUCheckOffset8Row()) return 1;
     puts("OPT default row: PASS (270336 tile descriptors; scalar pixel-coordinate reference)");
     if (!CheckOptMapPolicy() || !CheckOptLineRendering()) return 1;
-    if (!CheckBGScrollRendering())
+    if (!CheckEarlyMode1Rendering() || !CheckBGScrollRendering())
         return 1;
     if (!CheckSDD1MapAndSpeed())
     {

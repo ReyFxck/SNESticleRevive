@@ -197,6 +197,40 @@ static void CheckRegionMemo()
     std::printf("Region memo: %u exact comparisons, %u writes outside region\n",cases,outside);
 }
 
+static void CheckEarlyMemo()
+{
+    SnesPPUVramStampT stamp;
+    SnesBGInfoT info={}; info.uBitDepth=4; info.uScrAddr=0x5000;
+    SnesRenderTileT tiles[33]={};
+    const Uint32 cfg=1u, state=0x000010u;
+    Uint32 value=0xdeadbeefu;
+    Check(!stamp.TryBGLineGeneration(0,state,cfg,1,&info,33,value),
+          "early probe rejects empty memo");
+    const Uint32 expected=stamp.GetBGLineGeneration(0,state,cfg,1,&info,tiles,33);
+    Check(stamp.TryBGLineGeneration(0,state|(7u<<16)|(7u<<24),cfg,1,&info,33,value) && value==expected,
+          "early probe accepts exact fine scroll dependency");
+    Check(!stamp.TryBGLineGeneration(0,state+1,cfg,1,&info,33,value), "early probe rejects map movement");
+    Check(!stamp.TryBGLineGeneration(0,state,cfg|0x80,1,&info,33,value), "early probe rejects config changes");
+    Check(!stamp.TryBGLineGeneration(0,state,cfg,1,&info,32,value), "early probe rejects tile count");
+    stamp.Invalidate(0x7000,1);
+    Check(stamp.TryBGLineGeneration(0,state,cfg,1,&info,33,value) && value==expected,
+          "early probe accepts outside-region write");
+    stamp.Invalidate(0x5000,1);
+    Check(!stamp.TryBGLineGeneration(0,state,cfg,1,&info,33,value),
+          "early probe must re-fetch after tilemap write");
+    tiles[0].uTile=1;
+    stamp.GetBGLineGeneration(0,state,cfg,1,&info,tiles,33);
+    stamp.Invalidate(16,1);
+    Check(!stamp.TryBGLineGeneration(0,state,cfg,1,&info,33,value),
+          "early probe must re-fetch after CHR write");
+    stamp.GetBGLineGeneration(0,state,cfg,1,&info,tiles,33);
+    stamp.uEpoch=0xffffffffu;
+    stamp.Invalidate(0x7000,1);
+    Check(!stamp.TryBGLineGeneration(0,state,cfg,1,&info,33,value),
+          "early probe rejects epoch wrap");
+    puts("Early row memo: empty/key/count/region/epoch guards PASS");
+}
+
 static void CheckBulkInvalidation()
 {
     SnesPPUVramStampT actual, expected;
@@ -254,6 +288,7 @@ int main()
 	info.uChrAddr = 0x6000;
 	Check(stamps.GetBGGeneration(0, 5, &info) == 1, "changed dependency region is re-evaluated");
 	CheckBulkInvalidation();
+    CheckEarlyMemo();
 	CheckFetchCoverage();
 	CheckFineBGLineDependencies();
 	CheckFastStampEquivalence();

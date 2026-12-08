@@ -172,44 +172,74 @@ struct SnesPPUVramStampT
 	   uConfigKey is an exact/conservative packing of the PPU registers that
 	   define this BG's map/CHR layout (mode, BGxSC and BG12/34NBA). Fine X/Y
 	   are removed because they select pixels inside the same dependency set. */
-	inline __attribute__((always_inline)) Uint32 GetBGLineGeneration(Uint32 iBG, Uint32 uVramState,
-		Uint32 uConfigKey, Uint32 uMode, const SnesBGInfoT *pInfo,
-		const SnesRenderTileT *pTiles, Uint32 nTiles)
-	{
+    /* Probe the same exact row memo without touching tile descriptors.
+       A miss means the caller must fetch descriptors and walk dependencies. */
 #if SNPPU_BG_CACHE_ROWMEMO
-		const Uint32 uMemoState = uVramState & ~((7u << 16) | (7u << 24));
-		/* Keep a tiny direct-mapped set of exact row dependencies per BG.
-		   The old single entry was excellent inside one 8-line tile row but
-		   guaranteed a cold dependency walk at every row transition, again on
-		   every frame. 128 slots reduce collisions across HDMA horizontal windows while exact
-		   epoch/state/config comparisons keep collisions conservative misses. */
-		Uint32 uMemoIndex = 0;
+    static inline Uint32 MemoState(Uint32 state)
+    {
+        return state & ~((7u << 16) | (7u << 24));
+    }
+    static inline Uint32 MemoIndex(Uint32 state, Uint32 config)
+    {
 #if SNPPU_BG_CACHE_ROWMEMO_MULTI
-		uMemoIndex = (uMemoState ^ (uMemoState >> 5) ^
-			(uMemoState >> 10) ^ (uMemoState >> 16) ^ uConfigKey) & (SNPPU_BG_ROWMEMO_SLOTS - 1u);
-#endif
-		LineMemoT *pMemo = &LineMemo[iBG & 3u][uMemoIndex];
-		if (pMemo->uEpoch && pMemo->uState == uMemoState &&
-		    pMemo->uConfig == uConfigKey && pMemo->nTiles == nTiles)
-		{
-			if (pMemo->uEpoch == uEpoch) return pMemo->uStamp;
-			/* Writes outside the entire BG map/CHR region cannot alter
-			   the exact row dependency stamp. Retain the previous exact
-			   stamp, not the coarse region stamp. */
-			if (CanReuseRegion(uMode, pInfo, nTiles) &&
-			    pMemo->uRegionStamp == GetBGGeneration(iBG & 3u, uMode, pInfo))
-			{
-				pMemo->uEpoch = uEpoch;
-				return pMemo->uStamp;
-			}
-		}
-		return GetBGLineGenerationSlow(iBG, uVramState, uConfigKey, uMode,
-			pInfo, pTiles, nTiles, uMemoState, uMemoIndex);
+        return (state ^ (state >> 5) ^ (state >> 10) ^
+                (state >> 16) ^ config) & (SNPPU_BG_ROWMEMO_SLOTS - 1u);
 #else
-		return GetBGLineGenerationSlow(iBG, uVramState, uConfigKey, uMode,
-			pInfo, pTiles, nTiles, 0u, 0u);
+        (void)state; (void)config;
+        return 0;
 #endif
-	}
+    }
+    inline __attribute__((always_inline)) Bool TryMemo(Uint32 iBG,
+        Uint32 memoState, Uint32 config, Uint32 mode, const SnesBGInfoT *info,
+        Uint32 nTiles, Uint32 memoIndex, Uint32 &stamp)
+    {
+        LineMemoT &memo = LineMemo[iBG & 3u][memoIndex];
+        if (!memo.uEpoch || memo.uState != memoState ||
+            memo.uConfig != config || memo.nTiles != nTiles)
+            return FALSE;
+        if (memo.uEpoch != uEpoch)
+        {
+            if (!CanReuseRegion(mode, info, nTiles) ||
+                memo.uRegionStamp != GetBGGeneration(iBG & 3u, mode, info))
+                return FALSE;
+            memo.uEpoch = uEpoch;
+        }
+        stamp = memo.uStamp;
+        return TRUE;
+    }
+#endif
+    inline __attribute__((always_inline)) Bool TryBGLineGeneration(Uint32 iBG,
+        Uint32 state, Uint32 config, Uint32 mode, const SnesBGInfoT *info,
+        Uint32 nTiles, Uint32 &stamp)
+    {
+#if SNPPU_BG_CACHE_ROWMEMO
+        const Uint32 memoState = MemoState(state);
+        return TryMemo(iBG, memoState, config, mode, info, nTiles,
+                       MemoIndex(memoState, config), stamp);
+#else
+        (void)iBG; (void)state; (void)config; (void)mode;
+        (void)info; (void)nTiles; (void)stamp;
+        return FALSE;
+#endif
+    }
+
+    inline __attribute__((always_inline)) Uint32 GetBGLineGeneration(Uint32 iBG, Uint32 uVramState,
+        Uint32 uConfigKey, Uint32 uMode, const SnesBGInfoT *pInfo,
+        const SnesRenderTileT *pTiles, Uint32 nTiles)
+    {
+#if SNPPU_BG_CACHE_ROWMEMO
+        const Uint32 uMemoState = MemoState(uVramState);
+        const Uint32 uMemoIndex = MemoIndex(uMemoState, uConfigKey);
+        Uint32 stamp;
+        if (TryMemo(iBG, uMemoState, uConfigKey, uMode, pInfo, nTiles, uMemoIndex, stamp))
+            return stamp;
+        return GetBGLineGenerationSlow(iBG, uVramState, uConfigKey, uMode,
+            pInfo, pTiles, nTiles, uMemoState, uMemoIndex);
+#else
+        return GetBGLineGenerationSlow(iBG, uVramState, uConfigKey, uMode,
+            pInfo, pTiles, nTiles, 0u, 0u);
+#endif
+    }
 
 	/* Cold path. Correctness rules are unchanged from faststamp-v3; keeping
 	   the large dependency walk out of the wrapper lets GCC inline the common
