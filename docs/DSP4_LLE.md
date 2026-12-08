@@ -139,3 +139,34 @@ PPU range/time counts changing from 5500/330 to 5016/0. Counts are
 scanline diagnostics, not unique frames or cars. The observed overflow
 is fixed; the user's distant-vehicle flicker and ramp behavior still
 need target visual confirmation.
+
+## Vehicle vertical projection and backdrop diagnostics
+
+The previous command 09 view parser consumed a zero lift word as a group
+separator. A nonzero signed lift instead looked like a tile header and
+could consume the following attribute and entry words incorrectly. Read
+the lift and attribute explicitly after the projection reply. Include
+the vertical component of the impact displacement in the projected Y;
+retain the existing crest clipping and line budgets. The DSP4 v1 state
+size remains unchanged; resume labels 21 and 22 describe the new input
+phases. Regression vectors cover nonzero lift, impact, the output
+packet/high table, and restoring at both new phases. For the projection
+sequence, compare Snes9x DSP4_OP09 (dsp4.cpp, vehicle branch);
+the StackBlender HLE is otherwise retained.
+
+The admission update loop now clips its range once per sprite, instead
+of checking the bounds on every line. This changes no tile counts.
+Diagnostic builds distinguish vehicle entries rejected by the budget
+from those rejected by clipping, and report nonzero lift words. In the
+9000-frame private-cart replay there were 44,699 vehicle entries,
+2,239 rejected by the budget and 241 by clipping; those are entries,
+not cars or frames. The replay did not send a nonzero lift, so the
+ramp fix is validated synthetically and still needs target gameplay.
+Zero PPU time-over events were observed; range-over remains possible.
+
+The [snes-backdrop] diagnostic records raw CGRAM[0], fixed color, changed
+writes to the backdrop (direct versus redirected), and the requested
+palette index and beam position of the last change. No palette writes
+are suppressed and no color is forced. The first track description
+showed black in the private-cart host replay; the second-track blue
+report still needs a corresponding save state / target capture.

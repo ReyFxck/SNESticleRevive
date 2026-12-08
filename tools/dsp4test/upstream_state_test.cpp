@@ -115,6 +115,37 @@ int main() {
 		       "09: vehicle crossing crest clipped by mask");
 	}
 	{
+		// A view reply is followed by signed vertical lift and an attribute,
+		// not a tile. Test both collision displacement and a jump, including
+		// save/restore at each of the new input labels.
+		Dsp4 chip;
+		auto words = [&](std::initializer_list<uint16_t> v) {
+			for(auto w : v) put(chip, w);
+		};
+		auto restore = [&]() {
+			auto state = chip.saveState();
+			Dsp4 fresh;
+			expect(fresh.loadState(state.data(),state.size()), "09: lift state resumes");
+			chip = fresh;
+		};
+		words({0x03,5,11,0,0,0});
+		for(int i=0;i<3;++i) get(chip);
+		// p2=0x8000, impact Y=16, car Y=48; projected Y=16.
+		words({0x09,128,128,0,0,256,4,192,64,
+		       0x9000,0x8000,16,48,0,0,0x4000,0});
+		expect(get(chip)==0, "09: projected x");
+		restore();
+		put(chip,0xfff8); // lift car by 8 pixels
+		restore();
+		words({0x1000,0x2000,0,0});
+		expect(get(chip)==1 && get(chip)==0x8880 && get(chip)==0x3000 && get(chip)==0,
+		       "09: displaced and lifted car stays aligned");
+		words({0,0x8000,0x06});
+		expect(get(chip)==8, "09: one car in OAM high table");
+		for(int i=1;i<16;++i) get(chip);
+		expect(chip.readStatus()==0x80, "09: lift does not consume next command");
+	}
+	{
 		// Seven 16px clipped sprites use 28 slots on their overlapping
 		// rows. Two 8px clipped sprites bring that to 32. A third 8px
 		// pair cannot be admitted: each alone fits (33), together 34.

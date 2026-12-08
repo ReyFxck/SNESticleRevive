@@ -186,6 +186,8 @@ extern Uint32 g_DbgVRAMIdenticalBlocks;
 extern Uint32 g_DbgCGRAMWrites;
 extern Uint32 g_DbgCGRAMCommits;
 extern Uint32 g_DbgCGRAMUnchanged;
+extern Uint32 g_DbgCGRAMBackdropDirect, g_DbgCGRAMBackdropRedirect;
+extern Uint32 g_DbgCGRAMBackdropLastHV, g_DbgCGRAMBackdropLastAddr;
 extern Uint32 g_DbgVideoRenderedFrames;
 extern Uint32 g_DbgVideoSkippedFrames;
 extern Uint32 g_DbgHostRefreshHz;

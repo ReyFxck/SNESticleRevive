@@ -63,6 +63,7 @@ void Dsp4::reset() {
 #if defined(SNDBG_LOG) && SNDBG_LOG
     debug = DebugCounters{};
     debugOriginalViewClip = debugOriginalClip = 0;
+    debugVehicle = false;
 #endif
 	m.dr = 0xffff;
 }
@@ -432,6 +433,7 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 	int32_t h = big ? 16 : 8;
 	m.olen = 0;
 #if defined(SNDBG_LOG) && SNDBG_LOG
+    if(debugVehicle) ++debug.vehicleEntries;
     if(clip < debugOriginalClip && x + h > 0 && x <= 256) {
         if(y > clip && y <= debugOriginalClip) ++debug.vehicleExtraHidden;
         else if(y <= clip && y + h > clip) ++debug.vehicleExtraMask;
@@ -446,10 +448,6 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 #endif
 		}
 		sy[count] = y, hi[count++] = (attr + tile) & 0xffff;
-		auto line = [&](int32_t at) -> int32_t* {
-			int32_t i = at + LineBase;
-			return i >= 0 && i < LineSpan ? &m.lines[i] : nullptr;
-		};
 		// The mask is itself an OAM sprite. The two intervals overlap;
 		// checking each against the old count independently can admit
 		// both even when their combined charge exceeds the budget.
@@ -466,12 +464,16 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 			 fitsRange(clip, y + h, 2 * tiles) &&
 			 fitsRange(y + h, clip + h, tiles));
 #if defined(SNDBG_LOG) && SNDBG_LOG
-		if(!fits) ++debug.spriteBudgetRejected;
+		if(!fits) {
+            ++debug.spriteBudgetRejected;
+            if(debugVehicle) ++debug.vehicleBudgetRejected;
+        }
 #endif
 		if(fits) {
 			for(int s = 0; s < count; s++) {
-				for(int32_t l = sy[s]; l < sy[s] + h; l++)
-					if(int32_t* c = line(l)) *c += h / 8;
+				const int32_t start = std::max(int32_t(0), sy[s] + LineBase);
+				const int32_t end = std::min(int32_t(LineSpan), sy[s] + h + LineBase);
+				for(int32_t i = start; i < end; ++i) m.lines[i] += tiles;
 				addSprite(x, big);
 				m.obuf[m.olen++] = 1;
 				m.obuf[m.olen++] = (sy[s] & 255) << 8 | (x & 255);
@@ -480,7 +482,10 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 		}
 	}
 #if defined(SNDBG_LOG) && SNDBG_LOG
-	else if(y > clip) ++debug.spriteHiddenByClip;
+	else if(y > clip) {
+        ++debug.spriteHiddenByClip;
+        if(debugVehicle) ++debug.vehicleHidden;
+    }
 #endif
 	m.obuf[m.olen++] = 0;
 }
@@ -497,6 +502,7 @@ void Dsp4::c09() {
 		m.vX = m.vY = m.vClip = 0;
 #if defined(SNDBG_LOG) && SNDBG_LOG
         debugOriginalViewClip = debugOriginalClip = 0;
+        debugVehicle = false;
 #endif
 		m.gmin = 0x7fff;
 		m.n = 0;  // set when the stream ends
@@ -535,6 +541,7 @@ void Dsp4::c09() {
 				m.clip = m.vClip;
 #if defined(SNDBG_LOG) && SNDBG_LOG
                 debugOriginalClip = debugOriginalViewClip;
+                debugVehicle = true;
 #endif
 				m.mode = 1;
 				continue;
@@ -556,11 +563,14 @@ void Dsp4::c09() {
 					m.inp[0] = m.t;
 					for(m.k = 1; m.k < 8; m.k++) NEED(14, m.inp[m.k]);
 					{
-						int32_t p2 = m.inp[1], p4 = s16(m.inp[3]), p5 = s16(m.inp[4]), p6 = s16(m.inp[5]);
+						int32_t p2 = m.inp[1], p3 = s16(m.inp[2]), p4 = s16(m.inp[3]), p5 = s16(m.inp[4]), p6 = s16(m.inp[5]);
 						int32_t p7 = m.inp[6], p8 = s16(m.inp[7]);
 						m.a = p8 - (p6 + asr(int64_t(p5 - p6) * p2, 16));
 						m.vX = m.st[0] + asr(int64_t(m.a) * p7, 15);
-						m.vY = m.st[1] + asr(int64_t(p4) * p7, 15);
+						// Vertical collision displacement uses the same energy fraction
+						// as the horizontal displacement, before perspective.
+						const int32_t worldY = p4 - asr(int64_t(p4 - p3) * p2, 16);
+						m.vY = m.st[1] + asr(int64_t(worldY) * p7, 15);
 						// Like road objects, vehicles behind a crest must retain
 						// the highest visible road row already crossed by this walk.
 						m.vClip = m.st[1] + m.gmin;
@@ -570,6 +580,23 @@ void Dsp4::c09() {
 #endif
 					}
 					GIVE(15, m.a);
+					// A signed screen-space lift follows the reply, THEN the
+					// vehicle attribute. Treating lift as a tile header desyncs
+					// the command whenever a car jumps or bounces.
+					NEED(21, m.dy);
+					m.vY += s16(m.dy);
+#if defined(SNDBG_LOG) && SNDBG_LOG
+					if(m.dy) ++debug.vehicleLift;
+#endif
+					NEED(22, m.attr);
+					m.X = m.vX;
+					m.Y = m.vY;
+					m.clip = m.vClip;
+					m.group = 0;
+#if defined(SNDBG_LOG) && SNDBG_LOG
+					debugOriginalClip = debugOriginalViewClip;
+                    debugVehicle = true;
+#endif
 					m.mode = 1;
 					break;
 				}
@@ -584,6 +611,7 @@ void Dsp4::c09() {
 				m.clip = m.st[1] + std::min(m.gmin, s16(m.rowA));
 #if defined(SNDBG_LOG) && SNDBG_LOG
                 debugOriginalClip = m.clip;
+                debugVehicle = false;
 #endif
 				m.group = 0;
 				m.mode = 1;
@@ -628,7 +656,7 @@ bool Dsp4::loadState(const uint8_t* data, size_t size) {
 		uint32_t v = uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
 		std::memcpy(bytes+i, &v, 4);
 	}
-	if(s.pc < 0 || s.pc > 20 || s.olen < 0 || s.olen > 8 || s.opos < 0 || s.opos > 8 ||
+	if(s.pc < 0 || s.pc > 22 || s.olen < 0 || s.olen > 8 || s.opos < 0 || s.opos > 8 ||
 	   s.side < 0 || s.side > 2 || unsigned(s.busy) > 1 || unsigned(s.want) > 1 ||
 	   unsigned(s.highByte) > 1 || unsigned(s.readHigh) > 1 || unsigned(s.spriteCount) > 65535u)
 		return false;
@@ -646,7 +674,7 @@ bool Dsp4::loadState(const uint8_t* data, size_t size) {
 		case 0x07: valid = s.pc >= 1 && s.pc <= 9 && (s.pc != 1 || range(0,17)) && (s.pc != 3 || range(1,6)) && (s.pc < 7 || s.nf > 0); break;
 		case 0x08: valid = s.pc >= 1 && s.pc <= 8 && (s.pc != 1 || range(0,45)) &&
 			(s.pc != 5 || range(1,9)) && (s.pc < 6 || s.side < 2) && (s.pc < 7 || s.nf > 0); break;
-		case 0x09: valid = s.pc >= 1 && s.pc <= 20 && (s.pc != 1 || range(0,7)) &&
+		case 0x09: valid = s.pc >= 1 && s.pc <= 22 && (s.pc != 1 || range(0,7)) &&
 			(s.pc != 14 || range(1,8)) && ((s.pc != 6 && s.pc != 11) || s.opos < s.olen); break;
 		case 0x0a: valid = s.pc >= 1 && s.pc <= 4 && (s.pc != 4 || range(0,4)); break;
 		case 0x0b: valid = s.pc >= 1 && s.pc <= 4 && (s.pc != 1 || range(0,3)); break;
@@ -660,6 +688,8 @@ bool Dsp4::loadState(const uint8_t* data, size_t size) {
     debug = DebugCounters{};
     debugOriginalViewClip = m.vClip;
     debugOriginalClip = m.clip;
+    // Diagnostics only; infer current object type for an in-flight restore.
+    debugVehicle = m.X == m.vX && m.Y == m.vY && m.clip == m.vClip;
 #endif
 	return true;
 }

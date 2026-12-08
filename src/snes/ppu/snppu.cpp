@@ -675,9 +675,22 @@ void SnesPPU::UpdateMatMul()
 
 void SnesPPU::WriteCGRAMTimed(Uint8 uData, Uint32 uLine, Uint32 uHClock)
 {
-    Uint32 address = (m_Regs.cgadd.w >> 1) & (SNESPPU_CGRAM_NUM - 1);
+    const Uint32 requested = (m_Regs.cgadd.w >> 1) & (SNESPPU_CGRAM_NUM - 1);
+    Uint32 address = requested;
     if (!CanAccessCGRAM(uLine, uHClock) && m_pRender)
         address = m_pRender->GetInternalCGRAMAddress(uLine, uHClock);
+#if SNDBG_LOG
+    // Count only real changes to the backdrop, and distinguish explicit
+    // CGADD=0 writes from active-display palette bus redirection.
+    if (address == 0 && (m_Regs.cgadd.w & 1) &&
+        m_CGRAM[0] != (Uint16)(m_CGRAMLatch | ((uData & 0x7fu) << 8)))
+    {
+        if (requested == 0) ++g_DbgCGRAMBackdropDirect;
+        else ++g_DbgCGRAMBackdropRedirect;
+        g_DbgCGRAMBackdropLastAddr = requested;
+        g_DbgCGRAMBackdropLastHV = (uLine << 16) | (uHClock >> 2);
+    }
+#endif
     WriteCGDATATimed(uData, address);
 }
 
