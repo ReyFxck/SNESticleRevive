@@ -221,6 +221,60 @@ static void CheckFetchBoundaries()
 					}
 }
 
+static void CheckRawLineCache()
+{
+    static SnesPPUMode7CacheT cache;
+    static Uint8 vram[0x10000], other[0x10000];
+    Uint32 random = 0xA12E701u;
+    for (Uint32 i = 0; i < sizeof(vram); ++i)
+    {
+        vram[i] = (Uint8)NextRandom(&random);
+        other[i] = (Uint8)NextRandom(&random);
+    }
+    Uint8 got[256], expected[256];
+    typedef void (*FetchT)(Uint8 *, Int32, const Uint8 *, Int32, Int32, Int32, Int32);
+    FetchT refs[] = { ReferenceFetchRepeat, ReferenceFetchRepeat,
+                      ReferenceFetchBlack, ReferenceFetchClamp };
+    for (Int32 mode = 0; mode < 4; ++mode)
+        for (Int32 i = 0; i < 256; ++i)
+        {
+            SnesPPUMode7LineT line = { (Int32)(NextRandom(&random) & 0x7FFFF) - 0x20000,
+                (Int32)(NextRandom(&random) & 0x7FFFF) - 0x20000,
+                (Int16)NextRandom(&random), (Int16)NextRandom(&random) };
+            for (Int32 pass = 0; pass < 3; ++pass)
+            {
+                Check("cache admission/hit", cache.Fetch(got, vram, i, line, mode), pass == 2);
+                refs[mode](expected, 256, vram, line.x, line.y, line.dx, line.dy);
+                Check("cache bytes", memcmp(got, expected, 256), 0);
+            }
+        }
+
+    const SnesPPUMode7LineT line = {0, 0, 0, 0};
+    cache.Fetch(got, vram, 0, line, 0);
+    cache.Fetch(got, vram, 0, line, 0);
+    // Upper half writes are irrelevant, even at the last physical word.
+    cache.Invalidate(0x4000, 0x4000);
+    Check("upper-half retained", cache.Fetch(got, vram, 0, line, 0), TRUE);
+    // A wrapped range touches the lower half. Change the tilemap and CHR.
+    cache.Invalidate(0x7FFF, 2);
+    vram[0] = 0;
+    vram[1] = 0xC7;
+    Check("wrapped range miss", cache.Fetch(got, vram, 0, line, 0), FALSE);
+    Check("changed pixel", got[0], 0xC7);
+    cache.Fetch(got, vram, 0, line, 0);
+    vram[1] = 0x20;
+    cache.Invalidate(0, 1);
+    Check("CHR write miss", cache.Fetch(got, vram, 0, line, 0), FALSE);
+    Check("changed CHR", got[255], 0x20);
+    cache.Fetch(got, vram, 0, line, 0);
+    Check("different VRAM owner", cache.Fetch(got, other, 0, line, 0), FALSE);
+    Check("other owner byte", got[0], other[(Uint32)other[0] * 128 + 1]);
+    cache.Fetch(got, other, 0, line, 0);
+    cache.generation = 0xFFFFFFFFu;
+    cache.Invalidate(0, 0x8000);
+    Check("generation wrap", cache.Fetch(got, other, 0, line, 0), FALSE);
+}
+
 static void CheckByteGather()
 {
 	Uint32 random = 5129;
@@ -262,6 +316,7 @@ int main()
 	Check("clip negative", SnesPPUMode7Clip(0x2001), -1023);
 	CheckFetchEquivalence();
 	CheckFetchBoundaries();
+	CheckRawLineCache();
 
 	for (i = 0; i < 1000000 && !g_Failures; i++)
 	{

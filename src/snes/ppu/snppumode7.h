@@ -8,6 +8,7 @@
 #define _SNPPUMODE7_H
 
 #include "types.h"
+#include <string.h>
 
 /*
  * Coordenadas 24.8 usadas pelo Mode 7 para o primeiro pixel da linha.
@@ -317,5 +318,82 @@ _INLINE void SnesPPUMode7FetchBlack(
 		y += dy;
 	}
 }
+
+/* Raw indexed pixels, before mosaic/EXTBG, palette, windows or blending.
+ * Admission requires two identical consecutive requests for the same screen
+ * line: moving affine scenes do not pay for copying a cache entry on misses.
+ * All Mode 7 map/CHR byte addresses are below 0x8000 (0x4000 VRAM words).
+ * Writes in the upper half alone therefore cannot change these pixels. */
+struct SnesPPUMode7CacheT
+{
+    struct Entry
+    {
+        SnesPPUMode7LineT line;
+        Uint32 generation;
+        Uint8 mode, ready;
+        Uint8 pixels[256] _ALIGN(16);
+    };
+    Entry entries[256] = {};
+    Uint32 generation = 0; // first owner/reset assigns a nonzero generation
+    const Uint8 *owner = NULL;
+
+    void Invalidate(Uint32 word, Uint32 count)
+    {
+        if (!count) return;
+        word &= 0x7FFFu;
+        if (word >= 0x4000u && count <= 0x8000u - word) return;
+        if (++generation == 0)
+        {
+            memset(entries, 0, sizeof(entries));
+            generation = 1;
+        }
+    }
+
+    // Returns true on a hit; otherwise produces exactly the ordinary fetch.
+    Bool Fetch(Uint8 *out, const Uint8 *vram, Int32 screenLine,
+        const SnesPPUMode7LineT &line, Uint8 mode)
+    {
+        if (owner != vram)
+        {
+            Invalidate(0, 0x8000);
+            owner = vram;
+        }
+        Entry &entry = entries[(Uint32)screenLine & 255u];
+        const Bool same = entry.generation == generation && entry.mode == mode &&
+            entry.line.x == line.x && entry.line.y == line.y &&
+            entry.line.dx == line.dx && entry.line.dy == line.dy;
+        if (same && entry.ready)
+        {
+            memcpy(out, entry.pixels, 256);
+            return TRUE;
+        }
+
+        switch (mode)
+        {
+        case 0: case 1:
+            SnesPPUMode7FetchRepeat(out, 256, vram, line.x, line.y, line.dx, line.dy);
+            break;
+        case 3:
+            SnesPPUMode7FetchClamp(out, 256, vram, line.x, line.y, line.dx, line.dy);
+            break;
+        default:
+            SnesPPUMode7FetchBlack(out, 256, vram, line.x, line.y, line.dx, line.dy);
+            break;
+        }
+        if (same)
+        {
+            memcpy(entry.pixels, out, 256);
+            entry.ready = 1;
+        }
+        else
+        {
+            entry.line = line;
+            entry.generation = generation;
+            entry.mode = mode;
+            entry.ready = 0;
+        }
+        return FALSE;
+    }
+};
 
 #endif

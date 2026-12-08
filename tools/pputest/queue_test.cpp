@@ -60,6 +60,24 @@ static void CheckGroup()
         Check("group line",e->uCycle,7);
     }
     Check("group empty",q.IsEmpty(),TRUE);
+    // Exercise both group sizes at every ring alignment, including wraps.
+    for (int tail=0;tail<N;++tail)
+        for (unsigned count : {2u,4u})
+        {
+            q.Reset();
+            for(int i=0;i<tail;++i) q.Enqueue(i,0x2100,i);
+            for(int i=0;i<tail;++i) q.Dequeue();
+            Check("group admitted",q.EnqueueHDMAGroup(10,0x210d,offsets,data,count),TRUE);
+            Check("group keeps equal-line writes",q.Dequeue(10)==NULL,TRUE);
+            for(unsigned i=0;i<count;++i)
+            {
+                SNQueueElementT *e=q.Dequeue(11);
+                Check("group byte order",e?e->uData:-1,data[i]);
+                Check("group port order",e?e->uAddr:-1,0x210d+offsets[i]);
+                Check("group cycle",e?e->uCycle:-1,10);
+            }
+            Check("group fully drained",q.IsEmpty(),TRUE);
+        }
 }
 
 int main()

@@ -1404,8 +1404,12 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
         {
             const Uint8 *mem = m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
             Bool allowed = mem != NULL;
-            for (Uint32 i = 0; allowed && i < nBytes; ++i)
-                allowed = !IsABusForbidden(addr + i);
+            // This group is already proven to stay inside one CPU bank.
+            // In WRAM/full cartridge banks (bank bit 6 set), none of its
+            // bytes can address the system-only forbidden A-bus registers.
+            if (!(addr & 0x400000u))
+                for (Uint32 i = 0; allowed && i < nBytes; ++i)
+                    allowed = !IsABusForbidden(addr + i);
             if (allowed && TryHDMAScrollGroup(uLine,pChan->bbadx,pTransfer,mem+addr,nBytes))
             {
                 *offset += nBytes;

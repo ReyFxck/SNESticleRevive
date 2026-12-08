@@ -82,13 +82,29 @@ public:
     {
         if ((count != 2 && count != 4) || m_nCount > t_nSize - (Int32)count)
             return FALSE;
+        // The group is exactly two or four bytes. Unroll the common
+        // raster writes without changing ring layout, ordering or capacity.
         Int32 tail = m_iTail;
-        for (Uint32 i = 0; i < count; ++i) {
-            SNQueueElementT &e = m_Elements[tail];
-            e.uCycle = cycle;
-            e.uAddr = (Uint16)(base + offsets[i]);
-            e.uData = data[i];
+        SNQueueElementT &a = m_Elements[tail];
+        tail = Next(tail);
+        SNQueueElementT &b = m_Elements[tail];
+        tail = Next(tail);
+        a.uCycle = b.uCycle = cycle;
+        a.uAddr = (Uint16)(base + offsets[0]);
+        b.uAddr = (Uint16)(base + offsets[1]);
+        a.uData = data[0];
+        b.uData = data[1];
+        if (count == 4)
+        {
+            SNQueueElementT &c = m_Elements[tail];
             tail = Next(tail);
+            SNQueueElementT &d = m_Elements[tail];
+            tail = Next(tail);
+            c.uCycle = d.uCycle = cycle;
+            c.uAddr = (Uint16)(base + offsets[2]);
+            d.uAddr = (Uint16)(base + offsets[3]);
+            c.uData = data[2];
+            d.uData = data[3];
         }
         m_iTail = tail;
         m_nCount += count;

@@ -5,6 +5,7 @@
 #include "Dsp4.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 
 namespace dsp4 {
@@ -16,16 +17,33 @@ int32_t s16(int32_t v) { return int16_t(uint16_t(v)); }
 int32_t asr(int64_t x, int n) {
 	// Avoid 64-bit division helpers on the R5900. The input ranges are
 	// bounded by 16-bit transfer words and road segment dimensions.
-	return int32_t(x >= 0 ? int64_t(uint64_t(x) >> n) :
-		-1 - int64_t(uint64_t(-(x + 1)) >> n));
+	static_assert((-2LL >> 1) == -1, "DSP4 requires arithmetic right shift");
+	return int32_t(x >> n);
 }
 // x / d, rounded toward zero
 int32_t tz14(int64_t x) { return x >= 0 ? int32_t(uint64_t(x) >> 14) : -int32_t(uint64_t(-x) >> 14); }
 
+// Road segments usually span only a few dozen scanlines. The reciprocal is
+// exact (not an approximation); keep the table small enough for the EE cache.
+constexpr std::array<uint16_t, 257> makeReciprocals() {
+	std::array<uint16_t, 257> result{};
+	for (unsigned n = 1; n < result.size(); ++n)
+		result[n] = uint16_t(16384 / n);
+	return result;
+}
+constexpr auto reciprocals = makeReciprocals();
+
+int32_t reciprocal(int32_t n) {
+	return uint32_t(n) - 1 < reciprocals.size() - 1
+		? reciprocals[n] : (n > 16384 ? 0 : 16384 / n);
+}
+
 // The value k lines into a segment of n lines between boundary values a and b: steps of
 // (b - a) * floor(16384 / n) / 16384 (the chip's reciprocal), plus a starting fraction.
 int32_t interp(int32_t a, int32_t b, int32_t n, int32_t k, int32_t bias) {
-	return a + asr(int64_t(k) * (b - a) * (16384 / n) + bias, 14);
+	// For a valid segment, 0 <= k <= n, so k * reciprocal(n) <= 16384.
+	const int32_t fraction = k * reciprocal(n);
+	return a + asr(int64_t(fraction) * (b - a) + bias, 14);
 }
 
 // A nibble of command 11's answer: v / 48 (as v * 1365 / 65536, rounded down), low 4 bits.
@@ -331,12 +349,13 @@ void Dsp4::c08() {
 					GIVE(7, m.sLv[m.side]);
 					m.sLv[m.side] -= 4;
 					{
-						int32_t k = m.sPrev[m.side] - m.row + 1, r = 16384 / m.nf;
-						int32_t v = m.W + 1 + tz14(int64_t(k) * (m.b - m.W) * r);
+						// k is in [1, nf]; combine the reciprocal once for all three outputs.
+						const int32_t fraction = (m.sPrev[m.side] - m.row + 1) * reciprocal(m.nf);
+						int32_t v = m.W + 1 + tz14(int64_t(fraction) * (m.b - m.W));
 						int32_t byte[2];
 						for(int j = 0; j < 2; j++) {
 							int q = 2 * m.side + j;
-							int32_t e = m.E[q] + asr(int64_t(k) * (m.E1[q] - m.E[q]) * r, 14);
+							int32_t e = m.E[q] + asr(int64_t(fraction) * (m.E1[q] - m.E[q]), 14);
 							byte[j] = std::max(m.st[4 + q], std::min(m.st[q], m.st[16 + q] + 1 - v + e));
 						}
 						m.a = (byte[1] & 255) << 8 | (byte[0] & 255);

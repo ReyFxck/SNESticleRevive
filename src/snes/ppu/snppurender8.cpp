@@ -76,6 +76,10 @@ Uint32 g_RomLabOptHits = 0, g_RomLabOptStores = 0, g_RomLabNormalMode2Hits = 0, 
 
 static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque, SNMaskT *pBG2);
 
+#if !(CODE_PLATFORM == CODE_PS2 && defined(SNES_VU0_SHADOW) && SNES_VU0_SHADOW)
+static SnesPPUMode7CacheT _SnesPPU_Mode7Cache _ALIGN(64);
+#endif
+
 #if SNPPU_OBJ_CACHE || SNPPU_BG_CHR_CACHE
 static SnesPPUChrCacheT _SnesPPU_ChrCache _ALIGN(64);
 #endif
@@ -420,6 +424,9 @@ static _INLINE void _SnesPPUStoreBGLineNormal(
 
 void SnesPPUInvalidateChrCache(Uint32 uWordAddress, Uint32 nWords)
 {
+#if !(CODE_PLATFORM == CODE_PS2 && defined(SNES_VU0_SHADOW) && SNES_VU0_SHADOW)
+    _SnesPPU_Mode7Cache.Invalidate(uWordAddress, nWords);
+#endif
 #if SNPPU_OBJ_CACHE || SNPPU_BG_CHR_CACHE
 	Uint32 nInvalidated2 = 0;
 	Uint32 nInvalidated4 = 0;
@@ -3431,7 +3438,6 @@ static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPrio
 	Uint8 candidate[256] _ALIGN(16);
 	const bool eligible = !disabled && SnesVU0Mode7Eligible(Line);
 	Uint32 startRef = ProfCtrGetCycle();
-#endif
 	switch (pRegs->m7sel>>6)
 	{
 	case 0: // screen repetition if outside of screen area
@@ -3450,7 +3456,6 @@ static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPrio
 		break;
 	}
 
-#if CODE_PLATFORM == CODE_PS2 && defined(SNES_VU0_SHADOW) && SNES_VU0_SHADOW
 	if (eligible) {
 		refCycles += ProfCtrGetCycle() - startRef;
 		const Uint32 startVU = ProfCtrGetCycle();
@@ -3471,6 +3476,8 @@ static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPrio
 			calls, checked, bypass, mismatches, (unsigned)disabled,
 			(unsigned long long)refCycles, (unsigned long long)vuCycles);
 	}
+#else
+    _SnesPPU_Mode7Cache.Fetch(pLine, pVram, iLine, Line, pRegs->m7sel >> 6);
 #endif
 
     _FinishMode7Layers(pLine, pPriority, pOpaque, pBG2, (Uint8)pRegs->mosaic);
