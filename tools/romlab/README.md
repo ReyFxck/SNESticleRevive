@@ -195,3 +195,20 @@ ROMLAB_DISABLE_WRAM_POLL=1 ./tools/romlab/romlab run --rom jogo.sfc \
 
 O self-test cobre modos de 8/16 bits, FastROM, páginas, entrada pelo branch,
 NMI que altera a flag, branch não tomado e exclusão de MMIO.
+
+### CPU: callbacks de memória de 16 bits
+
+No backend R5900 comum (sem SA-1), uma leitura/escrita de 16 bits em
+uma página com trap de memória agora salva e restaura o contexto da CPU
+uma vez, em vez de duas. Os dois bytes ainda são transações independentes:
+cada um debita seus ciclos, consulta o mapa e atualiza o open bus. Uma
+mudança de mapa ou abort no primeiro byte não impede o segundo.
+Transferências que cruzam páginas e a arbitragem SA-1 mantêm o caminho
+anterior.
+
+O ROM Lab executa os mesmos helpers no interpretador C e permite A/B
+com `ROMLAB_DISABLE_PLAIN_WORDS=1`. O self-test verifica 16 casos de
+leitura/escrita, cruzamento de página, remapeamento e abort. No emulog
+DIAG1, `[snes-cpu-word-trap] reads=N writes=N` conta as palavras atendidas
+pelos helpers, não os bytes. A redução real no tempo do EE deve ser
+medida no hardware.

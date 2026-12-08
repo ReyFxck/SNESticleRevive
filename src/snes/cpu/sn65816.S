@@ -1280,6 +1280,23 @@ _SNCPU_Write16_Slow:
         jr		ra					// return
         nop
 
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+/* Both bytes remain separate bus transactions. Avoid a second complete
+   spill/restore between the C callbacks; SA-1 retains its precise ASM path. */
+_SNCPU_Write16PlainTrap:
+        sw      ra,SP_RA0
+        SNCPU_SAVEREGSTATE()
+        move    a0,R_pCpu
+        move    a1,R_Addr
+        jal     SNCPUWrite16PlainTimed
+        move    a2,R_Data
+        move    R_Data,v0
+        lw      ra,SP_RA0
+        SNCPU_LOADREGSTATE()
+        jr      ra
+        nop
+#endif
+
 _SNCPU_Write16:
 
 _SNCPU_Write16_Fast:
@@ -1303,7 +1320,11 @@ _SNCPU_Write16_Fast:
         lh		t2,SNCPU_uBankCycle(t0)					// t2 = bank cycle count | (bRAM << 8)
         lw		t1,SNCPU_pMem(t0)						// t1 = bank addr
 
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+        bgez    t2,_SNCPU_Write16PlainTrap
+#else
         bgez	t2,_SNCPU_Write16_Slow					// if !RAM goto write trap
+#endif
         andi	t2,t2,0xFF								// t2 = nCycles
         addiu   R_CpuCycle,R_CpuCycle,2
 
@@ -1629,6 +1650,20 @@ _SNCPU_Read16_Slow:
         jr		ra					// return
         addiu	R_Addr,R_Addr,-1
 
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+_SNCPU_Read16PlainTrap:
+        sw      ra,SP_RA0
+        SNCPU_SAVEREGSTATE()
+        move    a0,R_pCpu
+        jal     SNCPURead16PlainTimed
+        move    a1,R_Addr
+        move    R_Data,v0
+        lw      ra,SP_RA0
+        SNCPU_LOADREGSTATE()
+        jr      ra
+        nop
+#endif
+
 _SNCPU_Read16:
 _SNCPU_Read16_Fast:
 #if defined(SNCPU_ASM_VARIANT_SA1)
@@ -1651,7 +1686,11 @@ _SNCPU_Read16_Fast:
         lw		t1,SNCPU_pMem(t0)						// t1 = bank addr
         lbu		t2,SNCPU_uBankCycle(t0)					// t2 = bank cycle count
 
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+        beq     t1,zr,_SNCPU_Read16PlainTrap
+#else
         beq		t1,zr,_SNCPU_Read16_Slow					// if bankaddr==0 goto trap
+#endif
         addu	t0,t1,R_Addr							// t0 = bank read addr +  R_Addr
         addiu   R_CpuCycle,R_CpuCycle,2
 

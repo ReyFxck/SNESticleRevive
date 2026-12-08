@@ -11,6 +11,9 @@
 #include <stdarg.h>
 #include "types.h"
 #include "snes.h"
+extern "C" {
+#include "sncpu_c.h"
+}
 
 /* Match the SNES cartridge address-line mirroring for non-power-of-two ROMs. */
 static Uint32 SnesSuperFXMirrorRomOffset(Uint32 uSize, Uint32 uPos)
@@ -438,6 +441,7 @@ static void SnesDbgResetWindow(void)
 	g_SA1SyncCalls = g_SA1SyncNoAdvance = g_SA1SyncSamples = 0;
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
 	g_WRAMPollSkipped = 0;
+	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = 0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
     memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
@@ -3894,6 +3898,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_DbgPPUQueueOnlySyncs,
                 (unsigned)(g_DbgPPUQueueOnlyTicks / g_TmgWinFrames),
                 (unsigned)g_DbgHDMAScrollDirectBytes);
+            DLog("[snes-cpu-word-trap] reads=%u writes=%u",
+                (unsigned)g_SNCPUPlainWordReads, (unsigned)g_SNCPUPlainWordWrites);
             DLog("[snes-cpu-wram-poll] iterations=%u", (unsigned)g_WRAMPollSkipped);
             DLog("[snes-perf-exclusive] cpu-no-ppu=%u%% hdma-no-ppu=%u%% cpu-ppu-sync=%u%% hdma-ppu-sync=%u%%",
                 (unsigned)(cpuNoSync * 100u / sum),

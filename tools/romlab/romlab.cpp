@@ -1848,6 +1848,110 @@ static bool CheckEmptyMathRendering()
     return true;
 }
 
+struct WordTrapProbe {
+    struct Event { Uint32 address, clock, machine, bus, value; };
+    Event events[2];
+    Uint32 count;
+    Bool remap, abort;
+    Uint8 ram[SNCPU_BANK_SIZE];
+};
+
+static void WordTrapRecord(SNCpuT *cpu, Uint32 addr, Uint32 value)
+{
+    WordTrapProbe *probe = (WordTrapProbe *)cpu->pUserData;
+    if (probe->count < 2)
+        probe->events[probe->count] = {addr, (Uint32)SNCPUGetCounter(cpu, SNCPU_COUNTER_LINE),
+                                      cpu->uCpuCycleCount, cpu->uOpenBus, value};
+    if (probe->count++ == 0)
+    {
+        if (probe->remap)
+        {
+            Uint32 base = addr & ~SNCPU_BANK_MASK;
+            SNCPUSetBank(cpu, base, SNCPU_BANK_SIZE, probe->ram, TRUE);
+            SNCPUSetMemSpeed(cpu, base, SNCPU_BANK_SIZE, SNCPU_CYCLE_SLOW);
+        }
+        if (probe->abort) SNCPUAbort(cpu);
+    }
+}
+
+static Uint8 SNCPU_TRAPFUNC WordTrapRead(SNCpuT *cpu, Uint32 addr)
+{
+    Uint8 value = (addr & 1) ? 0xA5 : 0x34;
+    WordTrapRecord(cpu, addr, value);
+    return value;
+}
+
+static void SNCPU_TRAPFUNC WordTrapWrite(SNCpuT *cpu, Uint32 addr, Uint8 value)
+{
+    WordTrapRecord(cpu, addr, value);
+}
+
+static bool CheckPlainWordDifferential()
+{
+    // Execute real 16-bit LDA/STA instructions with and without the shared
+    // trap helper. Cover a map/speed change and an abort after the low byte.
+    for (unsigned fixture = 0; fixture < 16; ++fixture)
+    {
+        const Bool write = fixture & 1, remap = !!(fixture & 2),
+                   abort = !!(fixture & 4), edge = !!(fixture & 8);
+        const Uint16 addr = edge ? 0x3FFF : 0x3000;
+        WordTrapProbe probe[2] = {};
+        SNCpuRegsT regs[2] = {};
+        Uint32 machine[2], clock[2];
+        Uint8 bus[2];
+        Int32 cycles[2];
+        for (unsigned fast = 0; fast < 2; ++fast)
+        {
+            std::unique_ptr<SNCpuT> cpu(new SNCpuT);
+            SNCPUNew(cpu.get());
+            Uint8 program[SNCPU_BANK_SIZE] = {};
+            program[0] = write ? 0x8D : 0xAD;
+            program[1] = (Uint8)addr; program[2] = (Uint8)(addr >> 8);
+            program[3] = 0xDB;
+            SNCPUSetBank(cpu.get(), 0x808000, SNCPU_BANK_SIZE, program, FALSE);
+            SNCPUSetTrap(cpu.get(), 0x2000, 2 * SNCPU_BANK_SIZE, WordTrapRead, WordTrapWrite);
+            SNCPUSetMemSpeed(cpu.get(), 0x2000, 2 * SNCPU_BANK_SIZE, SNCPU_CYCLE_FAST);
+            cpu->pUserData = &probe[fast];
+            probe[fast].remap = remap; probe[fast].abort = abort;
+            memset(probe[fast].ram, 0xA5, sizeof(probe[fast].ram));
+            cpu->Regs.rPC = 0x808000; cpu->Regs.rE = 0; cpu->Regs.rP = SNCPU_FLAG_I;
+            cpu->Regs.rA.w = 0xA534;
+            cpu->Regs.rS.w = 0x1FFF;
+            SNCPUAddCycles(cpu.get(), 1000);
+            g_RomLabPlainWords = (Bool)fast;
+            g_RomLabPlainWordReads = g_RomLabPlainWordWrites = 0;
+            if (abort) SNCPUExecute(cpu.get()); else SNCPUExecuteOne(cpu.get());
+            const Uint64 used = g_RomLabPlainWordReads + g_RomLabPlainWordWrites;
+            if (used != (fast && !edge ? 1u : 0u) ||
+                probe[fast].count != (remap && !edge ? 1u : 2u) ||
+                cpu->Regs.rPC != 0x808003 || cpu->uCpuCycleCount != 5 ||
+                SNCPUGetCounter(cpu.get(), SNCPU_COUNTER_LINE) !=
+                    (3 * SNCPU_CYCLE_SLOW + SNCPU_CYCLE_FAST +
+                    (remap && !edge ? SNCPU_CYCLE_SLOW : SNCPU_CYCLE_FAST)))
+            {
+                fprintf(stderr, "word trap fixture %u/%u count=%u used=%llu clock=%d pc=%x\n",
+                        fixture, fast, probe[fast].count, (unsigned long long)used,
+                        SNCPUGetCounter(cpu.get(), SNCPU_COUNTER_LINE), cpu->Regs.rPC);
+                return false;
+            }
+            regs[fast] = cpu->Regs; machine[fast] = cpu->uCpuCycleCount;
+            clock[fast] = SNCPUGetCounter(cpu.get(), SNCPU_COUNTER_LINE);
+            cycles[fast] = cpu->Cycles; bus[fast] = cpu->uOpenBus;
+        }
+        if (memcmp(&probe[0], &probe[1], sizeof(probe[0])) ||
+            memcmp(&regs[0], &regs[1], sizeof(regs[0])) ||
+            machine[0] != machine[1] || clock[0] != clock[1] ||
+            cycles[0] != cycles[1] || bus[0] != bus[1])
+        {
+            fprintf(stderr, "word trap differential mismatch (%u)\n", fixture);
+            return false;
+        }
+    }
+    g_RomLabPlainWords = TRUE;
+    puts("16-bit ordinary CPU trap differential: PASS (16 fixtures)");
+    return true;
+}
+
 static bool CheckWRAMPollDifferential()
 {
     // Taken/non-taken, E/M modes, branch entry, program and data page
@@ -2025,6 +2129,7 @@ static int SelfTestCommand()
 {
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
+    if (!CheckPlainWordDifferential()) return 1;
     if (!CheckWRAMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
@@ -2282,6 +2387,9 @@ int main(int argc, char **argv)
         Usage(argv[0]);
         return 2;
     }
+    const char *disablePlainWords = getenv("ROMLAB_DISABLE_PLAIN_WORDS");
+    if (disablePlainWords && strcmp(disablePlainWords, "1") == 0)
+        g_RomLabPlainWords = FALSE;
     const char *disableWRAMPoll = getenv("ROMLAB_DISABLE_WRAM_POLL");
     if (disableWRAMPoll && strcmp(disableWRAMPoll, "1") == 0)
         g_RomLabWRAMPollFastPath = FALSE;

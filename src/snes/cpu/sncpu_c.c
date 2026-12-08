@@ -563,8 +563,52 @@ static Uint8 _SNCPURead8(SNCpuT *pCpu, Uint32 Addr)
 	return  uData;
 }
 
+#if SNDBG_LOG
+Uint32 g_SNCPUPlainWordReads = 0, g_SNCPUPlainWordWrites = 0;
+#endif
+#if SNESTICLE_ROMLAB
+Bool g_RomLabPlainWords = TRUE;
+Uint64 g_RomLabPlainWordReads = 0, g_RomLabPlainWordWrites = 0;
+#endif
+
+/* Do not charge the whole word up front: the low byte may change the map,
+   consume time, or abort the slice. The high byte still completes the same
+   instruction at its own bus clock. No SA-1 arbitration in these helpers. */
+static __inline Uint8 _SNCPUPlainTimedRead8(SNCpuT *pCpu, Uint32 Addr)
+{
+    SNCpuBankT *bank = &pCpu->Bank[Addr >> SNCPU_BANK_SHIFT];
+    pCpu->Cycles -= bank->uBankCycle;
+    ++pCpu->uCpuCycleCount;
+    Uint8 value = bank->pMem ? bank->pMem[Addr] : bank->pReadTrapFunc(pCpu, Addr);
+    pCpu->uOpenBus = value;
+    return value;
+}
+
+Uint32 SNCPURead16PlainTimed(SNCpuT *pCpu, Uint32 Addr)
+{
+#if SNDBG_LOG
+    ++g_SNCPUPlainWordReads;
+#endif
+#if SNESTICLE_ROMLAB
+    ++g_RomLabPlainWordReads;
+#endif
+    const Uint32 lo = _SNCPUPlainTimedRead8(pCpu, Addr);
+    return lo | ((Uint32)_SNCPUPlainTimedRead8(pCpu, Addr + 1u) << 8);
+}
+
+static __inline Bool _SNCPUCanUsePlainWord(SNCpuT *pCpu, Uint32 Addr)
+{
+#if SNESTICLE_ROMLAB
+    if (!g_RomLabPlainWords) return FALSE;
+#endif
+    return !g_SNCPU_SA1BusTrackEnabled && pCpu != _SNCPU_pSA1TimingCpu &&
+           (Addr & SNCPU_BANK_MASK) != SNCPU_BANK_MASK;
+}
+
 static Uint16 _SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
 {
+	if (!pCpu->Bank[Addr >> SNCPU_BANK_SHIFT].pMem && _SNCPUCanUsePlainWord(pCpu, Addr))
+		return (Uint16)SNCPURead16PlainTimed(pCpu, Addr);
 	Uint32 uData;
 	SNCPU_SUBMEMCYCLES(Addr,1);
 	uData = __SNCPURead8(pCpu, Addr);
@@ -577,6 +621,8 @@ static Uint16 _SNCPURead16(SNCpuT *pCpu, Uint32 Addr)
    I/O traps can observe H/V, math-unit deadlines and the machine clock. */
 static Uint16 _SNCPURead16Wrap16(SNCpuT *pCpu, Uint32 Addr)
 {
+	if (!pCpu->Bank[Addr >> SNCPU_BANK_SHIFT].pMem && _SNCPUCanUsePlainWord(pCpu, Addr))
+		return (Uint16)SNCPURead16PlainTimed(pCpu, Addr);
 	Uint32 uAddr1 = (Addr & 0xFF0000) | ((Addr + 1) & 0xFFFF);
 	Uint32 uData;
 	SNCPU_SUBMEMCYCLES(Addr, 1);
@@ -707,8 +753,38 @@ static void  _SNCPUWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
 	__SNCPUWrite8(pCpu, Addr + 0, Data >> 0);
 }
 
+static __inline void _SNCPUPlainTimedWrite8(SNCpuT *pCpu, Uint32 Addr, Uint8 Data)
+{
+    SNCpuBankT *bank = &pCpu->Bank[Addr >> SNCPU_BANK_SHIFT];
+    pCpu->Cycles -= bank->uBankCycle;
+    ++pCpu->uCpuCycleCount;
+    pCpu->uOpenBus = Data;
+    if (bank->bRAM)
+        bank->pMem[Addr] = Data;
+    else
+        bank->pWriteTrapFunc(pCpu, Addr, Data);
+}
+
+Uint32 SNCPUWrite16PlainTimed(SNCpuT *pCpu, Uint32 Addr, Uint32 Data)
+{
+#if SNDBG_LOG
+    ++g_SNCPUPlainWordWrites;
+#endif
+#if SNESTICLE_ROMLAB
+    ++g_RomLabPlainWordWrites;
+#endif
+    _SNCPUPlainTimedWrite8(pCpu, Addr, (Uint8)Data);
+    _SNCPUPlainTimedWrite8(pCpu, Addr + 1u, (Uint8)(Data >> 8));
+    return Data >> 8;
+}
+
 static void  _SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 {
+    if (!pCpu->Bank[Addr >> SNCPU_BANK_SHIFT].bRAM && _SNCPUCanUsePlainWord(pCpu, Addr))
+    {
+        SNCPUWrite16PlainTimed(pCpu, Addr, Data);
+        return;
+    }
 	SNCPU_SUBMEMCYCLES(Addr,1);
 	__SNCPUWrite8(pCpu, Addr + 0, Data >> 0);
 	SNCPU_SUBMEMCYCLES(Addr+1,1);
@@ -717,6 +793,11 @@ static void  _SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 
 static void _SNCPUWrite16Wrap16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)
 {
+    if (!pCpu->Bank[Addr >> SNCPU_BANK_SHIFT].bRAM && _SNCPUCanUsePlainWord(pCpu, Addr))
+    {
+        SNCPUWrite16PlainTimed(pCpu, Addr, Data);
+        return;
+    }
 	Uint32 uAddr1 = (Addr & 0xFF0000) | ((Addr + 1) & 0xFFFF);
 	SNCPU_SUBMEMCYCLES(Addr, 1);
 	__SNCPUWrite8(pCpu, Addr, Data);
