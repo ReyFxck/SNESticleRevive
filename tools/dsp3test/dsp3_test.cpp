@@ -39,6 +39,19 @@ int main(){
     uint32_t hash=2166136261u;
     for(unsigned i=0;i<1024;++i){unsigned v=rr();hash=(hash^(v&255))*16777619u;hash=(hash^(v>>8))*16777619u;}
     assert(hash==0xc460f315u);idle();
+    // Coordinate-list protocol: accepted coordinates followed by metadata,
+    // rejected coordinates report USF1 and a wrapped horizontal coordinate.
+    w(0x10);ww(0);ww(0);ww(0);ww(0x8000);idle();
+    w(2);ww(0);ww(0);ww(0);ww(0x10);ww(0x20);
+    assert(c.ReadStatus(0)==0x80&&rr()==1&&rr()==0x10&&rr()==0x20);
+    ww(0);ww(0x8000);idle();
+    w(2);ww(0);ww(0);ww(0);ww(0x300);
+    assert(c.ReadStatus(0)==0xc0);ww(0);
+    assert(c.ReadStatus(0)==0xc0&&rr()==0x8001);
+    assert(c.SaveState(snapshot.data(),snapshot.size()));
+    assert(rr()==0xff00&&rr()==0x8000);idle();
+    assert(c.RestoreState(snapshot.data(),snapshot.size()));
+    assert(rr()==0xff00&&rr()==0x8000);idle();
     // Invalid inputs and unknown commands fail boundedly instead of
     // pretending to have calculated a map or indexing beyond chip RAM.
     w(0x38);ww(513);idle();uint8_t op;

@@ -18,7 +18,8 @@ redistribution with credit. It is not a separate ROM file.
 | 0F | RAM self-test response | Implemented |
 | 1F | Data-table transfer | Implemented |
 | 2F | Hardware version | Implemented |
-| 02 | Unknown protocol | Not implemented |
+| 02 | Coordinate list / clipping protocol | Tested for four list slots |
+| 10 | Coordinate-list initialization | Implemented |
 | 1E | Pathfinding | Not implemented |
 
 Unknown commands or malformed compressed streams return to the command
@@ -52,6 +53,10 @@ This is solely a test oracle, not a runtime requirement.
 The comparison passed 300 cell/start/neighbor commands, 200 bitmap
 blocks, all 1024 published table words, identification/self-test and 120
 generated valid Shannon-Fano/LZ streams, checking every data and status byte.
+The additional coordinate-list protocol was derived from the original instruction
+trace, with 200 randomized origin/coordinate/list-slot cases, including rejected
+coordinates, initialization and the end marker. Full retail gameplay remains
+unverified; out-of-range list indices are rejected rather than emulating RAM corruption.
 
 ## Sources
 

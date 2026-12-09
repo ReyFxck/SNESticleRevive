@@ -32,6 +32,20 @@ static void CheckFirmwareVectors() {
 }
 int main() {
     CheckFirmwareVectors();
+    RasterCache cache;
+    uint8_t plain[RamBytes]={}, cached[RamBytes]={};
+    for(unsigned a=0;a<256;++a) {
+        for(unsigned repeat=0;repeat<3;++repeat) {
+            // Low bits vary and guest writes clobber tables before each command.
+            memset(plain,0x5a,sizeof plain);memset(cached,0x5a,sizeof cached);
+            Write16(plain,0,uint16_t((a<<8)|repeat));Write16(cached,0,uint16_t((a<<8)|repeat));
+            plain[Command]=cached[Command]=7;
+            assert(Write(plain,Status,0x80));
+            assert(Write(cached,Status,0x80,&cache));
+            assert(memcmp(plain,cached,sizeof plain)==0);
+        }
+    }
+    puts("ST010 raster cache: all 256 angles, cache hits and guest overwrite PASS");
     uint8_t r[RamBytes]={};
     Write16(r,0,0x8000); Write16(r,2,0x8000);
     Cmd(r,6); assert(Read32(r,0x10)==0x80000000u);

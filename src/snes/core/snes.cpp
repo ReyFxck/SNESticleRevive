@@ -390,6 +390,8 @@ static Uint32 g_DbgCaptureCooldown = 0;
 static Uint32 g_DbgCaptureSessionFrame = 0;
 #endif
 // contagem de acessos ao DSP por janela (diagnostico de carga)
+static Uint32 g_ST010Ops[9]={}, g_ST010RasterHits=0;
+static Uint64 g_ST010Cycles[9]={};
 static Uint32 g_TmgDspRd = 0;
 static Uint32 g_TmgDspWr = 0;
 static Uint64 g_TmgDSP4Ticks = 0;
@@ -489,6 +491,9 @@ static void SnesDbgResetWindow(void)
 	g_TmgWinSumCPUSync = g_TmgWinSumHDMASync = 0;
 	g_TmgDspRd = 0;
 	g_TmgDspWr = 0;
+    memset(g_ST010Ops,0,sizeof(g_ST010Ops));
+    memset(g_ST010Cycles,0,sizeof(g_ST010Cycles));
+    g_ST010RasterHits=0;
 	g_TmgDSP4Ticks = 0;
 	g_TmgDSP4Data = g_TmgDSP4Samples = 0;
 	g_TmgIrqCount = 0;
@@ -1987,7 +1992,20 @@ void SNCPU_TRAPFUNC SnesSystem::WriteST010(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDa
         s->m_SRam[uAddr & (SNST011::RamBytes-1)]=uData;
         return;
     }
-    const bool handled = SNST010::Write(s->m_SRam,uAddr,uData);
+#if SNDBG_LOG
+    const bool trigger=(uAddr&(SNST010::RamBytes-1))==SNST010::Status && (uData&0x80);
+    const unsigned op=trigger?s->m_SRam[SNST010::Command]:0;
+    const Uint32 start=trigger?ProfCtrGetCycle():0;
+    if(trigger && op==7 && s->m_ST010Raster.angle==(SNST010::Read16(s->m_SRam,0)>>8))
+        ++g_ST010RasterHits;
+#endif
+    const bool handled = SNST010::Write(s->m_SRam,uAddr,uData,&s->m_ST010Raster);
+#if SNDBG_LOG
+    if(trigger && op<9) {
+        ++g_ST010Ops[op];
+        g_ST010Cycles[op]+=Uint32(ProfCtrGetCycle()-start);
+    }
+#endif
 #if SNDBG_LOG
     if (!handled) {
         const Uint8 op=s->m_SRam[SNST010::Command];
@@ -3985,6 +4003,15 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_DbgPPUQueueOnlySyncs,
                 (unsigned)(g_DbgPPUQueueOnlyTicks / g_TmgWinFrames),
                 (unsigned)g_DbgHDMAScrollDirectBytes);
+            if(m_pRom && (m_pRom->m_Flags&SNROM_FLAG_ST010)) {
+                DLog("[st010-perf] f=%u ops01/02/03/04/05/06/07/08=%u/%u/%u/%u/%u/%u/%u/%u raster-hits=%u cycles01/02/03/04/05/06/07/08=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+                     (unsigned)g_TmgFrameNo,
+                     (unsigned)g_ST010Ops[1],(unsigned)g_ST010Ops[2],(unsigned)g_ST010Ops[3],(unsigned)g_ST010Ops[4],
+                     (unsigned)g_ST010Ops[5],(unsigned)g_ST010Ops[6],(unsigned)g_ST010Ops[7],(unsigned)g_ST010Ops[8],
+                     (unsigned)g_ST010RasterHits,
+                     (unsigned long long)g_ST010Cycles[1],(unsigned long long)g_ST010Cycles[2],(unsigned long long)g_ST010Cycles[3],(unsigned long long)g_ST010Cycles[4],
+                     (unsigned long long)g_ST010Cycles[5],(unsigned long long)g_ST010Cycles[6],(unsigned long long)g_ST010Cycles[7],(unsigned long long)g_ST010Cycles[8]);
+            }
             DLog("[snes-cpu-word-trap] reads=%u writes=%u",
                 (unsigned)g_SNCPUPlainWordReads, (unsigned)g_SNCPUPlainWordWrites);
             DLog("[snes-cpu-wram-poll] iterations=%u", (unsigned)g_WRAMPollSkipped);

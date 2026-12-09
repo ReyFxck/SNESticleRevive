@@ -321,6 +321,9 @@ int main(void)
     assert(paused && queued == 798);
     enqueue_impl(2394, 0, 1);
     for (i = 0; i < 12; ++i) { advance(); Aud_Service(); }
+    assert(paused && queued == 3192);
+    enqueue_impl(512, 0, 1);
+    for (i = 0; i < 12; ++i) { advance(); Aud_Service(); }
     assert(!paused && Aud_GetOutputStats(&stats) && stats.rebuffer_count == 1 && !stats.rebuffering);
     drain();
     // A blocking caller must be able to drain even a short recovery packet.

@@ -25,6 +25,18 @@ struct Test {
 int main(int argc,char **argv){assert(argc==2);setbuf(stdout,nullptr);Test t(argv[1]);std::mt19937 rng(0x5350);
  for(int i=0;i<100;i++){unsigned x=rng()%32,y=rng()%32;t.w(6);t.ww(0x2020);t.w(3);t.ww(x|(y<<8));t.rr();t.finish();t.w(7);t.w(rng()%6);t.ww(x|(y<<8));t.rr();t.rr();t.finish();t.w(0x3e);t.ww(x|(y<<8));t.rr();t.finish();}
  puts("geometry 300 cmds");
+ for(unsigned i=0;i<200;i++){
+   t.reset();unsigned ox=rng()%1024,oy=rng()%1024;
+   int dx=int(rng()%1600)-800,dy=int(rng()%800)-400;
+   t.w(0x10);for(unsigned j=0;j<3;j++)t.ww(0);t.ww(0x8000);t.finish();
+   t.w(2);t.ww(ox);t.ww(oy);t.ww((rng()%4)*2);t.ww(uint16_t(ox+dx));t.ww(uint16_t(oy+dy));
+   unsigned flag=t.rr();t.rr();
+   if(!(flag&0x8000))t.rr();
+   if(flag&0x8000)t.rr();else {t.ww(0);t.ww(0x8000);}
+   t.finish();
+ }
+ puts("coordinate stream 200 cases");
+
  for(int i=0;i<100;i++){t.w(0x18);t.ww(2);for(int j=0;j<2;j++){for(int k=0;k<8;k++)t.w(rng()&255);for(int k=0;k<4;k++)t.rr();}t.finish();}
  puts("bitmap 200 blocks");
  for(unsigned cmd:{0x0f,0x2f,0x1f}){t.w(cmd);t.ww(0);for(unsigned i=0;i<(cmd==0x1f?1024:1);i++)t.rr();t.finish();}

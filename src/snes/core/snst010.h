@@ -5,6 +5,7 @@
 #ifndef SNST010_H
 #define SNST010_H
 #include <stdint.h>
+#include <string.h>
 
 namespace SNST010 {
 constexpr unsigned RamBytes = 4096;
@@ -56,7 +57,13 @@ inline int32_t Sin(uint16_t angle) {
     return i >= 128 ? -v : v;
 }
 inline int32_t Cos(uint16_t angle) { return Sin(uint16_t(angle+0x4000)); }
-inline void Raster(uint8_t *r, uint16_t a) {
+// Host-only derived cache. Restoring a savestate cannot stale the result:
+ // the coefficients are a pure function of the high byte of the angle.
+struct RasterCache {
+    unsigned angle=256;
+    uint8_t coefficients[3][352];
+};
+inline void Raster(uint8_t *r, uint16_t a, RasterCache *cache=nullptr) {
     // Measured per-line coefficients, not a floating point approximation.
     static const uint16_t scale[176] = {
         0x380,0x325,0x2da,0x29c,0x268,0x23b,0x215,0x1f3,
@@ -84,6 +91,22 @@ inline void Raster(uint8_t *r, uint16_t a) {
     };
     const int32_t s=Sin(a), c=Cos(a);
     Write16(r,0,a>>8); Write16(r,2,uint16_t(s)); Write16(r,4,uint16_t(c));
+    if(cache) {
+        if(cache->angle!=(a>>8)) {
+            for(unsigned i=0;i<176;++i) {
+                Write16(cache->coefficients[0],2*i,uint16_t(Q15(scale[i],c)));
+                Write16(cache->coefficients[1],2*i,uint16_t(Q15(scale[i],s)));
+                Write16(cache->coefficients[2],2*i,uint16_t(Q15(scale[i],-s)));
+            }
+            cache->angle=a>>8;
+        }
+        // Always rewrite every output byte, even if the guest modified RAM.
+        memcpy(r+0xf0,cache->coefficients[0],352);
+        memcpy(r+0x250,cache->coefficients[1],352);
+        memcpy(r+0x3b0,cache->coefficients[2],352);
+        memcpy(r+0x510,cache->coefficients[0],352);
+        return;
+    }
     for(unsigned i=0;i<176;++i) {
         const int32_t u=Q15(scale[i],c), v=Q15(scale[i],s);
         Write16(r,0xf0+2*i,uint16_t(u)); Write16(r,0x510+2*i,uint16_t(u));
@@ -212,7 +235,7 @@ inline void Driver(uint8_t *r) {
     }
 }
 
-inline bool Execute(uint8_t *r) {
+inline bool Execute(uint8_t *r, RasterCache *cache=nullptr) {
     const int32_t x=Signed16(Read16(r,0)), y=Signed16(Read16(r,2));
     switch(r[Command]) {
     case 0x01: Heading(r,x,y); break;
@@ -242,7 +265,7 @@ inline bool Execute(uint8_t *r) {
     case 0x04: Distance(r,x,y); break;
     case 0x05: Driver(r); break;
     case 0x06: Write32(r,0x10,Multiply(x,y)); break;
-    case 0x07: Raster(r,Read16(r,0)); break;
+    case 0x07: Raster(r,Read16(r,0),cache); break;
     case 0x08: {
         const uint16_t a=Read16(r,4);
         const int32_t s=Sin(a), c=Cos(a);
@@ -255,11 +278,11 @@ inline bool Execute(uint8_t *r) {
 }
 // All guest-visible state lives in the battery-backed chip RAM. The HLE
 // completes synchronously, so no host timing state enters savestates.
-inline bool Write(uint8_t *r, unsigned address, uint8_t value) {
+inline bool Write(uint8_t *r, unsigned address, uint8_t value, RasterCache *cache=nullptr) {
     const unsigned a=address & (RamBytes-1);
     r[a]=value;
     if(a!=Status || !(value & 0x80)) return true;
-    const bool supported=Execute(r);
+    const bool supported=Execute(r,cache);
     if(supported) { r[Command]=0; r[Status]=0; }
     else r[Status] &= 0x7f;
     return supported;

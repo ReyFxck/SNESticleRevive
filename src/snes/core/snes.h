@@ -36,6 +36,7 @@ extern "C" {
 #include "snsdd1.h"
 #include "snsrtc.h"
 #include "snst011.h"
+#include "snst010.h"
 #include "snst018.h"
 
 #define SNES_RAMSIZE  0x20000
@@ -186,6 +187,7 @@ private:
 	static void SNCPU_TRAPFUNC  WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC ReadDSP1(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
+    SNST010::RasterCache m_ST010Raster;
     SNST011 m_ST011;
     SNST018 m_ST018;
     static Uint8 SNCPU_TRAPFUNC ReadST010(SNCpuT *pCpu, Uint32 uAddr);

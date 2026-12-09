@@ -14,7 +14,9 @@ extern void DLog(const char *fmt, ...);
 #define AUD_LATENCY_MS 85u
 #define AUD_PREBUFFER_FRAMES 3584u
 #define AUD_REBUFFER_LOW_FRAMES 1024u
-#define AUD_REBUFFER_TARGET_FRAMES 3072u
+/* Recover with the same reserve as startup; 512 extra frames only after
+   starvation, not an increase in steady-state latency. */
+#define AUD_REBUFFER_TARGET_FRAMES 3584u
 
 static short s_pcm[AUD_EE_FRAMES * 2u] __attribute__((aligned(64)));
 static unsigned int s_read, s_write, s_count, s_flight_frames;

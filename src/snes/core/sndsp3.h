@@ -15,7 +15,9 @@ class SNDSP3 : public ISNDSP {
         Idle, Grid, Cell, Start, Direction, Adjacent, NeighborXY, NeighborOffset,
         BitmapCount, BitmapInput, BitmapOutput, TestInput, TestOutput,
         VersionInput, VersionOutput, DumpInput, DumpOutput,
-        DecodeSymbols, DecodeCount, DecodeInput, DecodeOutput, StageCount
+        DecodeSymbols, DecodeCount, DecodeInput, DecodeOutput,
+        ObjOriginX, ObjOriginY, ObjIndex, ObjX, ObjY, ObjFlag, ObjFirst, ObjSecond,
+        ObjCommit, ObjInit, StageCount
     };
     enum Phase : uint8_t { Symbol, SymbolExtra, Tree, TreeLengths, Branch, Leaf, OffsetFlag, Offset, PhaseCount };
     struct State {
@@ -26,6 +28,7 @@ class SNDSP3 : public ISNDSP {
         uint8_t treeBits[8], bitmap[8], plane[8];
         uint8_t stage, half, direction, byteIndex, phase, bits, code,
                 groups, branchIndex, offsetBits, unsupported, pendingUnsupported;
+        uint16_t objX, objY, objDX, objDY, objAdjusted, objFlags;
     };
     State s{};
     static constexpr unsigned Magic=0x33505344u; // DSP3
@@ -113,6 +116,8 @@ class SNDSP3 : public ISNDSP {
         switch(s.stage) {
         case Idle:
             switch(uint8_t(word)) {
+            case 0x02: StageNext(ObjOriginX);break;
+            case 0x10: StageNext(ObjInit);break;
             case 0x03: StageNext(Cell);break;
             case 0x06: StageNext(Grid);break;
             case 0x07: StageNext(Direction);break;
@@ -124,6 +129,43 @@ class SNDSP3 : public ISNDSP {
             case 0x2f: StageNext(VersionInput);break;
             default: if(uint8_t(word)==0x80)Finish();else Unsupported(uint8_t(word));break;
             } break;
+        case ObjInit:
+            // Initialization stream is terminated by the high bit.
+            if(word&0x8000)Finish();
+            break;
+        case ObjOriginX:s.objFlags=0;s.objX=word;StageNext(ObjOriginY);break;
+        case ObjOriginY:s.objY=word;StageNext(ObjIndex);break;
+        case ObjIndex:
+            if(word&0x8000){Finish();break;}
+            if(word>=8){Unsupported(0x02);break;}
+            s.objFlags=0;StageNext(ObjX);break;
+        case ObjX: {
+            s.objDX=uint16_t(word-s.objX);
+            const int32_t x=Signed(s.objDX);
+            s.objAdjusted=s.objDX;
+            s.objFlags=uint16_t(x < -64 || x >= 320 ? 0x8000 : 0);
+            if(x>=512)s.objAdjusted=uint16_t(x-1024);
+            else if(x < -512)s.objAdjusted=uint16_t(x+1024);
+            StageNext(ObjY);break;
+        }
+        case ObjY: {
+            s.objDY=uint16_t(word-s.objY);
+            const int32_t y=Signed(s.objDY);
+            if(y < -64 || y >= 288)s.objFlags|=0x8000;
+            if(y>=-64 && y<288)s.objFlags|=1;
+            // For a rejected coordinate the status USF1 remains set.
+            s.dr=s.objFlags;StageNext(ObjFlag);break;
+        }
+        case ObjFlag:
+            s.dr=(s.objFlags&0x8000)?s.objAdjusted:s.objDX;
+            StageNext(ObjFirst);break;
+        case ObjFirst:
+            if(s.objFlags&0x8000){s.dr=0x8000;StageNext(ObjIndex);}
+            else {s.dr=s.objDY;StageNext(ObjSecond);}
+            break;
+        case ObjSecond:s.dr=0x8000;StageNext(ObjCommit);break;
+        case ObjCommit:
+            StageNext(ObjIndex);break;
         case Grid:s.width=word&255;s.height=word>>8;Finish();break;
         case Cell:case Start:
             if(s.stage==Start)s.start=word;
@@ -189,7 +231,8 @@ public:
     SNDSP3(){Reset();}
     void Reset() override {memset(&s,0,sizeof(s));s.magic=Magic;Finish();}
     Uint8 ReadStatus(Uint32) override {
-        return uint8_t(0x80|(IsByte()?4:0)|(s.half?0x10:0)|(s.stage==DecodeInput?0x40:0));
+        const bool objFlag=(s.stage==ObjY || s.stage==ObjFlag || s.stage==ObjFirst || s.stage==ObjIndex) && (s.objFlags&0x8000);
+        return uint8_t(0x80|(IsByte()?4:0)|(s.half?0x10:0)|((s.stage==DecodeInput || objFlag)?0x40:0));
     }
     Uint8 ReadData(Uint32) override {
         const uint8_t out=uint8_t(s.dr>>(s.half?8:0));Transfer();return out;
