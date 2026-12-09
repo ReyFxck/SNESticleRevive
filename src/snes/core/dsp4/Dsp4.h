@@ -51,7 +51,7 @@ public:
 		// the commands before
 		int32_t bw, bx;
 		// the sprites of the frame (since 03): the high table (2 bits a sprite) and the sprite
-		// tiles each screen line holds
+		// each screen line holds tiles (low byte) and objects (high byte).
 		int32_t spriteCount, hiTable[16], lines[LineSpan];
 		// the running command's own values
 		int32_t st[45];
@@ -62,7 +62,7 @@ public:
 		int32_t a, c, outs[4];
 	};
 
-	static_assert(sizeof(State) == 4716, "DSP4 v1 binary layout changed; bump the version");
+	static_assert(sizeof(State) == 4716, "DSP4 binary layout changed; bump the version");
 	static constexpr size_t StateBytes = 5 + sizeof(State);
 
 private:

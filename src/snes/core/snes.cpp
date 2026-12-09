@@ -1021,12 +1021,21 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
     if (uAddr == 0x2122)
     {
 #if SNPPU_WRITEQUEUE
+        if (pSnes->m_PPU.TryWriteCGDATALatch(uData)) return;
+        const Uint32 clock = pSnes->GetSCPULineClock();
+        if (pSnes->m_PPU.TryWriteCGDATAUnchanged(uData, pSnes->m_uLine, clock)) return;
         pSnes->SyncPPU();
-#endif
+        pSnes->m_PPU.WriteCGRAMTimed(uData, pSnes->m_uLine, clock);
+#else
         pSnes->m_PPU.WriteCGRAMTimed(uData, pSnes->m_uLine,
                                     pSnes->GetSCPULineClock());
+#endif
         return;
     }
+
+#if SNPPU_WRITEQUEUE
+    if (uAddr == 0x2121 && pSnes->m_PPU.TryWriteCGADDLatch(uData)) return;
+#endif
 
 	/* PPU ports are the frequent CPU/HDMA writes and are disjoint from
 	   every cartridge device window below. Preserve their original queue,

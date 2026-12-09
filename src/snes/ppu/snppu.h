@@ -283,6 +283,32 @@ public:
         ++m_Regs.cgadd.w;
     }
 
+#if SNPPU_WRITEQUEUE
+    // CGADD and the first CGDATA byte only touch CPU-visible latch state.
+    // They may pass pending *render lines*, but never older register writes.
+    _INLINE Bool TryWriteCGADDLatch(Uint8 data)
+    {
+        if (!m_Queue.IsEmpty()) return FALSE;
+        WriteCGADDAlreadySynced(data);
+        return TRUE;
+    }
+    _INLINE Bool TryWriteCGDATALatch(Uint8 data)
+    {
+        if (!m_Queue.IsEmpty() || (m_Regs.cgadd.w & 1u)) return FALSE;
+        WriteCGDATAAlreadySynced(data);
+        return TRUE;
+    }
+    _INLINE Bool TryWriteCGDATAUnchanged(Uint8 data, Uint32 line, Uint32 clock)
+    {
+        if (!m_Queue.IsEmpty() || !(m_Regs.cgadd.w & 1u) ||
+            !CanAccessCGRAM(line, clock)) return FALSE;
+        const Uint16 color = (Uint16)m_CGRAMLatch | ((Uint16)(data & 0x7fu) << 8);
+        if (m_CGRAM[(m_Regs.cgadd.w >> 1) & 255u] != color) return FALSE;
+        WriteCGDATAAlreadySynced(data);
+        return TRUE;
+    }
+#endif
+
 	void                    WriteOAMDATA(Uint8 uData);
 	void                    WriteOAMBlock(const Uint8 *pData, Int32 nBytes);
 	void                    WriteVMDATAL(Uint8 uData);

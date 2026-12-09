@@ -1246,6 +1246,22 @@ int main(int argc, char **argv)
 	ppu.WriteCGDATA(0x34);
 	ppu.WriteCGDATA(0x12);
 	Check("CGRAM unchanged write elided", render.uCGRAMCalls, 1);
+    Check("CGADD latch fast", ppu.TryWriteCGADDLatch(0), TRUE);
+    Check("CGDATA low fast", ppu.TryWriteCGDATALatch(0x34), TRUE);
+    Check("CGDATA high cannot use latch path", ppu.TryWriteCGDATALatch(0x12), FALSE);
+    Check("CGRAM unchanged high fast", ppu.TryWriteCGDATAUnchanged(0x92,0,500), TRUE);
+    Check("CGRAM unchanged cursor advances", ppu.GetRegs()->cgadd.w, 2);
+    Check("CGDATA fast pair no palette update", render.uCGRAMCalls, 1);
+    Check("CGADD second latch fast", ppu.TryWriteCGADDLatch(0), TRUE);
+    Check("CGDATA changed low fast", ppu.TryWriteCGDATALatch(0x35), TRUE);
+    Check("CGDATA changed high needs sync", ppu.TryWriteCGDATAUnchanged(0x12,0,500), FALSE);
+    ppu.WriteCGDATA(0x12);
+    Check("changed color commits normally", ppu.GetCG(0), 0x1235);
+    ppu.EnqueueWrite(0, 0x2121, 1);
+    Check("queued CGADD blocks direct address", ppu.TryWriteCGADDLatch(0), FALSE);
+    Check("queued CGADD blocks direct data", ppu.TryWriteCGDATALatch(0), FALSE);
+    ppu.Sync(0);
+
 
 	// OAMADDL must not discard the high-table bit selected by OAMADDH.
 	ppu.Write8(0x2103, 0x01);
