@@ -83,10 +83,11 @@ inline void Raster(uint8_t *r, uint16_t a) {
         0x2d,0x2c,0x2c,0x2c,0x2c,0x2b,0x2b,0x2b
     };
     const int32_t s=Sin(a), c=Cos(a);
+    Write16(r,0,a>>8); Write16(r,2,uint16_t(s)); Write16(r,4,uint16_t(c));
     for(unsigned i=0;i<176;++i) {
         const int32_t u=Q15(scale[i],c), v=Q15(scale[i],s);
         Write16(r,0xf0+2*i,uint16_t(u)); Write16(r,0x510+2*i,uint16_t(u));
-        Write16(r,0x250+2*i,uint16_t(v)); Write16(r,0x3b0+2*i,uint16_t(v ? ~v : 0));
+        Write16(r,0x250+2*i,uint16_t(v)); Write16(r,0x3b0+2*i,uint16_t(Q15(scale[i],-s)));
     }
 }
 inline void Heading(uint8_t *r, int32_t x, int32_t y) {
@@ -127,45 +128,119 @@ inline void Heading(uint8_t *r, int32_t x, int32_t y) {
         0,1,3,4,5,7,8,9,11,12,13,14,16,17,18,19,20,21,22,23,24,25,26,27,27,28,29,30,31,31,32,33,
         0,1,3,4,5,7,8,9,10,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,28,29,30,31,31,32,
     };
-    int32_t a=x,b=y;
-    uint16_t q=0;
-    if(x<0 && y<0) { a=-x; b=-y; q=0x8000; }
-    else if(x<0) { a=y; b=-x; q=0xc000; }
-    else if(y<0) { a=-y; b=x; q=0x4000; }
+    // The chip stores the signs separately, reduces both magnitudes,
+    // and only then exchanges the axes for odd quadrants.
+    const uint16_t q=uint16_t((x<0 ? 0x8000 : 0) |
+                            ((x<0)!=(y<0) ? 0x4000 : 0));
+    unsigned a=unsigned(x<0 ? -x:x), b=unsigned(y<0 ? -y:y);
     while(a>31 || b>31) {
         if(a>1) a/=2;
         if(b>1) b/=2;
     }
-    if(!b) q=uint16_t(q+0x4000);
+    uint16_t theta;
+    if(!a && (q&0x4000)) {
+        theta=y<0 ? 0 : 0x8000;
+    } else {
+        if(q&0x4000) { const unsigned tmp=a; a=b; b=tmp; }
+        const unsigned angle=(!b && a) ? 64 : angles[32*b+a];
+        theta=uint16_t(((0x80u+angle)<<8)^q);
+    }
     Write16(r,6,uint16_t(y));
     Write16(r,0,uint16_t(a)); Write16(r,2,uint16_t(b));
-    Write16(r,4,q);
-    Write16(r,0x10,uint16_t((0x80u+angles[32*b+a])<<8)^q);
+    Write16(r,4,q); Write16(r,0x10,theta);
 }
+inline uint16_t AbsWord(int32_t x) { return uint16_t(x<0 ? -x : x); }
+inline uint32_t Read32(const uint8_t *r,unsigned a) {
+    return uint32_t(Read16(r,a)) | (uint32_t(Read16(r,a+2))<<16);
+}
+inline int32_t FloorShift(int32_t x, unsigned bits) {
+    const int32_t div=1<<bits;
+    return x>=0 ? x/div : -int32_t((uint32_t(-x)+unsigned(div-1))/unsigned(div));
+}
+inline void Distance(uint8_t *r,int32_t x,int32_t y) {
+    // The actual firmware sorts the absolute 16-bit components and
+    // approximates the norm as (15736*max + 6518*min)/16384, rounded.
+    // Preserve 16-bit abs wrap and the signed multiplier's -32768 edge.
+    uint16_t a=AbsWord(x),b=AbsWord(y);
+    if(b>a) { const uint16_t t=a; a=b; b=t; }
+    Write16(r,0,a); Write16(r,2,b);
+    const uint32_t sum=uint32_t(Signed16(a)*0x3d78) +
+                       uint32_t(Signed16(b)*0x1976);
+    Write16(r,0x10,uint16_t((sum*4u+0x8000u)>>16));
+}
+inline void Driver(uint8_t *r) {
+    // Command 05 from the measured NEC instruction-level trace.
+    // Positions are 16.16 and wrap to the chip's 13-bit world.
+    const uint16_t dx=uint16_t(Read16(r,0xc0)-Read16(r,0xc6));
+    const uint16_t dy=uint16_t(Read16(r,0xc2)-Read16(r,0xca));
+    Write16(r,0xd0,dx); Write16(r,0xd2,dy);
+    Heading(r,Signed16(dx),Signed16(dy));
+    uint16_t angle=Read16(r,0xcc);
+    const uint16_t err=uint16_t(Read16(r,0x10)-angle);
+    Write16(r,0xce,err);
+    if(err & 0xff00)
+        angle=uint16_t(angle+((err&0x8000) ? -640 : 640));
+    Write16(r,0xcc,angle);
+
+    // Turning sharply decelerates; otherwise accelerate up to max speed.
+    const uint16_t loss=uint16_t(FloorShift(Signed16(AbsWord(Signed16(err))),4));
+    unsigned speed=Read16(r,0xd4);
+    if(loss>=256) speed=speed>=loss ? speed-loss : 0;
+    else {
+        speed+=Read16(r,0xd6);
+        if(speed>65535) speed=65535;
+        const unsigned cap=Read16(r,0xd8);
+        if(speed>cap) speed=cap;
+    }
+    Write16(r,0xd4,uint16_t(speed));
+    const uint32_t mx=Multiply(FloorShift(Sin(angle),5),int32_t(speed>>8));
+    const uint32_t my=Multiply(FloorShift(Cos(angle),5),int32_t(speed>>8));
+    Write32(r,0,mx); Write32(r,4,my);
+    Write32(r,0xc4,(Read32(r,0xc4)-mx)&0x1fffffffu);
+    Write32(r,0xc8,(Read32(r,0xc8)-my)&0x1fffffffu);
+
+    // Waypoint transition. Orientation in DA chooses the narrow axis;
+    // the next Y word's top bit chooses orientation for the new waypoint.
+    const bool vertical=(Read16(r,0xda)&0x8000)!=0;
+    if(AbsWord(Signed16(dx)) < (vertical ? 8 : 128) &&
+       AbsWord(Signed16(dy)) < (vertical ? 128 : 8)) {
+        const uint16_t nextY=Read16(r,0xe0);
+        Write16(r,0xc0,Read16(r,0xde));
+        Write16(r,0xc2,nextY&0x0fff);
+        Write16(r,0xda,(nextY&0x8000)?0xffff:0);
+        Write16(r,0xdc,Read16(r,0xdc)|8);
+    }
+}
+
 inline bool Execute(uint8_t *r) {
     const int32_t x=Signed16(Read16(r,0)), y=Signed16(Read16(r,2));
     switch(r[Command]) {
     case 0x01: Heading(r,x,y); break;
     case 0x02: {
-        // Stable descending insertion sort of the 32 driver/place pairs.
-        unsigned n=Read16(r,0x24);
-        if(n>32) n=32;
+        // Firmware accepts 2..15 unsigned ranking keys, and writes
+        // the pass counter to scratch word zero even for invalid counts.
+        const unsigned n=Read16(r,0x24);
+        Write16(r,0,uint16_t(n));
+        if(n<2 || n>=16) break;
         for(unsigned i=1;i<n;++i) {
             const uint16_t p=Read16(r,0x40+2*i), d=Read16(r,0x80+2*i);
             unsigned j=i;
-            while(j && Signed16(Read16(r,0x40+2*(j-1))) < Signed16(p)) {
+            while(j && Read16(r,0x40+2*(j-1)) < p) {
                 Write16(r,0x40+2*j,Read16(r,0x40+2*(j-1)));
                 Write16(r,0x80+2*j,Read16(r,0x80+2*(j-1)));
                 --j;
             }
             Write16(r,0x40+2*j,p); Write16(r,0x80+2*j,d);
         }
+        Write16(r,0,0);
         break;
     }
     case 0x03: {
         const int32_t m=Signed16(Read16(r,4));
         Write32(r,0x10,Multiply(x,m)); Write32(r,0x14,Multiply(y,m)); break;
     }
+    case 0x04: Distance(r,x,y); break;
+    case 0x05: Driver(r); break;
     case 0x06: Write32(r,0x10,Multiply(x,y)); break;
     case 0x07: Raster(r,Read16(r,0)); break;
     case 0x08: {
@@ -185,7 +260,8 @@ inline bool Write(uint8_t *r, unsigned address, uint8_t value) {
     r[a]=value;
     if(a!=Status || !(value & 0x80)) return true;
     const bool supported=Execute(r);
-    r[Status] &= 0x7f;
+    if(supported) { r[Command]=0; r[Status]=0; }
+    else r[Status] &= 0x7f;
     return supported;
 }
 }

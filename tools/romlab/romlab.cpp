@@ -812,12 +812,28 @@ static bool CheckST010Bus()
         SNCPUWrite8(cpu,0xef7021,0x80);
         return SNCPURead8(cpu,0xe80010)==0xd6 && SNCPURead8(cpu,0x680011)==0xff &&
                SNCPURead8(cpu,0x680012)==0xff && SNCPURead8(cpu,0x680013)==0xff &&
-               SNCPURead8(cpu,0x680021)==0;
+               SNCPURead8(cpu,0x680020)==0 && SNCPURead8(cpu,0x680021)==0;
     };
     if(!multiply() || !system.RestoreState(saved.get()) || !multiply()) return false;
     // ROM at the high half is not hidden by the generic SRAM overlay.
     SNCPUWrite8(cpu,0x708000,0x32);
     if(SNCPURead8(cpu,0x708000)!=0x9d || SNCPURead8(cpu,0x680000)!=0xfd) return false;
+    auto stWrite=[&](unsigned a, uint16_t v) {
+        SNCPUWrite8(cpu,0x680000+a,Uint8(v));
+        SNCPUWrite8(cpu,0xe80000+a+1,Uint8(v>>8));
+    };
+    auto stRead=[&](unsigned a) {
+        return unsigned(SNCPURead8(cpu,0x6f0000+a)) |
+               (unsigned(SNCPURead8(cpu,0xef0000+a+1))<<8);
+    };
+    stWrite(0,100); stWrite(2,100); stWrite(0x20,0x8004);
+    if(stRead(0x10)!=136 || stRead(0x20)!=0) return false;
+    // Driver waypoint transition at zero displacement.
+    for(unsigned a=0xc0;a<=0xe0;a+=2) stWrite(a,0);
+    stWrite(0xcc,0x8000); stWrite(0xde,0x345); stWrite(0xe0,0x8123);
+    stWrite(0x20,0x8005);
+    if(stRead(0xc0)!=0x345 || stRead(0xc2)!=0x123 ||
+       stRead(0xda)!=0xffff || stRead(0xdc)!=8 || stRead(0x20)!=0) return false;
     // ST011 and ST018 are recognized, never dispatched to the racing HLE.
     image.resize(0x80000); header=(SNRomInfoT *)&image[0x7fc0];
     header->RomSize=9;

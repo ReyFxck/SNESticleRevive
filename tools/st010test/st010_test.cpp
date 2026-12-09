@@ -3,15 +3,35 @@
 #include <cstdio>
 #include <cstring>
 using namespace SNST010;
-static uint32_t Read32(const uint8_t *r,unsigned a) {
-    return Read16(r,a) | (uint32_t(Read16(r,a+2)) << 16);
-}
 static void Cmd(uint8_t *r,uint8_t op) {
     assert(Write(r,0x20,op));
     assert(Write(r,0x21,0x80));
-    assert(r[0x21]==0);
+    assert(r[0x20]==0 && r[0x21]==0);
+}
+struct Word { unsigned address; uint16_t value; };
+struct Vector { uint8_t op; Word words[33]; uint64_t hash; };
+static const Vector vectors[] = {
+#include "firmware_vectors.inc"
+};
+static void CheckFirmwareVectors() {
+    unsigned i=0;
+    for(const auto &v : vectors) {
+        uint8_t r[RamBytes]={};
+        // Padded entries have address/value zero; apply in reverse so
+        // padding never overwrites an explicit input at address zero.
+        for(unsigned j=33;j>0;--j)
+            Write16(r,v.words[j-1].address,v.words[j-1].value);
+        Cmd(r,v.op);
+        uint64_t h=0xcbf29ce484222325ULL;
+        for(uint8_t b : r) h=(h^b)*0x100000001b3ULL;
+        if(h!=v.hash) fprintf(stderr,"ST010 firmware vector %u op %02x mismatch\n",i,v.op);
+        assert(h==v.hash);
+        ++i;
+    }
+    printf("ST010 firmware oracle: %u full-RAM vectors passed\n",i);
 }
 int main() {
+    CheckFirmwareVectors();
     uint8_t r[RamBytes]={};
     Write16(r,0,0x8000); Write16(r,2,0x8000);
     Cmd(r,6); assert(Read32(r,0x10)==0x80000000u);
@@ -41,7 +61,7 @@ int main() {
     assert(Read16(r,0x10)==0 && Read16(r,0x12)==uint16_t(-99));
     assert(Sin(0xe300)==-0x539a && Sin(0xee00)==-0x36b9 && Sin(0x8300)==-0x096b);
     // Unsupported op leaves output intact, reports failure and clears busy.
-    assert(Write(r,0x20,5)); assert(!Write(r,0x21,0x83));
+    assert(Write(r,0x20,9)); assert(!Write(r,0x21,0x83));
     assert(r[0x21]==3 && Read16(r,0x12)==uint16_t(-99));
     assert(Write(r,0x7fff,0x42) && r[0xfff]==0x42);
     puts("ST010 HLE command, bounds, fixed point and handshake tests passed");
