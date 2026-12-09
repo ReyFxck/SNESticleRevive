@@ -62,7 +62,7 @@ public:
 		int32_t a, c, outs[4];
 	};
 
-	static_assert(sizeof(State) == 4716, "DSP4 binary layout changed; bump the version");
+	static_assert(sizeof(State) == 4716, "DSP4 v1 binary layout changed; bump the version");
 	static constexpr size_t StateBytes = 5 + sizeof(State);
 
 private:

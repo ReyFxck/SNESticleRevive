@@ -210,7 +210,6 @@ private:
 
 	void	SyncSPC(Int32 uExtra = 0);
 	void	SyncPPU();
-	void	SyncPPUTo(Uint32 uLine);
 	void	SyncSA1();
 	void SyncGSUTo(Int32 nClock);
 	void SyncGSU();

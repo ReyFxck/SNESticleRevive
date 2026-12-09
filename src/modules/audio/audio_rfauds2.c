@@ -14,7 +14,7 @@ extern void DLog(const char *fmt, ...);
 #define AUD_LATENCY_MS 85u
 #define AUD_PREBUFFER_FRAMES 3584u
 #define AUD_REBUFFER_LOW_FRAMES 1024u
-#define AUD_REBUFFER_TARGET_FRAMES 4096u
+#define AUD_REBUFFER_TARGET_FRAMES 3072u
 
 static short s_pcm[AUD_EE_FRAMES * 2u] __attribute__((aligned(64)));
 static unsigned int s_read, s_write, s_count, s_flight_frames;
@@ -24,7 +24,7 @@ static unsigned int s_stats_launches, s_pending_services;
 static int s_ready, s_play_requested, s_running;
 /* Gameplay async PCM only: re-prime after an observed starvation, not
    every low occupancy. Keep menu and legacy blocking playback unchanged. */
-static int s_rebuffer_enabled, s_rebuffering, s_rebuffer_pending;
+static int s_rebuffer_enabled, s_rebuffering;
 static unsigned int s_seen_underruns, s_rebuffers;
 enum { AUD_IDLE, AUD_SUBMIT, AUD_STATS };
 static int s_pending;
@@ -107,24 +107,19 @@ static void Aud_TryStart(int force)
     const int new_underrun = stats.underruns > s_seen_underruns;
     s_seen_underruns = stats.underruns;
     if (s_running) {
-        target = AUD_REBUFFER_TARGET_FRAMES;
-        if (stats.capacity_frames && stats.capacity_frames < target)
-            target = stats.capacity_frames;
-        // A late stats reply can report a starvation after PCM has already
-        // arrived. Keep that event armed until the queue is healthy again.
-        if (new_underrun && !s_rebuffering) s_rebuffer_pending = 1;
-        if (force || stats.queued_frames >= target) s_rebuffer_pending = 0;
-        if (!s_rebuffering && !force && s_rebuffer_enabled && s_rebuffer_pending &&
+        if (!s_rebuffering && !force && s_rebuffer_enabled && new_underrun &&
             stats.queued_frames <= AUD_REBUFFER_LOW_FRAMES &&
-            s_count < target) {
+            s_count < AUD_REBUFFER_TARGET_FRAMES) {
             /* Pause consumption without flushing queued PCM. The IOP
                keeps servicing its SPU2 DMA blocks while paused. */
             if (!Aud_Result(rfauds2_pause(), "rebuffer pause")) return;
             s_rebuffering = 1;
-            s_rebuffer_pending = 0;
             ++s_rebuffers;
         }
         if (!s_rebuffering) return;
+        target = AUD_REBUFFER_TARGET_FRAMES;
+        if (stats.capacity_frames && stats.capacity_frames < target)
+            target = stats.capacity_frames;
         if (!force && stats.queued_frames < target) return;
         if (Aud_Result(rfauds2_resume(), "rebuffer resume"))
             s_rebuffering = 0;
@@ -186,7 +181,7 @@ static int Locked_Aud_Init(int sync, int buffersize, int maxenqueuesamples)
     s_stats_launches = s_pending_services = 0;
     s_pending = AUD_IDLE;
     s_running = 0;
-    s_rebuffer_enabled = s_rebuffering = s_rebuffer_pending = 0;
+    s_rebuffer_enabled = s_rebuffering = 0;
     s_seen_underruns = s_rebuffers = 0;
     s_play_requested = 1;
     result = rfauds2_bind();
@@ -305,7 +300,7 @@ static void Locked_Aud_Clearbuff(void)
     s_stats_launches = s_pending_services = 0;
     s_backpressure_waits = 0;
     s_running = 0;
-    s_rebuffer_enabled = s_rebuffering = s_rebuffer_pending = 0;
+    s_rebuffer_enabled = s_rebuffering = 0;
     s_seen_underruns = s_rebuffers = 0;
     s_play_requested = 0;
 }

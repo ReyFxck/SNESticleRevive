@@ -326,7 +326,6 @@ void Dsp4::c08() {
 	case 0:
 		for(m.k = 0; m.k < 45; m.k++) NEED(1, m.st[m.k]);
 		m.W = s16(m.st[37]);
-        m.c = s16(m.st[39]); // second polygon has its own projected X
 		GIVE(2, ((m.st[17] - m.W) & 255) << 8 | ((m.st[16] - m.W) & 255));
 		for(int s = 0; s < 2; s++) {
 			m.sPrev[s] = m.sTop[s] = s16(m.st[24 + 2 * s]);
@@ -342,7 +341,7 @@ void Dsp4::c08() {
 			}
 			for(m.k = 1; m.k < 9; m.k++) NEED(5, m.inp[m.k]);
 			m.D = m.inp[0];
-			m.b = s16(m.inp[1]);
+			m.b = s16(m.inp[3]);
 			for(int q = 0; q < 4; q++) m.E1[q] = asr(int64_t(s16(m.inp[5 + q])) * m.D, 15);
 			for(m.side = 0; m.side < 2; m.side++) {
 				m.rowA = s16(m.inp[2 + 2 * m.side]);
@@ -355,12 +354,7 @@ void Dsp4::c08() {
 					{
 						// k is in [1, nf]; combine the reciprocal once for all three outputs.
 						const int32_t fraction = (m.sPrev[m.side] - m.row + 1) * reciprocal(m.nf);
-						const bool secondGuide = m.side == 1 ||
-                            m.inp[5 + 2*m.side] == 0xc001 ||
-                            m.inp[6 + 2*m.side] == 0x3fff;
-                        const int32_t previousX = secondGuide ? m.c : m.W;
-                        const int32_t nextX = secondGuide ? s16(m.inp[3]) : m.b;
-                        int32_t v = previousX + 1 + tz14(int64_t(fraction) * (nextX - previousX));
+						int32_t v = m.W + 1 + tz14(int64_t(fraction) * (m.b - m.W));
 						int32_t byte[2];
 						for(int j = 0; j < 2; j++) {
 							int q = 2 * m.side + j;
@@ -374,8 +368,7 @@ void Dsp4::c08() {
 				m.sPrev[m.side] = m.rowA;
 				m.sTop[m.side] = std::min(m.sTop[m.side], m.rowA);
 			}
-			m.W = (m.inp[5] == 0xc001 || m.inp[6] == 0x3fff) ? s16(m.inp[3]) : m.b;
-            m.c = s16(m.inp[3]);
+			m.W = m.b;
 			for(int q = 0; q < 4; q++) m.E[q] = m.E1[q];
 		}
 	}
@@ -650,7 +643,7 @@ bool Dsp4::saveState(uint8_t* data, size_t size) const {
 	static_assert(sizeof(State) % 4 == 0, "State holds 32-bit integers only");
 	if(!data || size != StateBytes) return false;
 	std::memcpy(data, "DSP4", 4);
-	data[4] = 3;
+	data[4] = 1;
 	const auto* bytes = reinterpret_cast<const uint8_t*>(&m);
 	for(size_t i = 0; i < sizeof(State); i += 4) {
 		uint32_t v;
@@ -661,7 +654,7 @@ bool Dsp4::saveState(uint8_t* data, size_t size) const {
 }
 
 bool Dsp4::loadState(const uint8_t* data, size_t size) {
-	if(!data || size != StateBytes || std::memcmp(data, "DSP4", 4) || (data[4] < 1 || data[4] > 3))
+	if(!data || size != StateBytes || std::memcmp(data, "DSP4", 4) || data[4] != 1)
 		return false;
 	State s{};
 	auto* bytes = reinterpret_cast<uint8_t*>(&s);
@@ -674,13 +667,8 @@ bool Dsp4::loadState(const uint8_t* data, size_t size) {
 	   s.side < 0 || s.side > 2 || unsigned(s.busy) > 1 || unsigned(s.want) > 1 ||
 	   unsigned(s.highByte) > 1 || unsigned(s.readHigh) > 1 || unsigned(s.spriteCount) > 65535u)
 		return false;
-    for(int32_t &count : s.lines) {
-        if(data[4] == 2) {
-            if(unsigned(count) > 0x2021u ||
-                (count & 255) > 33 || (count >> 8) > 32) return false;
-            count &= 255;
-        } else if(unsigned(count) > 35u) return false;
-    }
+	for(int32_t count : s.lines)
+		if(unsigned(count) > 35u) return false;
 	if(s.busy) {
 		// Validate resume labels and array indices before allowing the next DR transfer.
 		auto range = [&](int lo, int hi) { return s.k >= lo && s.k < hi; };
@@ -702,12 +690,6 @@ bool Dsp4::loadState(const uint8_t* data, size_t size) {
 		}
 		if(!valid) return false;
 	}
-    // V1 used one projected X for both polygons. Preserve that cursor
-    // for an in-flight command; the next segment will retain distinct Xs.
-    if(data[4] == 1 && s.busy && s.command == 0x08 && s.pc >= 2) {
-        s.c = s.pc == 2 ? s16(s.st[39]) : s.W;
-        if(s.pc >= 6) s.b = s16(s.inp[1]);
-    }
 	m = s;
 #if defined(SNDBG_LOG) && SNDBG_LOG
     debug = DebugCounters{};

@@ -559,50 +559,6 @@ static Bool bPrint = TRUE;
 		// render line
 		RenderLine8(iLine, pRenderInfo);
 		m_iLastRenderedLine = iLine;
-#if SNDBG_DEEP
-        // Trace the source of the zoom/backdrop, before GS palette expansion.
-        // Bounded to a few rows of periodic capture frames.
-        // Also record dark-blue backdrop transitions between periodic captures.
-        // Only two representative rows, with a cooldown, even in animated scenes.
-        Bool zoomTransition = FALSE;
-        if (iLine == 16 || iLine == 208)
-        {
-            static Bool previousBlue[2] = {FALSE, FALSE};
-            static Uint32 lastTransition[2] = {0, 0};
-            const unsigned slot = iLine == 16 ? 0 : 1;
-            const Uint16 color = m_pPPU->GetCGData()[0];
-            const unsigned r = color & 31u, g = (color >> 5) & 31u, b = color >> 10;
-            const Bool blue = (uBGMode == 2 || uBGMode == 7) && b > r + 4 && b > g + 2;
-            if (blue != previousBlue[slot] &&
-                (!lastTransition[slot] || g_DbgCaptureFrameNo - lastTransition[slot] >= 60))
-            {
-                previousBlue[slot] = blue;
-                lastTransition[slot] = g_DbgCaptureFrameNo;
-                zoomTransition = TRUE;
-            }
-        }
-        if ((g_DbgCaptureActive || zoomTransition) &&
-            (uBGMode == 2 || uBGMode == 7) &&
-            (iLine == 16 || iLine == 80 || iLine == 144 ||
-             iLine == 168 || iLine == 169 || iLine == 208))
-        {
-            unsigned zero = 0;
-            for (unsigned x = 0; x < 256; ++x)
-                zero += pBlendInfo->uMain8[x] == 0;
-            DLog("[snes-zoom-trace] f=%u y=%d mode=%u tm/ts/tmw/tsw=%02X/%02X/%02X/%02X cgw/cgad=%02X/%02X bright=%u pal0=%04X zero=%u px=%02X/%02X/%02X/%02X m7sel=%02X matrix=%04X/%04X/%04X/%04X center=%04X/%04X offset=%04X/%04X",
-                 (unsigned)g_DbgCaptureFrameNo, (int)iLine, (unsigned)uBGMode,
-                 (unsigned)pRegs->tm, (unsigned)pRegs->ts, (unsigned)pRegs->tmw,
-                 (unsigned)pRegs->tsw, (unsigned)pRegs->cgwsel, (unsigned)pRegs->cgadsub,
-                 (unsigned)m_pPPU->GetIntensity(), (unsigned)m_pPPU->GetCGData()[0], zero,
-                 (unsigned)pBlendInfo->uMain8[0], (unsigned)pBlendInfo->uMain8[64],
-                 (unsigned)pBlendInfo->uMain8[128], (unsigned)pBlendInfo->uMain8[255],
-                 (unsigned)pRegs->m7sel, (unsigned)pRegs->m7a.w, (unsigned)pRegs->m7b.w,
-                 (unsigned)pRegs->m7c.w, (unsigned)pRegs->m7d.w,
-                 (unsigned)pRegs->m7x.w, (unsigned)pRegs->m7y.w,
-                 (unsigned)pRegs->m7hofs.w, (unsigned)pRegs->m7vofs.w);
-        }
-#endif
-
 
 #if CODE_PLATFORM == CODE_PS2
         /* Palette entry zero is the real backdrop, not transparent RGB.

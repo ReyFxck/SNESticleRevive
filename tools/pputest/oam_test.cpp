@@ -55,7 +55,6 @@ public:
 	Uint16 uLastCGRAMData;
 	Uint16 uInternalOAMAddress;
 	Uint16 uInternalCGRAMAddress;
-    Uint16 backdropAtLine[256];
 
 	TestRender()
 	{
@@ -66,7 +65,7 @@ public:
 
 	void BeginRender(CRenderSurface *) {}
 	void EndRender() {}
-	void RenderLine(Int32 line) { if (line >= 0 && line < 256) backdropAtLine[line] = m_pPPU->GetCG(0); }
+	void RenderLine(Int32) {}
 	void UpdateVRAM(Uint32 uAddress)
 	{
 		if (!uSingleCalls) uFirstAddress = uAddress;
@@ -106,7 +105,6 @@ public:
 		uLastCGRAMData = 0;
 		uInternalOAMAddress = 0xFFFF;
 		uInternalCGRAMAddress = 0;
-        memset(backdropAtLine,0,sizeof(backdropAtLine));
 	}
 };
 
@@ -611,26 +609,6 @@ static void CheckFixedPortDMA()
         Check("fixed port regs",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
         Check("fixed port cycles",cpu.Cycles,10000-sizeof(data)*SNCPU_CYCLE_SLOW);
         Check("fixed port bus",cpu.uOpenBus,data[sizeof(data)-1]);
-    }
-}
-
-static void CheckCGRAMRasterBoundary()
-{
-    for (Uint32 clock : {0u, 87u, 88u, 1096u}) {
-        SnesPPU ppu; TestRender render;
-        ppu.SetPPURender(&render); render.SetPPU(&ppu);
-        ppu.Reset(); ppu.BeginFrame();
-        ppu.Write8(0x2100,0x0f);
-        ppu.Write8(0x2121,0);
-        ppu.WriteCGDATA(0x12); ppu.WriteCGDATA(0x00);
-        ppu.EnqueueWrite(2,0x2121,0);
-        ppu.Sync(SnesPPU::CGRAMSyncLine(2,clock));
-        ppu.WriteCGRAMTimed(0x34,2,clock);
-        ppu.WriteCGRAMTimed(0x00,2,clock);
-        ppu.Sync(3);
-        Check("CGRAM prior line retains old color",render.backdropAtLine[1],0x12);
-        Check("CGRAM first visible pixel timing",render.backdropAtLine[2],clock<88u?0x34:0x12);
-        Check("CGRAM next line sees new color",render.backdropAtLine[3],0x34);
     }
 }
 
@@ -1211,7 +1189,6 @@ static void CheckSyncGuard()
 int main(int argc, char **argv)
 {
 	CheckFixedPortDMA();
-    CheckCGRAMRasterBoundary();
     CheckFixedCGRAMHDMA();
     CheckFixedScrollHDMA();
     CheckHDMAAllModes();
@@ -1269,22 +1246,6 @@ int main(int argc, char **argv)
 	ppu.WriteCGDATA(0x34);
 	ppu.WriteCGDATA(0x12);
 	Check("CGRAM unchanged write elided", render.uCGRAMCalls, 1);
-    Check("CGADD latch fast", ppu.TryWriteCGADDLatch(0), TRUE);
-    Check("CGDATA low fast", ppu.TryWriteCGDATALatch(0x34), TRUE);
-    Check("CGDATA high cannot use latch path", ppu.TryWriteCGDATALatch(0x12), FALSE);
-    Check("CGRAM unchanged high fast", ppu.TryWriteCGDATAUnchanged(0x92,0,500), TRUE);
-    Check("CGRAM unchanged cursor advances", ppu.GetRegs()->cgadd.w, 2);
-    Check("CGDATA fast pair no palette update", render.uCGRAMCalls, 1);
-    Check("CGADD second latch fast", ppu.TryWriteCGADDLatch(0), TRUE);
-    Check("CGDATA changed low fast", ppu.TryWriteCGDATALatch(0x35), TRUE);
-    Check("CGDATA changed high needs sync", ppu.TryWriteCGDATAUnchanged(0x12,0,500), FALSE);
-    ppu.WriteCGDATA(0x12);
-    Check("changed color commits normally", ppu.GetCG(0), 0x1235);
-    ppu.EnqueueWrite(0, 0x2121, 1);
-    Check("queued CGADD blocks direct address", ppu.TryWriteCGADDLatch(0), FALSE);
-    Check("queued CGADD blocks direct data", ppu.TryWriteCGDATALatch(0), FALSE);
-    ppu.Sync(0);
-
 
 	// OAMADDL must not discard the high-table bit selected by OAMADDH.
 	ppu.Write8(0x2103, 0x01);

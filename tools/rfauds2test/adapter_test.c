@@ -321,20 +321,8 @@ int main(void)
     assert(paused && queued == 798);
     enqueue_impl(2394, 0, 1);
     for (i = 0; i < 12; ++i) { advance(); Aud_Service(); }
-    assert(paused && queued == 3192);
-    enqueue_impl(904, 0, 1);
-    for (i = 0; i < 12; ++i) { advance(); Aud_Service(); }
     assert(!paused && Aud_GetOutputStats(&stats) && stats.rebuffer_count == 1 && !stats.rebuffering);
     drain();
-    // An asynchronous stats reply can report an underrun after new audio
-    // has raised occupancy above the low-water threshold. Keep it armed
-    // until the queue is healthy or crosses the threshold again.
-    enqueue_impl(2500, 0, 1);
-    for (i = 0; i < 4; ++i) { advance(); Aud_Service(); }
-    ++underruns;
-    for (i = 0; i < 40 && !paused; ++i) { advance(); Aud_Service(); }
-    assert(paused);
-    enqueue(37, 1); drain();
     // A blocking caller must be able to drain even a short recovery packet.
     ++underruns;
     for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }

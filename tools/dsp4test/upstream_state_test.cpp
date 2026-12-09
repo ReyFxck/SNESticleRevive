@@ -200,40 +200,6 @@ int main() {
 		expect(get(chip) == 8, "06: only visible sprite uses OAM slot");
 		for(int i=1;i<16;++i) get(chip);
 	}
-    {
-        // OP08 carries independent projected X values for two polygons.
-        // A divergent terrain/road guide must not move both windows alike.
-        Dsp4 chip;
-        uint16_t setup[45] = {};
-        for(int q=0;q<4;++q) { setup[q]=255; setup[16+q]=128; }
-        setup[20]=0x200; setup[22]=0x400;
-        setup[24]=setup[26]=10;
-        setup[37]=64; setup[39]=96;
-        put(chip,8);
-        for(auto w:setup) put(chip,w);
-        expect(get(chip)==0x4040,"08: initial window");
-        for(auto w:{0x4000,80,9,110,9,0,0,0,0}) put(chip,uint16_t(w));
-        expect(get(chip)==1 && get(chip)==0x200 && get(chip)==0x3030,
-               "08: distinct first polygon guide");
-        auto state=chip.saveState();
-        Dsp4 restored;
-        expect(restored.loadState(state.data(),state.size()),"08: resume polygon");
-        expect(get(restored)==1 && get(restored)==0x400 && get(restored)==0x1212,
-               "08: independent second polygon guide");
-        for(auto w:{0x4000,84,8,114,8,0,0,0,0}) put(restored,uint16_t(w));
-        expect(get(restored)==1 && get(restored)==0x1fc && get(restored)==0x2c2c,
-               "08: retained first guide");
-        expect(get(restored)==1 && get(restored)==0x3fc && get(restored)==0x0e0e,
-               "08: retained second guide");
-        // Branch marker selects the second X guide for the first
-        // polygon. Saturated left edge is independent of right edge.
-        for(auto w:{0x4000,84,7,118,7,0xc001,0,0,0}) put(restored,uint16_t(w));
-        expect(get(restored)==1 && get(restored)==0x1f8 && get(restored)==0x0a00,
-               "08: branch marker selects other polygon");
-        expect(get(restored)==1 && get(restored)==0x3f8 && get(restored)==0x0a0a,
-               "08: second polygon remains independent");
-        put(restored,0x8000); expect(get(restored)==0,"08: end");
-    }
 	std::printf("%s\n", failures ? "dsp4: FAILED" : "dsp4: ok");
 	return failures ? 1 : 0;
 }
