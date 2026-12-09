@@ -251,6 +251,9 @@ jobs:
       - name: Verify self-contained DSP-3 HLE
         run: bash tools/dsp3test/test.sh
 
+      - name: Verify SPC7110 decoder and register core
+        run: bash tools/spc7110test/test.sh
+
       - name: Verify ST010 hardware command HLE
         run: bash tools/st010test/test.sh
 
