@@ -6,6 +6,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #define NEWLIB_PORT_AWARE
 #include <io_common.h>
@@ -21,6 +22,7 @@
 #include "emurom.h"
 #include "mainloop.h"
 #include "mainloop_shared.h"
+#include "mainloop_iop.h"
 #include "mainloop_state.h"
 #include "mainloop_ui.h"
 #include "snes.h"
@@ -539,13 +541,39 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
 		pSystem->SetRom(pRom);
 	}
 
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & (SNROM_FLAG_ST011|SNROM_FLAG_ST018)))
+    {
+        const bool st011=(_pSnesRom->m_Flags & SNROM_FLAG_ST011)!=0;
+        const char *name=st011?"st011.rom":"st018.rom";
+        const unsigned required=st011?SNST011::FirmwareBytes:SNST018::FirmwareBytes;
+        char firmwarePath[1024];
+        snprintf(firmwarePath, sizeof(firmwarePath), "%s%s%s",
+                 _MainLoop_BootDir,
+                 _MainLoop_BootDir[0] && _MainLoop_BootDir[strlen(_MainLoop_BootDir)-1]!='/' &&
+                 _MainLoop_BootDir[strlen(_MainLoop_BootDir)-1]!=':' ? "/" : "",name);
+        // Allocate one extra byte to reject oversized or padded firmware.
+        Uint8 *firmware = (Uint8 *)malloc(required+1);
+        const int bytes = firmware ? _MainLoopReadBinaryData(firmware,required+1,firmwarePath) : -1;
+        const bool loaded = bytes==(int)required &&
+                            (st011?_pSnes->LoadST011Firmware(firmware,bytes):
+                                   _pSnes->LoadST018Firmware(firmware,bytes));
+        free(firmware);
+        if(!loaded) {
+            _pSnes->SetSnesRom(NULL);
+            _MainLoopSetLoadError("%s (%u KiB) required next to ELF",name,required/1024);
+            return FALSE;
+        }
+    }
+
 #if SNDBG_LOG
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP4))
         DLog("[dsp4-load] backend=hle firmware=none game=%s", pFileName);
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_ST010))
         DLog("[st010-load] backend=command-hle firmware=none game=%s", pFileName);
-    if (pSystem == _pSnes && (_pSnesRom->m_Flags & (SNROM_FLAG_ST011 | SNROM_FLAG_ST018)))
-        DLog("[seta-load] backend=unsupported game=%s", pFileName);
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_ST011))
+        DLog("[st011-load] backend=nec-lle firmware=external game=%s", pFileName);
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_ST018))
+        DLog("[st018-load] backend=arm-lle firmware=external game=%s", pFileName);
 #endif
 
     if (pSystem == _pNes && !_pNes->IsRomReady())

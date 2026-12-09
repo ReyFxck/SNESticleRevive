@@ -786,7 +786,7 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 				m_pDsp = &m_DSP4;
 			}
 #endif
-            if (uFlags & SNROM_FLAG_ST010)
+            if (uFlags & (SNROM_FLAG_ST010 | SNROM_FLAG_ST011))
             {
                 // The PCB selects the chip port in $60-$67/$E0-$E7:0000-3FFF
                 // and its 4 KiB RAM mirrored in $68-$6F/$E8-$EF:0000-7FFF.

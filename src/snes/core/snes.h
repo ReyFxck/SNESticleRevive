@@ -34,6 +34,8 @@ extern "C" {
 #include "snsa1.h"
 #include "snsdd1.h"
 #include "snsrtc.h"
+#include "snst011.h"
+#include "snst018.h"
 
 #define SNES_RAMSIZE  0x20000
 #define SNES_SRAMSIZE (256 * 1024)
@@ -54,6 +56,12 @@ public:
 
     void 	SetRom(class Emu::Rom *pRom);
     void	SetSnesRom(SnesRom *pRom);
+    bool LoadST011Firmware(const Uint8 *data, size_t size) {
+        return m_pRom && (m_pRom->m_Flags&SNROM_FLAG_ST011) && m_ST011.Load(data,size);
+    }
+    bool LoadST018Firmware(const Uint8 *data, size_t size) {
+        return m_pRom && (m_pRom->m_Flags&SNROM_FLAG_ST018) && m_ST018.Load(data,size);
+    }
     void	Reset();
     void	SoftReset();
 	void	ExecuteFrame(Emu::SysInputT *pInput, class CRenderSurface *pTarget, class CMixBuffer *pSound, ModeE eMode);
@@ -176,12 +184,15 @@ private:
 	static void SNCPU_TRAPFUNC  WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC ReadDSP1(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
+    SNST011 m_ST011;
+    SNST018 m_ST018;
     static Uint8 SNCPU_TRAPFUNC ReadST010(SNCpuT *pCpu, Uint32 uAddr);
     static void SNCPU_TRAPFUNC WriteST010(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
     static Uint8 SNCPU_TRAPFUNC ReadST010Port(SNCpuT *pCpu, Uint32 uAddr);
     static void SNCPU_TRAPFUNC WriteST010Port(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 #if SNDBG_LOG
     Uint32 m_ST010Unimplemented;
+    bool m_SETALoggedFault=false;
 #endif
 	static Uint8 SNCPU_TRAPFUNC ReadOBC1(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteOBC1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);

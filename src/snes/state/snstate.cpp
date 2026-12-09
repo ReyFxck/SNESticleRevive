@@ -6,6 +6,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "types.h"
 #include "console.h"
 #include "snes.h"
@@ -83,8 +84,22 @@ void SnesSystem::SaveState(SnesStateT *pState)
 			m_DSP4.SaveState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes);
 		}
 	}
-	else
-		memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
+	else if(m_ST018.Ready()) {
+        constexpr size_t offset=SNES_SRAMSIZE-32768;
+        static_assert(sizeof(SNST018::State)<=32768,"ST018 state fits reserved SRAM tail");
+        if(m_uSramSize<=offset) {
+            memcpy(pState->SRam,m_SRam,offset);
+            const auto &chip=m_ST018.GetState();
+            memcpy(pState->SRam+offset,&chip,sizeof(chip));
+        }
+    }
+    else if(m_ST011.Ready()) {
+        memcpy(pState->SRam,m_SRam,SNST011::RamBytes);
+        const auto &chip=m_ST011.GetState();
+        memcpy(pState->SRam+SNST011::RamBytes,&chip,sizeof(chip));
+    }
+    else
+        memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
 
     // copy spc ram
     pState->SPC.bRomEnable = m_Spc.bRomEnable;
@@ -107,6 +122,23 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	    (m_uSramSize > SNStateDSP4Offset ||
 	     !m_DSP4.RestoreState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes)))
 		return FALSE;
+
+    if(m_ST018.Ready()) {
+        constexpr size_t offset=SNES_SRAMSIZE-32768;
+        if(m_uSramSize>offset) return FALSE;
+        // The EE stack is limited; keep the 16 KiB transient chip copy off it.
+        SNST018::State *chip=(SNST018::State*)malloc(sizeof(SNST018::State));
+        if(!chip) return FALSE;
+        memcpy(chip,pState->SRam+offset,sizeof(*chip));
+        const bool restored=m_ST018.Restore(*chip);
+        free(chip);
+        if(!restored) return FALSE;
+    }
+    if(m_ST011.Ready()) {
+        SNST011::State chip;
+        memcpy(&chip,pState->SRam+SNST011::RamBytes,sizeof(chip));
+        if(!m_ST011.Restore(chip)) return FALSE;
+    }
 
 	m_uFrame = pState->uFrame;
 	m_uLine  = pState->uLine;
@@ -155,7 +187,9 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	// backed by m_SRam and the coprocessor keeps only that live pointer.
 	memcpy(m_Ram, pState->Ram, sizeof(m_Ram));
 	memcpy(m_SRam, pState->SRam,
-	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset : sizeof(m_SRam));
+	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset :
+           m_ST011.Ready() ? SNST011::RamBytes :
+           m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam));
 	if (m_bSA1)
 	{
 		m_SA1.SetMemory(m_pRom ? m_pRom->GetData() : NULL,

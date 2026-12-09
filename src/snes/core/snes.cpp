@@ -860,9 +860,10 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000Debug(SNCpuT *pCpu, Uint32 uAddr)
 
 Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 {
-	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
+    SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 
-	uAddr &= 0xFFFF;
+    uAddr &= 0xFFFF;
+
 
 	/* The APU/PPU ranges are disjoint from cartridge devices. Decode
 	   these frequent 5A22 I/O reads first (including SPC polling), with
@@ -973,6 +974,10 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 	}
 
 
+	if(uAddr>=0x3800 && uAddr<=0x3804 && pSnes->m_ST018.Ready()) {
+		return pSnes->m_ST018.ReadPort(uAddr);
+	}
+
 	switch (uAddr)
 	{
 	case 0x2180:	// WMDATA
@@ -1013,9 +1018,10 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000Debug(SNCpuT *pCpu, Uint32 uAddr, Uint8
 
 void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
 {
-	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
+    SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 
-	uAddr &= 0xFFFF;
+    uAddr &= 0xFFFF;
+
 
     /* CGDATA is a particularly frequent HDMA target. Keep the exact same
        queue barrier and H/V clock calculation, without the generic port switch. */
@@ -1134,6 +1140,10 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 			uAddr & 3u, uData);
 		return;
 	}
+
+    if(uAddr>=0x3800 && uAddr<=0x3804 && pSnes->m_ST018.Ready()) {
+        pSnes->m_ST018.WritePort(uAddr,uData); return;
+    }
 
 	switch(uAddr)
 	{
@@ -1968,6 +1978,10 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadST010(SNCpuT *pCpu, Uint32 uAddr)
 void SNCPU_TRAPFUNC SnesSystem::WriteST010(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
 {
     SnesSystem *s = (SnesSystem *)pCpu->pUserData;
+    if(s->m_pRom && (s->m_pRom->m_Flags&SNROM_FLAG_ST011)) {
+        s->m_SRam[uAddr & (SNST011::RamBytes-1)]=uData;
+        return;
+    }
     const bool handled = SNST010::Write(s->m_SRam,uAddr,uData);
 #if SNDBG_LOG
     if (!handled) {
@@ -1982,14 +1996,19 @@ void SNCPU_TRAPFUNC SnesSystem::WriteST010(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDa
     (void)handled;
 #endif
 }
-Uint8 SNCPU_TRAPFUNC SnesSystem::ReadST010Port(SNCpuT *pCpu, Uint32)
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadST010Port(SNCpuT *pCpu, Uint32 address)
 {
+    SnesSystem *s = (SnesSystem *)pCpu->pUserData;
+    if(s->m_pRom && (s->m_pRom->m_Flags&SNROM_FLAG_ST011))
+        return s->m_ST011.Ready() ? s->m_ST011.ReadPort(s->m_SRam,address) : 0;
     // HLE idle/ready response; raw uPD96050 firmware ports not implemented.
     (void)pCpu;
     return 0x80;
 }
-void SNCPU_TRAPFUNC SnesSystem::WriteST010Port(SNCpuT *, Uint32, Uint8)
+void SNCPU_TRAPFUNC SnesSystem::WriteST010Port(SNCpuT *pCpu, Uint32 address, Uint8 data)
 {
+    SnesSystem *s = (SnesSystem *)pCpu->pUserData;
+    if(s->m_ST011.Ready()) s->m_ST011.WritePort(s->m_SRam,address,data);
     // HLE has no firmware data-register transfer.
 }
 
@@ -2141,6 +2160,8 @@ SnesSystem::~SnesSystem()
 
 void SnesSystem::Reset()
 {
+    if(m_ST011.Ready()) m_ST011.Reset();
+    if(m_ST018.Ready()) m_ST018.Reset();
 	SetSlowRom();
 
 	m_PPU.Reset();
@@ -2219,6 +2240,8 @@ void SnesSystem::Reset()
 
 void SnesSystem::SoftReset()
 {
+    if(m_ST011.Ready()) m_ST011.Reset();
+    if(m_ST018.Ready()) m_ST018.Reset();
 	if (m_pDsp == &m_DSP4) m_DSP4.Reset();
 	// reset cpu
 	SNCPUReset(&m_Cpu, false);
@@ -2242,8 +2265,11 @@ void SnesSystem::SetRom(class Emu::Rom *pRom)
 
 void SnesSystem::SetSnesRom(SnesRom *pRom)
 {
+    m_ST011.Unload();
+    m_ST018.Unload();
 #if SNDBG_LOG
     m_ST010Unimplemented = 0;
+    m_SETALoggedFault = false;
 #endif
 #if SNDBG_LOG
 	SnesDbgResetSession();
@@ -3208,6 +3234,20 @@ void SnesSystem::ExecuteTimedSlice(
 
 void SnesSystem::ExecuteLine()
 {
+    // 15 MHz NEC; coarse per-line scheduling with immediate host handshakes.
+    if(m_ST011.Ready()) m_ST011.Run(m_SRam,950);
+    if(m_ST018.Ready()) m_ST018.Run(1364);
+#if SNDBG_LOG
+    if(!m_SETALoggedFault && (m_ST011.Fault() || m_ST018.Fault())) {
+        m_SETALoggedFault=true;
+        if(m_ST011.Fault()) DLog("[st011] unknown instruction pc=%04X",(unsigned)m_ST011.GetState().pc);
+        else {
+            const auto &f=m_ST018.GetState();
+            DLog("[st018] unsupported ARM operation pc=%08X opcode=%08X address=%08X",
+                 (unsigned)f.faultPC,(unsigned)f.faultOp,(unsigned)f.faultAddress);
+        }
+    }
+#endif
 	const Int32 nLineCycles = (Int32)SNES_LINE_MASTER_CYCLES(
 		m_uLine, m_PPU.GetField(), m_PPU.IsFrameInterlace());
 	const Int32 nToHBlank = SNES_HBLANK_START_CYCLES - SNES_VISIBLE_CYCLES;

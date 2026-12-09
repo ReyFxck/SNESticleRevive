@@ -251,6 +251,9 @@ jobs:
       - name: Verify ST010 hardware command HLE
         run: bash tools/st010test/test.sh
 
+      - name: Verify ST011 and ST018 external-firmware cores
+        run: bash tools/setatest/test.sh
+
       - name: Verify integrated portable ROM Lab
         run: |
           bash tools/romlab/build.sh

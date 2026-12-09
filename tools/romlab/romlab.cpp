@@ -1,3 +1,4 @@
+#include "../setatest/fixture.h"
 /*
  * SNESticle ROM Lab - deterministic whole-core host runner.
  *
@@ -834,18 +835,45 @@ static bool CheckST010Bus()
     stWrite(0x20,0x8005);
     if(stRead(0xc0)!=0x345 || stRead(0xc2)!=0x123 ||
        stRead(0xda)!=0xffff || stRead(0xdc)!=8 || stRead(0x20)!=0) return false;
-    // ST011 and ST018 are recognized, never dispatched to the racing HLE.
+    // ST011 and ST018 use separate firmware backends and protocol states.
     image.resize(0x80000); header=(SNRomInfoT *)&image[0x7fc0];
     header->RomSize=9;
     CMemFileIO file2; file2.Open(image.data(),(Uint32)image.size());
     SnesRom st011;
     if(st011.LoadRom(&file2)!=Emu::Rom::LOADERROR_NONE ||
        !(st011.m_Flags & SNROM_FLAG_ST011) || (st011.m_Flags & SNROM_FLAG_ST010)) return false;
+    system.SetSnesRom(&st011);
+    const auto nec=SETATest::NEC();
+    if(!system.LoadST011Firmware(nec.data(),nec.size())) return false;
+    system.Reset();
+    if(SNCPURead8(cpu,0x600001)!=0x80 || SNCPURead8(cpu,0xe00000)!=0x34) return false;
+    system.SaveState(saved.get());
+    if(SNCPURead8(cpu,0x600000)!=0x12 || SNCPURead8(cpu,0x600001)!=0x84 ||
+       SNCPURead8(cpu,0x6807fe)!=0x34 ||
+       !system.RestoreState(saved.get()) || SNCPURead8(cpu,0x600000)!=0x12) return false;
+    // ST011 RAM is not allowed to trigger ST010 command HLE.
+    SNCPUWrite8(cpu,0x680020,4); SNCPUWrite8(cpu,0xe80021,0x80);
+    if(SNCPURead8(cpu,0x680020)!=4 || SNCPURead8(cpu,0x680021)!=0x80) return false;
     header->RomType=0xf5; image[0x7fbf]=2;
     CMemFileIO file3; file3.Open(image.data(),(Uint32)image.size());
     SnesRom st018;
     if(st018.LoadRom(&file3)!=Emu::Rom::LOADERROR_NONE ||
        !(st018.m_Flags & SNROM_FLAG_ST018)) return false;
+    system.SetSnesRom(&st018);
+    const auto arm=SETATest::ARM();
+    if(!system.LoadST018Firmware(arm.data(),arm.size())) return false;
+    system.Reset();
+    if(SNCPURead8(cpu,0x003804)!=0x84) return false;
+    SNCPUWrite8(cpu,0x803802,0x42);
+    if(SNCPURead8(cpu,0x003804)!=0x85) return false;
+    system.SaveState(saved.get());
+    if(SNCPURead8(cpu,0x803800)!=0x43 || !system.RestoreState(saved.get()) ||
+       SNCPURead8(cpu,0x003800)!=0x43) return false;
+    SNCPUWrite8(cpu,0x003804,1);
+    if(SNCPURead8(cpu,0x803804)!=0) return false;
+    SNCPUWrite8(cpu,0x803804,0);
+    if(SNCPURead8(cpu,0x003804)!=0x84) return false;
+    system.SetSnesRom(NULL);
     return true;
 }
 
@@ -2196,7 +2224,7 @@ static bool CheckActiveSCPUPollDifferential()
 static int SelfTestCommand()
 {
     if (!CheckST010Bus()) { fprintf(stderr, "ST010 bus integration failed\n"); return 1; }
-    puts("ST010 cartridge detection, bus mirrors and savestate: PASS");
+    puts("SETA/ST010/ST011/ST018 cartridge detection, bus mirrors and savestate: PASS");
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;

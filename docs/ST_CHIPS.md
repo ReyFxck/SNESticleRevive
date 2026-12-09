@@ -1,13 +1,13 @@
 # SETA special chips
 
-First stage, built on the restored stable PS2 core. No other emulator code,
+Built on the restored stable PS2 core. No other emulator code,
 firmware, or commercial cartridge ROM is included. No PPU or audio changes.
 
 | Chip | Cartridge | Current backend |
 | --- | --- | --- |
 | ST010 | F1 ROC II / Exhaust Heat II | All eight commands implemented (HLE) |
-| ST011 | Hayazashi Nidan Morita Shogi | Header recognition only |
-| ST018 | Hayazashi Nidan Morita Shogi 2 | Header recognition only |
+| ST011 | Hayazashi Nidan Morita Shogi | NEC firmware interpreter (experimental) |
+| ST018 | Hayazashi Nidan Morita Shogi 2 | ARM firmware interpreter (experimental) |
 
 ## ST010
 
@@ -40,6 +40,55 @@ This is **not** a claim that the racing game is playable yet. No retail
 ROM or physical PS2 has been tested. The goal is to establish isolated
 command and cartridge-bus behavior first.
 
+## ST011 and ST018
+
+The shogi engines are firmware-driven, unlike the eight-command ST010.
+The Revive includes original instruction interpreters written from the
+public CPU specification and direct firmware traces. Neither interpreter
+contains or ships any original firmware or other emulator source code.
+
+Put the corresponding **little-endian raw combined** firmware beside the
+Revive ELF (not inside a game ZIP). An incorrect size or missing file produces
+a load error instead of silently starting a nonfunctional cartridge.
+
+| File | Bytes | Reference SHA-256 |
+| --- | ---: | --- |
+| `st011.rom` | 53248 | `8b2b3f3f3e6e29f4d21d8bc736b400bc988b7d2214ebee15643f01c1fee2f364` |
+| `st018.rom` | 163840 | `6df209ab5d2524d1839c038be400ae5eb20dafc14a3771a3239cd9e8acd53806` |
+
+ST011 implements the NEC uPD96050 ALU, load, multiply, jump/call/return,
+shared 4 KiB RAM, and 8/16-bit DR/SR transfers. Firmware runs in bounded
+scanline slices with immediate host I/O and idle wait-loop termination.
+
+ST018 implements the ARMv3 integer instruction families used during
+observed firmware boot and diagnostic/board-upload commands (conditional
+execution, barrel shifter, ALU, PSR access, multiply, SWP, branches,
+single/block transfers), a 16 KiB internal RAM, program/data ROM, and
+the $3800/$3802/$3804 byte mailbox. Idle loops are skipped only for the
+verified reference firmware. Unsupported instructions stop the chip and
+are logged on diagnostic builds. Exception modes, interrupt handling,
+serial pins and exact timer/mailbox timing are not fully modeled.
+
+Both cores save pointer-free execution state and pending transfers inside
+reserved space in the existing state payload; they validate firmware
+identity on restore without changing the global state size. Ordinary
+cartridges and DSP-4 keep their previous state layout. Firmware is allocated
+only when that cartridge is loaded and freed on unload.
+
+Validation with reference firmware (not retail games):
+
+- ST011 initial ready handshake, commands 01/04/05/06/07/0E, and transfer
+  of all 128 synthetic board bytes.
+- ST018 F1/F2 firmware memory self-tests complete successfully in sequence;
+  F3/F4 reproduce all 163840 reference bytes; AA uploads 97 synthetic
+  board bytes with the correct countdown acknowledgments.
+- Both chips have ROM-free synthetic tests for ports, reset, save/restore
+  and isolated S-CPU bus mapping. These are included in CI.
+
+This is an experimental playable-backend milestone, not a claim of retail
+game compatibility, cycle accuracy or real PS2 frame-rate validation.
+Use DIAG1 with the two shogi cartridges and report the actual behavior.
+
 ## Sources
 
 - [Super Famicom Development Wiki: ST010](https://wiki.superfamicom.org/st010) —
@@ -52,6 +101,8 @@ command and cartridge-bus behavior first.
 - [Fullsnes](https://patrickjohnston.org/ASM/ROM%20data/snestek.htm) — cartridge
   header types, ST010 and ST018 hardware protocol.
 
+- [ARM60 datasheet](https://3dodev.com/_media/documentation/hardware/arm60_datasheet_-_zarlink_semiconductor.pdf) — ARM instruction encoding and execution semantics.
+
 ## Regression tests
 
 `bash tools/st010test/test.sh` exercises commands, integer edge cases, bounds
@@ -61,3 +112,6 @@ RAM after each operation, with no reference ROM required. The original
 host-side model was additionally used to compare 2,250 generated inputs.
 ROM Lab self-test exercises cartridge detection, mapped bank mirrors,
 commands 04/05/06 over the S-CPU bus and save/restore.
+
+Run `bash tools/setatest/test.sh` (no firmware needed). With personally supplied
+reference firmware, run `bash tools/setatest/test.sh /path/to/st011.rom /path/to/st018.rom`.
