@@ -61,6 +61,8 @@ enum SNRomMappingE
 #define SNROM_FLAG_ST010                    0x100000
 #define SNROM_FLAG_ST011                    0x200000
 #define SNROM_FLAG_ST018                    0x400000
+#define SNROM_FLAG_SPC7110                  0x800000
+#define SNROM_FLAG_SPC7110_RTC             0x1000000
 
 struct SNRomInfoT
 {

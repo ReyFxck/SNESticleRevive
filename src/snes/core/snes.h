@@ -35,6 +35,8 @@ extern "C" {
 #include "snsa1.h"
 #include "snsdd1.h"
 #include "snsrtc.h"
+#include "snspc7110.h"
+#include "snrtc4513.h"
 #include "snst011.h"
 #include "snst010.h"
 #include "snst018.h"
@@ -135,7 +137,14 @@ private:
 	Bool		m_bSA1;
 
 	SNSDD1		m_SDD1;
-	Bool		m_bSDD1;
+	Bool        m_bSDD1;
+    Bool        m_bSPC7110;
+    SNSPC7110::Chip m_SPC7110;
+    SNSPC7110::RTC4513 m_RTC4513;
+    void RemapSPC7110(unsigned groups=7);
+    static Uint8 SNCPU_TRAPFUNC ReadSPC7110Stream(SNCpuT *, Uint32);
+    static Uint8 SNCPU_TRAPFUNC ReadSPC7110SRAM(SNCpuT *, Uint32);
+    static void SNCPU_TRAPFUNC WriteSPC7110SRAM(SNCpuT *, Uint32, Uint8);
 
 	SNSRTC		m_SRTC;
 	Bool		m_bSRTC;

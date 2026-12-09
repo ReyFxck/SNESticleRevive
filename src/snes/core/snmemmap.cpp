@@ -733,6 +733,7 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 	SNCPUSetMemSpeed(&m_Cpu, 0, SNCPU_MEM_SIZE, SNCPU_CYCLE_SLOW);
 
 	m_bSDD1 = FALSE;
+    m_bSPC7110 = (uFlags & SNROM_FLAG_SPC7110) != 0;
 	m_bSRTC = (uFlags & SNROM_FLAG_SRTC) ? TRUE : FALSE;
 	m_bSuperFX = (uFlags & SNROM_FLAG_SUPERFX) ? TRUE : FALSE;
 	m_bSA1 = (uFlags & SNROM_FLAG_SA1) ? TRUE : FALSE;
@@ -861,7 +862,24 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 
 		// mode 21h
 		case SNROM_MAPPING_HIROM:
-			_MapHiRomStandard(&m_Cpu, m_pRom->GetData(), m_pRom->GetBytes());
+            if (m_bSPC7110) {
+                MapMem(_SnesMemMap_HiRom_Sys);
+                Uint8 *rom=m_pRom->GetData();
+                SNCPUSetBank(&m_Cpu,0xc00000,0x100000,rom,FALSE);
+                for(unsigned bank=0;bank<0x40;++bank) {
+                    for(unsigned mirror=0;mirror<2;++mirror) {
+                        const Uint32 base=(bank|(mirror?0x80:0))<<16;
+                        SNCPUSetBank(&m_Cpu,base+0x8000,0x8000,
+                                     rom+((bank&15)<<16)+0x8000,FALSE);
+                        SNCPUSetTrap(&m_Cpu,base+0x6000,0x2000,
+                                     ReadSPC7110SRAM,WriteSPC7110SRAM);
+                    }
+                }
+                SNCPUSetTrap(&m_Cpu,0x500000,0x10000,ReadSPC7110Stream,WriteMem);
+                RemapSPC7110();
+                break;
+            }
+            _MapHiRomStandard(&m_Cpu, m_pRom->GetData(), m_pRom->GetBytes());
 			MapMem(_SnesMemMap_HiRom_Sys);
 
 #if SNES_DSP1
@@ -980,6 +998,22 @@ void SnesSystem::RemapSDD1(Uint32 uGroupMask)
 		}
 	}
 #endif
+}
+
+// SPC7110 data ROM has independent 1 MiB windows, backed by direct pages.
+void SnesSystem::RemapSPC7110(unsigned groups)
+{
+    if(!m_bSPC7110 || !m_pRom || m_pRom->GetBytes()<=0x100000) return;
+    const unsigned size=m_pRom->GetBytes()-0x100000;
+    Uint8 *data=m_pRom->GetData()+0x100000;
+    for(unsigned g=0;g<3;++g) {
+        if(!(groups&(1u<<g))) continue;
+        const Uint32 addr=0xd00000+(g<<20);
+        const unsigned off=(m_SPC7110.Bank(g)<<20)%size;
+        SNCPUSetBank(&m_Cpu,addr,0x100000,data+off,FALSE);
+        SNCPUSetMemSpeed(&m_Cpu,addr,0x100000,
+                         (m_IO.m_Regs.memsel&1)?SNCPU_CYCLE_FAST:SNCPU_CYCLE_SLOW);
+    }
 }
 
 void SnesSystem::SetFastRom()

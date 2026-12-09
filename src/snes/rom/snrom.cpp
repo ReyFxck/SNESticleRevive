@@ -340,7 +340,7 @@ static Int32 _SNRomHeaderScore(const Uint8 *pRom, Uint32 uRomBytes,
 
 	uMapLow = pCartInfo->RomMakeup & 0x0F;
 	if ((bLoHeader && (uMapLow == 0 || uMapLow == 2 || uMapLow == 3)) ||
-	    (!bLoHeader && (uMapLow == 1 || uMapLow == 5)))
+	    (!bLoHeader && (uMapLow == 1 || uMapLow == 5 || uMapLow == 0xA)))
 		nScore += 4;
 
 	if (pCartInfo->RomType < 0x08) nScore++;
@@ -363,7 +363,7 @@ static Int32 _SNRomHeaderScore(const Uint8 *pRom, Uint32 uRomBytes,
 	    (((pCartInfo->RomMakeup & 0xF0) != 0x20 &&
 	      (pCartInfo->RomMakeup & 0xF0) != 0x30) ||
 	     (bLoHeader ? !(uMapLow == 0 || uMapLow == 2 || uMapLow == 3)
-	                : !(uMapLow == 1 || uMapLow == 5)) ||
+	                : !(uMapLow == 1 || uMapLow == 5 || uMapLow == 0xA)) ||
 	     nPrintable < 16 || pCartInfo->RomSize >= 0x10 ||
 	     pCartInfo->SRAMSize > 8 || pCartInfo->Country >= 14))
 		return -1000;
@@ -701,7 +701,19 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 			// Extended chipset byte at FFBF distinguishes ST018 from SPC7110.
 			if (((const Uint8 *)pCartInfo)[-1] == 0x02)
 				m_Flags = SNROM_FLAG_ROM | SNROM_FLAG_SAVERAM | SNROM_FLAG_ST018;
-			break;
+            // SPC7110 program ROM occupies the first MiB, even on 5 MiB carts.
+            if (m_Flags & SNROM_FLAG_ST018) break;
+            [[fallthrough]];
+        case 0xF9:
+            if ((pCartInfo->RomMakeup & 0x0f) == 0x0a &&
+                ((const Uint8 *)pCartInfo)[-1] == 0 &&
+                (m_uRomBytes == 0x200000 || m_uRomBytes == 0x300000 || m_uRomBytes == 0x500000)) {
+                m_eMapping = SNROM_MAPPING_HIROM;
+                m_Flags = SNROM_FLAG_ROM | SNROM_FLAG_SAVERAM | SNROM_FLAG_SPC7110;
+                if (pCartInfo->RomType == 0xf9) m_Flags |= SNROM_FLAG_SPC7110_RTC;
+                m_uSRAMSize = 64;
+            }
+            break;
 		}
 
 		// O byte RomType nao distingue a variante do DSP (1/2/3/4): todos

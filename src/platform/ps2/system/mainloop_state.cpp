@@ -1255,13 +1255,12 @@ static void _MainLoopStateDeleteSettings()
 
 static const Char *_MainLoopStateGetUnsupportedChip(Uint32 uFlags)
 {
-    /* SA-1 and DSP-4 are serialized in SnesStateT; the remaining coprocessors below
+    /* SA-1, DSP-3/4 and SPC7110 are serialized in SnesStateT; the coprocessors below
        still need dedicated snapshots before their state UI can be enabled. */
     if (uFlags & SNROM_FLAG_SUPERFX) return "SuperFX";
     if (uFlags & SNROM_FLAG_GAMEBOY) return "Super Game Boy";
     if (uFlags & SNROM_FLAG_DSP1)    return "DSP-1";
     if (uFlags & SNROM_FLAG_DSP2)    return "DSP-2";
-    if (uFlags & SNROM_FLAG_DSP3)    return "DSP-3";
     if (uFlags & SNROM_FLAG_OBC1)    return "OBC1";
     if (uFlags & SNROM_FLAG_CX4)     return "CX4";
     if (uFlags & SNROM_FLAG_SDD1)    return "S-DD1";
@@ -1306,6 +1305,13 @@ static Bool _MainLoopStateCheckAvailability(Char *pReason, Int32 nReasonBytes)
         (Uint32)_pSnes->GetSRAMBytes() > SNStateDSP4Offset)
     {
         snprintf(pReason, nReasonBytes, "DSP-4 state cannot fit beside cartridge SRAM.");
+        return FALSE;
+    }
+
+    if (_pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP3) &&
+        (Uint32)_pSnes->GetSRAMBytes() > SNStateDSP3Offset)
+    {
+        snprintf(pReason, nReasonBytes, "DSP-3 state cannot fit beside cartridge SRAM.");
         return FALSE;
     }
 

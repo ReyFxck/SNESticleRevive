@@ -1,4 +1,5 @@
 #include "snspc7110.h"
+#include "snrtc4513.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -43,6 +44,9 @@ int main(){
    assert(r(0x480c)==0x80);
    for(unsigned i=2u<<mode;i<sizeof(expected)-1;++i)assert(r(0x4800)==uint8_t(expected[i]));
  }
+ c.Reset();
+ data[0x10000]=0x55;assert(r(0x4810)==0);w(0x4813,1);
+ assert(r(0x4810)==0x55&&r(0x4811)==1);
  c.Reset();assert(!c.SramEnabled());w(0x4830,0x80);assert(c.SramEnabled());
  data[0x100000+9]=0x12;data[0x300000+9]=0xab;assert(c.ReadMapped(data.data(),data.size(),1,9)==0x12);
  w(0x4832,3);assert(c.ReadMapped(data.data(),data.size(),1,9)==0xab);
@@ -76,5 +80,21 @@ int main(){
  w(0x482e,1);ww(0x4820,0xfffd);ww(0x4824,7);assert(r32(0x4828)==uint32_t(-21));
  w32(0x4820,0x80000000);ww(0x4826,0xffff);assert(r32(0x4828)==0x80000000&&rr(0x482c)==0);
  ww(0x4826,0);assert(r32(0x4828)==0&&rr(0x482c)==0);
+ // RTC protocol with deterministic battery time and calendar rollover.
+ SNSPC7110::RTC4513 rtc;
+ uint8_t battery[SNSPC7110::RTC4513::BatteryBytes]={};
+ auto rw=[&](unsigned a,unsigned v,uint32_t t){rtc.Write(a,uint8_t(v),battery,t);};
+ const uint32_t base=1709251199; // 2024-02-29 23:59:59 UTC
+ rw(0x4840,1,base);rw(0x4841,12,base);rw(0x4841,0,base);
+ const uint8_t before[]={9,5,9,5,3,2,9,2,2,0,4,2};
+ for(auto v:before)assert(rtc.Read(0x4841,battery,base)==v);
+ rw(0x4840,0,base);rw(0x4840,1,base+1);rw(0x4841,12,base+1);rw(0x4841,0,base+1);
+ const uint8_t after[]={0,0,0,0,0,0,1,0,3,0,4,2};
+ for(auto v:after)assert(rtc.Read(0x4841,battery,base+1)==v);
+ rw(0x4840,0,base+1);rw(0x4840,1,base+1);rw(0x4841,3,base+1);
+ rw(0x4841,15,base+1);rw(0x4841,6,base+1);rw(0x4840,0,base+1);
+ rtc.Reset();rw(0x4840,1,base+3601);rw(0x4841,12,base+3601);rw(0x4841,0,base+3601);
+ for(auto v:after)assert(rtc.Read(0x4841,battery,base+3601)==v);
+ puts("RTC4513 battery, leap-day rollover, stop and serial protocol PASS");
  puts("SPC7110 register unit: directory/seek, status, bank/offset, 2000 multiply/divide pairs and state PASS");
 }

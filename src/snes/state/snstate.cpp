@@ -90,6 +90,15 @@ void SnesSystem::SaveState(SnesStateT *pState)
             m_DSP3.SaveState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes);
         }
     }
+    else if(m_bSPC7110) {
+        constexpr size_t offset=SNES_SRAMSIZE-4096;
+        static_assert(sizeof(SNSPC7110::Chip::State)+sizeof(SNSPC7110::RTC4513::State)<=4096,"SPC7110 state fits");
+        memcpy(pState->SRam,m_SRam,offset);
+        const auto chip=m_SPC7110.GetState();
+        memcpy(pState->SRam+offset,&chip,sizeof(chip));
+        const auto rtc=m_RTC4513.GetState();
+        memcpy(pState->SRam+offset+sizeof(chip),&rtc,sizeof(rtc));
+    }
     else if(m_ST018.Ready()) {
         constexpr size_t offset=SNES_SRAMSIZE-32768;
         static_assert(sizeof(SNST018::State)<=32768,"ST018 state fits reserved SRAM tail");
@@ -131,6 +140,17 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 
     if(m_pDsp==&m_DSP3 && (m_uSramSize>SNStateDSP3Offset ||
        !m_DSP3.RestoreState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes))) return FALSE;
+    if(m_bSPC7110) {
+        SNSPC7110::Chip::State chip;
+        memcpy(&chip,pState->SRam+SNES_SRAMSIZE-4096,sizeof(chip));
+        SNSPC7110::RTC4513::State rtc;
+        memcpy(&rtc,pState->SRam+SNES_SRAMSIZE-4096+sizeof(chip),sizeof(rtc));
+        // Validate temporaries before touching the live chip.
+        SNSPC7110::RTC4513 checked;
+        if(!checked.Restore(rtc)||!m_SPC7110.Restore(chip)) return FALSE;
+        m_RTC4513=checked;
+        RemapSPC7110();
+    }
     if(m_ST018.Ready()) {
         constexpr size_t offset=SNES_SRAMSIZE-32768;
         if(m_uSramSize>offset) return FALSE;
@@ -197,6 +217,7 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	memcpy(m_SRam, pState->SRam,
 	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset :
            m_pDsp == &m_DSP3 ? SNStateDSP3Offset :
+           m_bSPC7110 ? SNES_SRAMSIZE-4096 :
            m_ST011.Ready() ? SNST011::RamBytes :
            m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam));
 	if (m_bSA1)

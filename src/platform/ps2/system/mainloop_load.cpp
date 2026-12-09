@@ -570,6 +570,9 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
         DLog("[dsp3-load] backend=command-hle firmware=none game=%s", pFileName);
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP4))
         DLog("[dsp4-load] backend=hle firmware=none game=%s", pFileName);
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_SPC7110))
+        DLog("[spc7110-load] backend=stream-hle rtc=%d firmware=none game=%s",
+             (_pSnesRom->m_Flags & SNROM_FLAG_SPC7110_RTC)!=0, pFileName);
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_ST010))
         DLog("[st010-load] backend=command-hle firmware=none game=%s", pFileName);
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_ST011))

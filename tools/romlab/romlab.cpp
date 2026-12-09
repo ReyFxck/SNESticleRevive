@@ -920,6 +920,91 @@ static bool CheckDSP3Bus()
     return true;
 }
 
+static bool CheckSPC7110Bus()
+{
+    const auto boot=BuildSelfTestRom();
+    // Both non-RTC board sizes and the larger RTC cartridge.
+    for(unsigned dataBanks: {1u,2u,4u}) {
+        std::vector<uint8_t> image((1+dataBanks)<<20,0);
+        memcpy(image.data()+0x8000,boot.data(),boot.size());
+        auto *header=(SNRomInfoT *)&image[0xffc0];
+        memset(header->Title,' ',sizeof(header->Title));
+        memcpy(header->Title,"SPC7110 SYNTHETIC",17);
+        header->RomMakeup=0x3a;header->RomType=dataBanks==4?0xf9:0xf5;
+        header->RomSize=dataBanks==1?11:dataBanks==2?12:13;
+        header->SRAMSize=3;
+        image[0xffbf]=0;
+        for(unsigned b=0;b<dataBanks;++b) image[((1+b)<<20)+0x500]=uint8_t(0x41+b);
+        const uint8_t compressed[]={0x68,0x91,0x36,0x15,0xf8,0xbf,0x42,0x35,0x2f,0x67,0x3d,0xb7,0xaa,0x05,0xb4,0xf7,
+            0x70,0x7a,0x26,0x20,0xea,0x58,0x2c,0x09,0x61,0x00,0xc5,0x00,0x8c,0x6f,0xff,0xd1,0x42,0x9d,0xee,0x7f,
+            0x72,0x87,0xdf,0xd6,0x5f,0x92,0x65,0,0};
+        image[0x100002]=1;
+        memcpy(image.data()+0x100100,compressed,sizeof compressed);
+        CMemFileIO file;file.Open(image.data(),Uint32(image.size()));
+        SnesRom rom;if(rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE||
+            !(rom.m_Flags&SNROM_FLAG_SPC7110)||(rom.m_Flags&SNROM_FLAG_ST018)||
+            bool(rom.m_Flags&SNROM_FLAG_SPC7110_RTC)!=(dataBanks==4)||
+            rom.m_eMapping!=SNROM_MAPPING_HIROM||rom.GetSRAMBytes()!=8192) return false;
+        SnesSystem system;system.SetSnesRom(&rom);system.Reset();
+        SNCpuT *cpu=system.GetCpu();
+        auto w=[&](unsigned a,unsigned v){SNCPUWrite8(cpu,a,Uint8(v));};
+        auto r=[&](unsigned a){return SNCPURead8(cpu,a);};
+        if(r(0xc08000)!=0x78||r(0x008000)!=0x78||r(0x808000)!=0x78||
+           system.GetSRAMBytes()!=8192+(dataBanks==4?24:0))return false;
+        if(r(0xd00500)!=0x41||r(0xe00500)!=0x41+(1%dataBanks)||r(0xf00500)!=0x41+(2%dataBanks))return false;
+        w(0x804831,3);
+        if(r(0xd00500)!=0x41+3%dataBanks)return false;
+        w(0x006003,0x11);if(system.GetSRAM()[3]!=0)return false;
+        w(0x004830,0x80);w(0x306003,0x75);
+        if(r(0x806003)!=0x75)return false;
+        w(0x804830,0);w(0x006003,0x55);
+        if(system.GetSRAM()[3]!=0x75)return false;
+        w(0x004809,64);w(0x004806,0);
+        if(r(0x80480c)!=0x80||r(0x00480c)!=0)return false;
+        if(r(0x004800)!='T'||r(0x500000)!='e'||r(0x50ffff)!='s')return false;
+        auto state=std::make_unique<SnesStateT>();system.SaveState(state.get());
+        if(r(0x804800)!='t'||r(0x4800)!='1')return false;
+        w(0x4831,0);w(0x4830,0x80);w(0x6003,0x33);
+        if(!system.RestoreState(state.get())||r(0xd00500)!=0x41+3%dataBanks||
+            r(0x4800)!='t'||r(0x500001)!='1'||system.GetSRAM()[3]!=0x75)return false;
+        // The fixed-address and incrementing DMA paths must consume a fresh
+        // decompressed byte per bus read rather than repeat the first byte.
+        const char expected[]="Test123.ABCDABCD";
+        for(unsigned fixed: {0u,1u}) {
+            w(0x4809,sizeof(expected)-1);w(0x480a,0);w(0x4806,0);
+            w(0x2100,0x80);w(0x2115,0x80);w(0x2116,0);w(0x2117,0);
+            w(0x4300,fixed?9:1);w(0x4301,0x18);
+            w(0x4302,0);w(0x4303,fixed?0x48:0);w(0x4304,fixed?0:0x50);
+            w(0x4305,sizeof(expected)-1);w(0x4306,0);w(0x420b,1);
+            Emu::SysInputT input={};
+            system.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
+            if(memcmp(system.GetPPU()->GetVramPtr(0),expected,sizeof(expected)-1) ||
+               r(0x4809)!=0||r(0x480a)!=0) return false;
+        }
+        state->SRam[SNES_SRAMSIZE-4096]^=1;
+        if(system.RestoreState(state.get()))return false;
+        if(dataBanks==4) {
+            w(0x4840,1);w(0x4841,3);w(0x4841,10);w(0x4841,6);w(0x4841,2);w(0x4840,0);
+            w(0x4840,1);w(0x4841,12);w(0x4841,10);
+            if(r(0x4842)!=0x80||r(0x4841)!=6)return false;
+            system.SaveState(state.get());
+            if(r(0x4841)!=2||!system.RestoreState(state.get())||r(0x4841)!=2)return false;
+            w(0x4840,0);system.SoftReset();
+            w(0x4840,1);w(0x4841,12);w(0x4841,10);
+            if(r(0x4841)!=6||r(0x4841)!=2)return false;
+            w(0x4840,0);
+            std::vector<uint8_t> battery(system.GetSRAMData(),system.GetSRAMData()+system.GetSRAMBytes());
+            system.SetSnesRom(NULL);system.SetSnesRom(&rom);system.Reset();
+            memcpy(system.GetSRAMData(),battery.data(),battery.size());
+            w(0x4840,1);w(0x4841,12);w(0x4841,10);
+            if(r(0x4841)!=6||r(0x4841)!=2)return false;
+        }
+        system.SoftReset();if(r(0xd00500)!=0x41||r(0x4830)!=0)return false;
+        system.SetSnesRom(NULL);
+    }
+    return true;
+}
+
 static bool CheckDSP4Bus()
 {
     // The synthetic cart deliberately selects the real DSP-4 map. No
@@ -2268,6 +2353,8 @@ static int SelfTestCommand()
 {
     if (!CheckST010Bus()) { fprintf(stderr, "ST010 bus integration failed\n"); return 1; }
     puts("SETA/ST010/ST011/ST018 cartridge detection, bus mirrors and savestate: PASS");
+    if (!CheckSPC7110Bus()) { fprintf(stderr, "SPC7110 bus integration failed\n"); return 1; }
+    puts("SPC7110 2/3/5 MiB cartridge maps, decompression and RTC state: PASS");
     if (!CheckDSP3Bus()) { fprintf(stderr, "DSP-3 bus integration failed\n"); return 1; }
     puts("DSP-3 cartridge detection, stream, map and savestate: PASS");
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }

@@ -1211,7 +1211,15 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read4000(SNCpuT *pCpu, Uint32 uAddr)
 		return pSnes->m_DMAC.Read8((uAddr>>4) & 7, uAddr & 0xF,
 		                              pCpu->uOpenBus);
 	} else
-	if (pSnes->m_bSDD1 && uAddr >= 0x4800 && uAddr <= 0x4807)
+	if (pSnes->m_bSPC7110 && uAddr >= 0x4800 && uAddr <= 0x4842)
+    {
+        if(uAddr>=0x4840)
+            return (pSnes->m_pRom->m_Flags&SNROM_FLAG_SPC7110_RTC)?
+                pSnes->m_RTC4513.Read(uAddr,pSnes->m_SRam+0x2000,0):pCpu->uOpenBus;
+        return pSnes->m_SPC7110.Read(uAddr,pSnes->m_pRom->GetData()+0x100000,
+                                    pSnes->m_pRom->GetBytes()-0x100000);
+    } else
+    if (pSnes->m_bSDD1 && uAddr >= 0x4800 && uAddr <= 0x4807)
 	{
 		// S-DD1 registradores
 		#if SNDBG_LOG
@@ -1347,7 +1355,21 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		// write to DMA controller
 		pSnes->m_DMAC.Write8((uAddr>>4) & 7, uAddr & 0xF, uData);
 	} else
-	if (pSnes->m_bSDD1 && uAddr >= 0x4800 && uAddr <= 0x4807)
+	if (pSnes->m_bSPC7110 && uAddr >= 0x4800 && uAddr <= 0x4842)
+    {
+        if(uAddr>=0x4840) {
+            if(pSnes->m_pRom->m_Flags&SNROM_FLAG_SPC7110_RTC)
+                pSnes->m_RTC4513.Write(uAddr,uData,pSnes->m_SRam+0x2000,uint32_t(time(0)));
+            return;
+        }
+        unsigned group=uAddr-0x4831;
+        unsigned old=pSnes->m_SPC7110.Bank(group);
+        pSnes->m_SPC7110.Write(uAddr,uData,pSnes->m_pRom->GetData()+0x100000,
+                                  pSnes->m_pRom->GetBytes()-0x100000);
+        if(group<3 && old!=pSnes->m_SPC7110.Bank(group))
+            pSnes->RemapSPC7110(1u<<group);
+    } else
+    if (pSnes->m_bSDD1 && uAddr >= 0x4800 && uAddr <= 0x4807)
 	{
 		// S-DD1 registradores; $4804-$4807 mudam o mapa de bancos $C0-$FF
 		#if SNDBG_LOG
@@ -1500,6 +1522,24 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		}
 	}
 
+}
+
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSPC7110Stream(SNCpuT *cpu, Uint32)
+{
+    auto *s=(SnesSystem *)cpu->pUserData;
+    return s->m_SPC7110.Read(0x4800,s->m_pRom->GetData()+0x100000,
+                            s->m_pRom->GetBytes()-0x100000);
+}
+
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSPC7110SRAM(SNCpuT *cpu, Uint32 addr)
+{
+    auto *s=(SnesSystem *)cpu->pUserData;
+    return s->m_SPC7110.SramEnabled()?s->m_SRam[addr&0x1fff]:cpu->uOpenBus;
+}
+void SNCPU_TRAPFUNC SnesSystem::WriteSPC7110SRAM(SNCpuT *cpu, Uint32 addr, Uint8 data)
+{
+    auto *s=(SnesSystem *)cpu->pUserData;
+    if(s->m_SPC7110.SramEnabled()) s->m_SRam[addr&0x1fff]=data;
 }
 
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadMem(SNCpuT *pCpu, Uint32 uAddr)
@@ -2160,6 +2200,7 @@ SnesSystem::SnesSystem()
 	m_DMAC.SetSA1(&m_SA1);
 
 	m_bSDD1 = FALSE;
+    m_bSPC7110 = FALSE;
 	m_bSA1 = FALSE;
 
 	// setup ppu
@@ -2214,6 +2255,7 @@ void SnesSystem::Reset()
 		m_pRom && m_pRom->m_eVideoType == SNROM_VIDEO_PAL ? TRUE : FALSE);
 
 	m_SDD1.Reset();
+    if(m_bSPC7110) {m_SPC7110.Reset(); m_RTC4513.Reset(); RemapSPC7110();}
 	/* Resetting MMC registers must reset the actual bank bindings too.
 	   Repeated writes of the default segments no longer rebuild that map. */
 	if (m_bSDD1)
@@ -2263,6 +2305,7 @@ void SnesSystem::Reset()
 
 void SnesSystem::SoftReset()
 {
+    if(m_bSPC7110) {m_SPC7110.Reset(); m_RTC4513.Reset(); RemapSPC7110();}
     if(m_ST011.Ready()) m_ST011.Reset();
     if(m_ST018.Ready()) m_ST018.Reset();
 	if (m_pDsp == &m_DSP4) m_DSP4.Reset();
@@ -2291,6 +2334,9 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 {
     m_ST011.Unload();
     m_ST018.Unload();
+    m_bSPC7110=FALSE;
+    m_SPC7110.Reset();
+    m_RTC4513.Reset();
 #if SNDBG_LOG
     m_ST010Unimplemented = 0;
     m_SETALoggedFault = false;
@@ -4590,7 +4636,7 @@ Int32 SnesSystem::GetSRAMBytes()
 {
     if (m_pRom)
     {
-        return m_pRom->GetSRAMBytes();
+        return m_pRom->GetSRAMBytes() + ((m_pRom->m_Flags&SNROM_FLAG_SPC7110_RTC)?SNSPC7110::RTC4513::BatteryBytes:0);
     } else
     {
         return 0;

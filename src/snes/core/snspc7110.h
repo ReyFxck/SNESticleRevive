@@ -20,7 +20,7 @@ public:
 private:
     State s{};
     static uint8_t Byte(const uint8_t *rom,size_t size,uint32_t offset) {
-        return rom&&size?rom[offset%size]:0;
+        return rom&&size?rom[(size&(size-1))?offset%size:offset&(size-1)]:0;
     }
     uint8_t Next(const uint8_t *rom,size_t size) {
         const uint8_t b=Byte(rom,size,s.source);
@@ -174,7 +174,7 @@ private:
         const unsigned v=Get16(0x16);return activeMode&4?Signed16(v):int32_t(v);
     }
     static uint8_t Data(const uint8_t*rom,size_t size,uint32_t addr){
-        return rom&&size?rom[(addr&0xffffff)%size]:0;
+        return rom&&size?rom[(size&(size-1))?(addr&0xffffff)%size:addr&(size-1)]:0;
     }
     void Multiply(){
         const unsigned a=Get16(0x20),b=Get16(0x24);
@@ -242,7 +242,12 @@ public:
         if(a>=sizeof regs||a==0||a==0x0c||a==0x10||a==0x1a||(a>=0x28&&a<=0x2d)||a==0x2f)return;
         regs[a]=data;
         if(a==6)Begin(rom,size);
-        else if(a>=0x11&&a<=0x13)pointerWrites|=uint8_t(1u<<(a-0x11));
+        else if(a>=0x11&&a<=0x13){
+            pointerWrites|=uint8_t(1u<<(a-0x11));
+            // Hardware research reports a nonzero high-byte write alone
+            // enables direct reads, even if the low/middle bytes remain zero.
+            if(a==0x13&&data)pointerWrites=7;
+        }
         else if(a==0x18){activeMode=0;offsetWrites=0;}
         else if(a==0x14||a==0x15){
             offsetWrites|=uint8_t(1u<<(a-0x14));
