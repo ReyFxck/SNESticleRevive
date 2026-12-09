@@ -33,7 +33,8 @@ enum SNRomMappingE
 	SNROM_MAPPING_HIROM,
 	SNROM_MAPPING_EXLOROM,	// extended LoROM / Jumbo LoROM
 	SNROM_MAPPING_EXHIROM,	// extended HiROM (>4 MiB, map modes 25h/35h)
-	SNROM_MAPPING_SA1,		// SA-1 map mode 23h
+	SNROM_MAPPING_SA1, // SA-1 map mode 23h
+    SNROM_MAPPING_SUFAMI,
 
 	SNROM_MAPPING_NUM
 };
@@ -63,6 +64,7 @@ enum SNRomMappingE
 #define SNROM_FLAG_ST018                    0x400000
 #define SNROM_FLAG_SPC7110                  0x800000
 #define SNROM_FLAG_SPC7110_RTC             0x1000000
+#define SNROM_FLAG_SUFAMI                 0x2000000
 
 struct SNRomInfoT
 {
@@ -135,7 +137,9 @@ public:
 
 	Uint8	*GetData() {return m_pRomData;}
 	Uint32	GetBytes() {return m_uRomBytes;}
-	Uint32	GetSRAMBytes() {return m_uSRAMSize * 1024 / 8;}
+	Uint32    GetSRAMBytes() {return m_uSRAMSize * 1024 / 8;}
+    Uint32 GetSufamiROM(unsigned slot) const;
+    Uint32 GetSufamiRAM(unsigned slot) const;
 
 	SNRomInfoT *GetCartInfo(Uint32 uOffset);
 	void SetCartInfo(SNRomInfoT *pCartInfo);

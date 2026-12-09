@@ -88,6 +88,7 @@ class SnesIO
 	Uint8			m_uPeripheralPad;
 
 	Bool			IsMouseMode() const;
+    Bool IsNTTMode() const {return m_Input.uPad[4]==EMUSYS_SNES_SPECIAL_NTT;}
 	Bool			IsSuperScopeMode() const;
 	Bool			IsJustifierMode() const;
 	Bool			IsDualJustifierMode() const;

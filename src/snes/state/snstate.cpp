@@ -116,6 +116,11 @@ void SnesSystem::SaveState(SnesStateT *pState)
     else
         memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
 
+    if(m_MSU1.Enabled() && m_uSramSize<=SNStateMSU1Offset){
+        const auto msu=m_MSU1.GetState();
+        memcpy(pState->SRam+SNStateMSU1Offset,&msu,sizeof(msu));
+    }
+
     // copy spc ram
     pState->SPC.bRomEnable = m_Spc.bRomEnable;
 
@@ -140,6 +145,12 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 
     if(m_pDsp==&m_DSP3 && (m_uSramSize>SNStateDSP3Offset ||
        !m_DSP3.RestoreState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes))) return FALSE;
+    if(m_MSU1.Enabled()){
+        SNMSU1::State msu;
+        if(m_uSramSize>SNStateMSU1Offset)return FALSE;
+        memcpy(&msu,pState->SRam+SNStateMSU1Offset,sizeof(msu));
+        if(!m_MSU1.Restore(msu))return FALSE;
+    }
     if(m_bSPC7110) {
         SNSPC7110::Chip::State chip;
         memcpy(&chip,pState->SRam+SNES_SRAMSIZE-4096,sizeof(chip));
@@ -214,12 +225,13 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	// Restore shared RAM before rebuilding the SA-1 maps, because BW-RAM is
 	// backed by m_SRam and the coprocessor keeps only that live pointer.
 	memcpy(m_Ram, pState->Ram, sizeof(m_Ram));
-	memcpy(m_SRam, pState->SRam,
+	const size_t restoredRamBytes=
 	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset :
            m_pDsp == &m_DSP3 ? SNStateDSP3Offset :
            m_bSPC7110 ? SNES_SRAMSIZE-4096 :
            m_ST011.Ready() ? SNST011::RamBytes :
-           m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam));
+           m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam);
+    memcpy(m_SRam,pState->SRam,m_MSU1.Enabled() && restoredRamBytes>SNStateMSU1Offset?SNStateMSU1Offset:restoredRamBytes);
 	if (m_bSA1)
 	{
 		m_SA1.SetMemory(m_pRom ? m_pRom->GetData() : NULL,

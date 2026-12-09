@@ -89,6 +89,8 @@ static_assert(SNDSP4::StateBytes <= SNStateDSP4StorageBytes, "DSP4 state slot to
 static constexpr size_t SNStateDSP3Offset = SNES_SRAMSIZE - 4096;
 static_assert(SNDSP3::StateBytes <= 4096, "DSP3 state slot too small");
 
+static constexpr size_t SNStateMSU1Offset = SNES_SRAMSIZE - 65536;
+
 void SNStateCompare(SnesStateT *pStateA, SnesStateT *pStateB);
 
 #endif

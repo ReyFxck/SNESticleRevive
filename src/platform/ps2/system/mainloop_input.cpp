@@ -10,6 +10,7 @@
 #include <libpad.h>
 #include <kernel.h>
 #include "mainloop_input.h"
+#include "snperipheral.h"
 #include "mainloop_iop.h"
 #include "mainloop_menu.h"
 #include "mainloop_state.h"
@@ -37,8 +38,24 @@ static Bool _MainLoop_bSuppressGameInputUntilRelease = FALSE;
 static MainLoopSnesPeripheralModeE _MainLoop_eSnesInputMode =
 	MAINLOOP_SNES_INPUT_STANDARD;
 
+static int s_gunX[2]={128,128}, s_gunY[2]={112,112};
+static void ResetAim(){ for(int i=0;i<2;++i){s_gunX[i]=128;s_gunY[i]=112;} }
+
+void _MainLoopSnesInputAutoSelect(const char *title)
+{
+    ResetAim();
+    switch(SNPeripheral::Detect(title)){
+        case SNPeripheral::Mouse:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_MOUSE;break;
+        case SNPeripheral::Scope:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_SUPERSCOPE;break;
+        case SNPeripheral::Justifier:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_JUSTIFIER;break;
+        case SNPeripheral::NTT:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_NTT;break;
+        case SNPeripheral::TwinTap:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_TWINTAP;break;
+        default:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_STANDARD;break;
+    }
+}
 void _MainLoopSnesInputCycleMode()
 {
+    ResetAim();
 	_MainLoop_eSnesInputMode = (MainLoopSnesPeripheralModeE)
 		(((Int32)_MainLoop_eSnesInputMode + 1) % MAINLOOP_SNES_INPUT_NUM);
 }
@@ -50,7 +67,9 @@ const char *_MainLoopSnesInputModeName()
 	case MAINLOOP_SNES_INPUT_MOUSE: return "SNES Mouse (port 1)";
 	case MAINLOOP_SNES_INPUT_SUPERSCOPE: return "Super Scope (port 2)";
 	case MAINLOOP_SNES_INPUT_JUSTIFIER: return "Konami Justifier (port 2)";
-	default: return "Standard Pad";
+	case MAINLOOP_SNES_INPUT_NTT: return "NTT Data Keypad (port 1)";
+    case MAINLOOP_SNES_INPUT_TWINTAP: return "Twin Tap (experimental)";
+    default: return "Standard Pad";
 	}
 }
 
@@ -69,6 +88,18 @@ static Int8 _MainLoopSnesMouseAxis(Uint8 uAxis)
 	return (Int8)iDelta;
 }
 
+static void Aim(int port, Uint8 lx, Uint8 ly, Uint32 buttons)
+{
+    int dx=_MainLoopSnesMouseAxis(lx),dy=_MainLoopSnesMouseAxis(ly);
+    if(!dx)dx=((buttons&PAD_RIGHT)?4:0)-((buttons&PAD_LEFT)?4:0);
+    if(!dy)dy=((buttons&PAD_DOWN)?4:0)-((buttons&PAD_UP)?4:0);
+    s_gunX[port]+=dx;s_gunY[port]+=dy;
+    if(s_gunX[port]<0)s_gunX[port]=0;
+    if(s_gunX[port]>255)s_gunX[port]=255;
+    if(s_gunY[port]<0)s_gunY[port]=0;
+    if(s_gunY[port]>223)s_gunY[port]=223;
+}
+
 void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
 {
 	if (!pInput || _MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_STANDARD)
@@ -78,9 +109,36 @@ void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
 	Uint8 uLX = (Uint8)((uAnalog >> 16) & 0xFF);
 	Uint8 uLY = (Uint8)((uAnalog >> 24) & 0xFF);
 	Uint32 uButtons = InputGetPadData(0);
+    if((uButtons&(PAD_L2|PAD_R2))||_MainLoop_bSuppressGameInputUntilRelease)uButtons=0;
 
-	if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MOUSE)
-	{
+	if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_NTT)
+    {
+        // L3 switches the ordinary pad to the numeric bank; R3 selects end.
+        Uint16 keys=0;
+        if(uButtons&PAD_L3){
+            const Uint32 buttons[]={PAD_UP,PAD_RIGHT,PAD_DOWN,PAD_LEFT,
+                PAD_TRIANGLE,PAD_CIRCLE,PAD_CROSS,PAD_SQUARE,PAD_L1,PAD_R1,
+                PAD_SELECT,PAD_START};
+            for(unsigned k=0;k<12;++k)if(uButtons&buttons[k])keys|=Uint16(0x8000u>>k);
+            pInput->uPad[0]=0;
+        }else if(uButtons&PAD_R3){
+            if(uButtons&PAD_CROSS)keys|=8;
+            if(uButtons&PAD_CIRCLE)keys|=4;
+            if(uButtons&PAD_START)keys|=1;
+            pInput->uPad[0]=0;
+        }
+        pInput->uPad[4]=EMUSYS_SNES_SPECIAL_NTT;
+        pInput->uPad[2]=keys;pInput->uPad[3]=0;
+    }
+    else if(_MainLoop_eSnesInputMode==MAINLOOP_SNES_INPUT_TWINTAP){
+        for(unsigned i=0;i<5;++i)if(pInput->uPad[i]!=EMUSYS_DEVICE_DISCONNECTED){
+            const Uint32 b=InputGetPadData(i);
+            pInput->uPad[i]=(b&(PAD_L2|PAD_R2))?0:
+                ((b&PAD_CROSS?SNESIO_JOY_B:0)|(b&PAD_CIRCLE?SNESIO_JOY_Y:0));
+        }
+    }
+    else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MOUSE)
+    {
 		Int8 iDX = _MainLoopSnesMouseAxis(uLX);
 		Int8 iDY = _MainLoopSnesMouseAxis(uLY);
 		Uint16 uMouseButtons = 0;
@@ -101,8 +159,8 @@ void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
 	else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_SUPERSCOPE)
 	{
 		Uint16 uScopeButtons = 0;
-		Uint8 uX = uLX;
-		Uint8 uY = (Uint8)(((Uint32)uLY * 223u) / 255u);
+		Aim(0,uLX,uLY,uButtons);
+		Uint8 uX=(Uint8)s_gunX[0],uY=(Uint8)s_gunY[0];
 
 		if (uButtons & PAD_CROSS)
 			uScopeButtons |= EMUSYS_SNES_SCOPE_FIRE;
@@ -112,6 +170,7 @@ void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
 			uScopeButtons |= EMUSYS_SNES_SCOPE_TURBO;
 		if (uButtons & PAD_TRIANGLE)
 			uScopeButtons |= EMUSYS_SNES_SCOPE_PAUSE;
+        if(uButtons & PAD_L1)uScopeButtons |= EMUSYS_SNES_SCOPE_OFFSCREEN;
 
 		pInput->uPad[4] = EMUSYS_SNES_SPECIAL_SUPERSCOPE;
 		pInput->uPad[2] = (Uint16)uX | ((Uint16)uY << 8);
@@ -122,10 +181,11 @@ void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
 		Uint16 uGunButtons = 0;
 		Uint32 uAnalog2 = InputGetPadAnalog(1);
 		Uint32 uButtons2 = InputGetPadData(1);
-		Uint8 uX1 = uLX;
-		Uint8 uY1 = (Uint8)(((Uint32)uLY * 223u) / 255u);
-		Uint8 uX2 = (Uint8)((uAnalog2 >> 16) & 0xFF);
-		Uint8 uY2 = (Uint8)(((Uint32)((uAnalog2 >> 24) & 0xFF) * 223u) / 255u);
+        if(uButtons2&(PAD_L2|PAD_R2))uButtons2=0;
+		Aim(0,uLX,uLY,uButtons);
+		Aim(1,(Uint8)(uAnalog2>>16),(Uint8)(uAnalog2>>24),uButtons2);
+		Uint8 uX1=(Uint8)s_gunX[0],uY1=(Uint8)s_gunY[0];
+		Uint8 uX2=(Uint8)s_gunX[1],uY2=(Uint8)s_gunY[1];
 		Bool bDual = InputIsPadConnected(1);
 
 		if (uButtons & PAD_CROSS)

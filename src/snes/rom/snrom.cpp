@@ -9,6 +9,7 @@
 #include <string.h>
 #include "types.h"
 #include "snrom.h"
+#include "snsufami.h"
 #include "dataio.h"
 #include "sndbglog.h"
 
@@ -1037,6 +1038,36 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 		}
 	}
 
+    // Normalized Sufami images: mirrored BIOS in first MiB, slots A/B
+    // in the following MiB windows. Accept historical 1.5/2/3 MiB dumps.
+    if(SNSufami::Bios(m_pRomData,m_uRomBytes)){
+        m_eMapping=SNROM_MAPPING_SUFAMI;
+        m_Flags=SNROM_FLAG_ROM|SNROM_FLAG_SUFAMI;
+        const unsigned a=GetSufamiROM(0), b=GetSufamiROM(1);
+        if((m_uRomBytes>SNSufami::BiosBytes && !a && m_uRomBytes!=SNSufami::MiB)||
+           (m_uRomBytes>2*SNSufami::MiB && !b)){
+            Unload();return LOADERROR_BADROMSIZE;
+        }
+        const unsigned ram=GetSufamiRAM(0)+GetSufamiRAM(1);
+        if(ram)m_Flags|=SNROM_FLAG_SAVERAM;
+        m_uSRAMSize=ram/128;
+        m_uROMSize=m_uRomBytes/0x20000;
+        m_eVideoType=SNROM_VIDEO_NTSC;
+        m_pCartInfo=GetCartInfo(0x7fc0);
+        memset(m_Name,0,sizeof m_Name);
+        if(a){
+            for(unsigned i=0;i<14;++i){
+                Uint8 c=m_pRomData[SNSufami::MiB+16+i];
+                m_Name[i]=(c>=32&&c<127)?c:'?';
+            }
+        }else strcpy((char*)m_Name,"Sufami Turbo");
+        m_bLoaded=true;return LOADERROR_NONE;
+    }
+    if(SNSufami::Mini(m_pRomData,m_uRomBytes)){
+        // Raw mini-cartridge requires a BIOS; the PS2 loader assembles it.
+        Unload();return LOADERROR_BADROMSIZE;
+    }
+
 	/* Type-2 is deliberately opt-in. Historical Snes9x documentation notes
 	   that odd SuperFX Type-2 dumps are not safely distinguishable from a
 	   normal image by header inspection alone. */
@@ -1274,7 +1305,7 @@ Uint32 SnesRom::GetNumExts()
 	   silently classifies those files as BROWSER_ENTRYTYPE_OTHER and
 	   refuses to launch them. List all four flavours so the launcher
 	   recognises the ROMs people actually have. */
-	return 4;
+	return 5;
 }
 
 char *SnesRom::GetExtName(Uint32 uExt)
@@ -1289,6 +1320,7 @@ char *SnesRom::GetExtName(Uint32 uExt)
 			return (char *)"swc";
 		case 3:
 			return (char *)"fig";
+        case 4:return (char *)"st";
 		default:
 			return NULL;
 	}
@@ -1312,7 +1344,17 @@ char   *SnesRom::GetMapperName()
 		return (char *)"ExHiROM";
 	case SNROM_MAPPING_SA1:
 		return (char *)"SA-1";
+    case SNROM_MAPPING_SUFAMI:return (char *)"Sufami Turbo";
 	default:
 		return NULL;
 	}
+}
+
+Uint32 SnesRom::GetSufamiROM(unsigned slot) const {
+    unsigned base=(slot+1)*SNSufami::MiB;
+    return slot<2&&m_uRomBytes>base?SNSufami::RomBytes(m_pRomData+base,m_uRomBytes-base):0;
+}
+Uint32 SnesRom::GetSufamiRAM(unsigned slot) const {
+    unsigned base=(slot+1)*SNSufami::MiB;
+    return slot<2&&m_uRomBytes>base?SNSufami::RamBytes(m_pRomData+base,m_uRomBytes-base):0;
 }

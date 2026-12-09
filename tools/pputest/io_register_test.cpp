@@ -206,6 +206,17 @@ static void CheckSpecialPeripherals()
 	io.WriteSerial(0);
 	Check("mouse sensitivity status", ReadSerialBits0(io, 16), 0x00D1);
 
+    /* NTT keypad signature, extra buttons, and serial tail. */
+    io.Reset();input.uPad[4]=EMUSYS_SNES_SPECIAL_NTT;
+    input.uPad[0]=0x8010;input.uPad[1]=0x4000;input.uPad[2]=0x8123;
+    io.LatchInput(&input);io.WriteSerial(1);
+    Check("NTT strobe B",io.ReadSerial0()&1,1);
+    Check("NTT strobe B held",io.ReadSerial0()&1,1);
+    io.WriteSerial(0);
+    Check("NTT 32-bit report",ReadSerialBits0(io,32),0x80148121u);
+    Check("NTT serial tail",io.ReadSerial0()&1,1);
+    Check("NTT port2 remains pad",ReadSerialBits1(io,16),0x4000);
+
 	/* Super Scope occupies port 2 and reports FCTP00nN + $FF. */
 	io.Reset();
 	for (int i=0; i<EMUSYS_DEVICE_NUM; i++)
@@ -220,12 +231,21 @@ static void CheckSpecialPeripherals()
 	io.LatchInput(&input);
 	io.WriteSerial(1);
 	io.WriteSerial(0);
-	Check("scope 16-bit report", ReadSerialBits1(io, 16), 0xF0FF);
+	Check("scope 16-bit report", ReadSerialBits1(io, 16), 0xE0FF);
 
 	Uint16 uX = 0, uY = 0;
 	Check("scope position present", io.GetSuperScopePosition(&uX, &uY), 1);
 	Check("scope X", uX, 123);
 	Check("scope Y", uY, 77);
+    input.uPad[3]=0;io.LatchInput(&input);io.WriteSerial(1);io.WriteSerial(0);
+    Check("scope turbo retained until fire",ReadSerialBits1(io,16),0x20ff);
+    input.uPad[3]=EMUSYS_SNES_SCOPE_FIRE;io.LatchInput(&input);io.WriteSerial(1);io.WriteSerial(0);
+    Check("scope normal fire",ReadSerialBits1(io,16),0x80ff);
+    io.WriteSerial(1);io.WriteSerial(0);
+    Check("scope normal held",ReadSerialBits1(io,16),0x00ff);
+    input.uPad[3]=EMUSYS_SNES_SCOPE_OFFSCREEN;io.LatchInput(&input);io.WriteSerial(1);io.WriteSerial(0);
+    Check("scope offscreen report",ReadSerialBits1(io,16),0x02ff);
+    Check("scope offscreen no hit",io.GetSuperScopePosition(&uX,&uY),0);
 
 	/* Single Konami Justifier: falling OUT0 selects the absent second gun,
 	   and the 32-bit stream reports signature/buttons/active selector. */

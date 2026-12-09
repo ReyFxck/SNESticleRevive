@@ -125,11 +125,11 @@ int _MainLoopMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
                                                 );
                                                 _MainLoop_pMenuScreen->SetText(
                                                         1,
-                                                        "Mouse: stick + X/O"
+                                                        "Aim: stick/D-pad | Mouse: stick + X/O"
                                                 );
                                                 _MainLoop_pMenuScreen->SetText(
                                                         2,
-                                                        "Scope: X/Square/R1/Tri | Justifier: X+Start"
+                                                        "Scope: X/Sq/R1/Tri/L1 | Gun: X+Start"
                                                 );
                                                 return 1;
                                         case 12:

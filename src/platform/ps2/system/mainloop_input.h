@@ -19,9 +19,12 @@ enum MainLoopSnesPeripheralModeE
 	MAINLOOP_SNES_INPUT_MOUSE,
 	MAINLOOP_SNES_INPUT_SUPERSCOPE,
 	MAINLOOP_SNES_INPUT_JUSTIFIER,
-	MAINLOOP_SNES_INPUT_NUM
+	MAINLOOP_SNES_INPUT_NTT,
+    MAINLOOP_SNES_INPUT_TWINTAP,
+    MAINLOOP_SNES_INPUT_NUM
 };
 
 void _MainLoopSnesInputCycleMode();
+void _MainLoopSnesInputAutoSelect(const char *title);
 const char *_MainLoopSnesInputModeName();
 void _MainLoopSnesInputApply(Emu::SysInputT *pInput);

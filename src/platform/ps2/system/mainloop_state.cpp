@@ -1315,6 +1315,11 @@ static Bool _MainLoopStateCheckAvailability(Char *pReason, Int32 nReasonBytes)
         return FALSE;
     }
 
+    if(_pSystem==_pSnes && _pSnes->HasMSU1() &&
+       (Uint32)_pSnes->GetSRAMBytes()>SNStateMSU1Offset){
+        snprintf(pReason,nReasonBytes,"MSU-1 state cannot fit beside cartridge SRAM.");
+        return FALSE;
+    }
     pChip = _pSystem == _pSnes
         ? _MainLoopStateGetUnsupportedChip(_pSnesRom->m_Flags)
         : NULL;

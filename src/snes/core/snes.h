@@ -37,6 +37,7 @@ extern "C" {
 #include "snsrtc.h"
 #include "snspc7110.h"
 #include "snrtc4513.h"
+#include "snmsu1.h"
 #include "snst011.h"
 #include "snst010.h"
 #include "snst018.h"
@@ -66,6 +67,8 @@ public:
     bool LoadST018Firmware(const Uint8 *data, size_t size) {
         return m_pRom && (m_pRom->m_Flags&SNROM_FLAG_ST018) && m_ST018.Load(data,size);
     }
+    bool AttachMSU1(const char *stem){return m_MSU1.Attach(stem);}
+    bool HasMSU1() const{return m_MSU1.Enabled();}
     void	Reset();
     void	SoftReset();
 	void	ExecuteFrame(Emu::SysInputT *pInput, class CRenderSurface *pTarget, class CMixBuffer *pSound, ModeE eMode);
@@ -141,7 +144,10 @@ private:
     Bool        m_bSPC7110;
     SNSPC7110::Chip m_SPC7110;
     SNSPC7110::RTC4513 m_RTC4513;
+    SNMSU1 m_MSU1;
     void RemapSPC7110(unsigned groups=7);
+    static Uint8 SNCPU_TRAPFUNC ReadSufamiRAM(SNCpuT *,Uint32);
+    static void SNCPU_TRAPFUNC WriteSufamiRAM(SNCpuT *,Uint32,Uint8);
     static Uint8 SNCPU_TRAPFUNC ReadSPC7110Stream(SNCpuT *, Uint32);
     static Uint8 SNCPU_TRAPFUNC ReadSPC7110SRAM(SNCpuT *, Uint32);
     static void SNCPU_TRAPFUNC WriteSPC7110SRAM(SNCpuT *, Uint32, Uint8);

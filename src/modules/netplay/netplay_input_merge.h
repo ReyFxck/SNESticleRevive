@@ -22,7 +22,8 @@ static inline Bool NetPlayIsSnesSpecial(Uint16 uTag)
     return uTag == EMUSYS_SNES_SPECIAL_MOUSE ||
            uTag == EMUSYS_SNES_SPECIAL_SUPERSCOPE ||
            uTag == EMUSYS_SNES_SPECIAL_JUSTIFIER ||
-           uTag == EMUSYS_SNES_SPECIAL_JUSTIFIERS;
+           uTag == EMUSYS_SNES_SPECIAL_JUSTIFIERS ||
+           uTag == EMUSYS_SNES_SPECIAL_NTT;
 }
 
 static inline void NetPlayMergeInputs(Emu::SysInputT *pOut,
@@ -46,7 +47,7 @@ static inline void NetPlayMergeInputs(Emu::SysInputT *pOut,
         if (!NetPlayIsSnesSpecial(uTag))
             continue;
 
-        if (uTag == EMUSYS_SNES_SPECIAL_MOUSE)
+        if (uTag == EMUSYS_SNES_SPECIAL_MOUSE || uTag == EMUSYS_SNES_SPECIAL_NTT)
             pOut->uPad[0] = pPeers[peer].uPad[0];
         else
             pOut->uPad[1] = pPeers[peer].uPad[1];

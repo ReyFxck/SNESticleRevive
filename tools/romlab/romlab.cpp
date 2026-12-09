@@ -24,6 +24,9 @@
 #include "pixelformat.h"
 #include "rendersurface.h"
 #include "snes.h"
+#include "sntiming.h"
+#include "snperipheral.h"
+#include "snsufami.h"
 extern "C" {
 #include "sncpu_c.h"
 #include "snspc_c.h"
@@ -1511,7 +1514,7 @@ static bool CheckSuperScopeBeamLatch()
     Uint16 v = ppu->Read8(0x213D);
     v |= (Uint16)(ppu->Read8(0x213D) & 1u) << 8;
 
-    return h == 255u && v == 77u;
+    return h == 255u + SNES_SUPERSCOPE_SENSOR_OFFSET_DOTS && v == 77u;
 }
 
 static bool CheckJustifierBeamLatch()
@@ -1548,7 +1551,7 @@ static bool CheckJustifierBeamLatch()
     Uint16 v = ppu->Read8(0x213D);
     v |= (Uint16)(ppu->Read8(0x213D) & 1u) << 8;
 
-    return h == 200u && v == 91u;
+    return h == 200u + SNES_SUPERSCOPE_SENSOR_OFFSET_DOTS && v == 91u;
 }
 
 /* HDMA can keep the same world row while fine X changes between lines.
@@ -2349,8 +2352,104 @@ static bool CheckActiveSCPUPollDifferential()
     puts("Active I-RAM polling differential: PASS"); return true;
 }
 
+static bool CheckSufamiAndPeripherals()
+{
+    using namespace SNSufami;
+    std::vector<uint8_t> image(3*MiB,0xff);
+    memcpy(image.data(),"BANDAI SFC-ADX",14);
+    memcpy(image.data()+16,"SFC-ADX BACKUP",14);
+    image[0x7ffc]=0; image[0x7ffd]=0x80;
+    for(unsigned slot=1;slot<=2;++slot){
+        uint8_t *r=image.data()+slot*MiB;
+        memcpy(r,"BANDAI SFC-ADX",14);
+        memcpy(r+16,"SYNTHETIC CART",14);
+        r[0x36]=slot*2;r[0x37]=slot;
+        r[0x100]=slot*17;
+        r[0x8100]=slot*33;
+    }
+    CMemFileIO file;file.Open(image.data(),image.size());
+    SnesRom rom;
+    if(rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE||rom.m_eMapping!=SNROM_MAPPING_SUFAMI||
+       rom.GetSufamiROM(0)!=0x40000||rom.GetSufamiROM(1)!=0x80000||
+       rom.GetSufamiRAM(0)!=2048||rom.GetSufamiRAM(1)!=4096)return false;
+    SnesSystem sys;sys.SetSnesRom(&rom);sys.Reset();auto *cpu=sys.GetCpu();
+    if(sys.GetSRAMBytes()!=6144||SNCPURead8(cpu,0x208100)!=17||
+       SNCPURead8(cpu,0xa18100)!=33||SNCPURead8(cpu,0x288100)!=17||
+       SNCPURead8(cpu,0xc08100)!=34||SNCPURead8(cpu,0x418100)!=66)return false;
+    SNCPUWrite8(cpu,0x608123,0x9a);SNCPUWrite8(cpu,0x708123,0x6b);
+    SNCPUWrite8(cpu,0x7e0123,0x42);
+    auto saved=std::make_unique<SnesStateT>();sys.SaveState(saved.get());
+    SNCPUWrite8(cpu,0xe18923,0);SNCPUWrite8(cpu,0xf19123,0);
+    if(!sys.RestoreState(saved.get())||SNCPURead8(cpu,0xe18923)!=0x9a||
+       SNCPURead8(cpu,0xf19123)!=0x6b||SNCPURead8(cpu,0x7e0123)!=0x42||
+       sys.GetSRAMData()[0x123]!=0x9a||sys.GetSRAMData()[2048+0x123]!=0x6b)return false;
+    using namespace SNPeripheral;
+    return Detect("SUPER SCOPE 6")==Scope&&Detect("YOSHI'S SAFARI")==Scope&&
+           Detect("MARIO PAINT")==Mouse&&Detect("LETHAL ENFORCERS")==Justifier&&
+           Detect("NTT JRA PAT")==NTT&&Detect("QUIZ OH SUPER")==TwinTap&&
+           Detect("SUPER MARIO KART")==Pad&&Detect(nullptr)==Pad;
+}
+
+static bool CheckMSU1()
+{
+    char dir[]="/tmp/revive-msu-XXXXXX";
+    if(!mkdtemp(dir))return false;
+    struct Cleanup{std::string path;~Cleanup(){std::filesystem::remove_all(path);}} cleanup{dir};
+    std::string stem=std::string(dir)+"/fixture";
+    auto write=[&](const std::string &p,const std::vector<uint8_t> &bytes){
+        FILE *f=fopen(p.c_str(),"wb");if(!f)return false;
+        bool ok=fwrite(bytes.data(),1,bytes.size(),f)==bytes.size();return fclose(f)==0&&ok;
+    };
+    std::vector<uint8_t> data(8193);
+    for(unsigned i=0;i<data.size();++i)data[i]=uint8_t(i*3+7);
+    std::vector<uint8_t> pcm={'M','S','U','1',1,0,0,0};
+    for(int i=0;i<32;++i){
+        const int samples[2]={10000+i*100,-10000-i*100};
+        for(int v:samples){pcm.push_back(uint8_t(v));pcm.push_back(uint8_t(v>>8));}
+    }
+    if(!write(stem+".msu",data)||!write(stem+"-1.pcm",pcm))return false;
+    SNMSU1 chip;if(!chip.Attach(stem.c_str()))return false;
+    auto select=[&](unsigned t){chip.Write(4,t);chip.Write(5,t>>8);};
+    for(unsigned i=0;i<6;++i)if(chip.Read(i+2)!="S-MSU1"[i])return false;
+    chip.Write(0,255);chip.Write(1,15);chip.Write(2,0);chip.Write(3,0);
+    if(chip.Read(1)!=data[4095]||chip.Read(1)!=data[4096])return false;
+    select(2);if(!(chip.Read(0)&8))return false;select(1);
+    if(chip.Read(0)&8)return false;
+    chip.Write(6,255);chip.Write(7,3);
+    int16_t l[16]={},r[16]={};l[0]=30000;r[0]=-30000;
+    chip.Mix(l,r,1,32000);if(l[0]!=32767||r[0]!=-32768)return false;
+    auto saved=chip.GetState();
+    chip.Mix(l,r,16,32000);
+    int16_t a[16]={},b[16]={};a[0]=32767;b[0]=-32768;
+    if(!chip.Restore(saved))return false;
+    chip.Mix(a,b,16,32000);
+    if(memcmp(l,a,sizeof l)||memcmp(r,b,sizeof r))return false;
+    chip.Mix(nullptr,nullptr,100,32000);
+    if(!(chip.Read(0)&0x10))return false;
+    chip.Write(7,4);if(chip.Read(0)&0x10)return false;
+    select(1);if(chip.GetState().frame!=chip.GetState().resumeFrame)return false;
+    chip.Write(7,1);chip.Mix(nullptr,nullptr,100,32000);
+    if(chip.Read(0)&0x10)return false;
+    // Real CPU register decoding and save-state stream cursor.
+    auto image=BuildSelfTestRom();CMemFileIO io;io.Open(image.data(),image.size());
+    SnesRom rom;if(rom.LoadRom(&io)!=Emu::Rom::LOADERROR_NONE)return false;
+    SnesSystem sys;sys.SetSnesRom(&rom);sys.Reset();
+    if(!sys.AttachMSU1(stem.c_str()))return false;
+    auto *cpu=sys.GetCpu();
+    if(SNCPURead8(cpu,0x802002)!='S')return false;
+    SNCPUWrite8(cpu,0x002000,5);SNCPUWrite8(cpu,0x802003,0);
+    auto state=std::make_unique<SnesStateT>();sys.SaveState(state.get());
+    if(SNCPURead8(cpu,0x002001)!=data[5]||!sys.RestoreState(state.get())||
+       SNCPURead8(cpu,0x802001)!=data[5])return false;
+    return true;
+}
+
 static int SelfTestCommand()
 {
+    if(!CheckSufamiAndPeripherals()){fprintf(stderr,"Sufami/input integration failed\n");return 1;}
+    puts("Sufami Turbo cartridge slots, SRAM mirrors, state and automatic input: PASS");
+    if(!CheckMSU1()){fprintf(stderr,"MSU-1 integration failed\n");return 1;}
+    puts("MSU-1 registers, data stream, PCM loop/mix/resume and state: PASS");
     if (!CheckST010Bus()) { fprintf(stderr, "ST010 bus integration failed\n"); return 1; }
     puts("SETA/ST010/ST011/ST018 cartridge detection, bus mirrors and savestate: PASS");
     if (!CheckSPC7110Bus()) { fprintf(stderr, "SPC7110 bus integration failed\n"); return 1; }

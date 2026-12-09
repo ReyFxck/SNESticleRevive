@@ -11,6 +11,7 @@
 #include "snes.h"
 #include "console.h"
 #include "snmemmap.h"
+#include "snsufami.h"
 #include "sndebug.h"
 #include "sndbglog.h"
 #include "file.h"
@@ -906,6 +907,28 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 			_MapExHiRom(&m_Cpu, m_pRom->GetData(), m_pRom->GetBytes());
 			MapMem(_SnesMemMap_ExHiRom_Sys);
 			break;
+
+        case SNROM_MAPPING_SUFAMI:
+        {
+            MapMem(_SnesMemMap_SA1_Sys); // system windows only
+            Uint8 *rom=m_pRom->GetData();
+            for(unsigned slot=0;slot<3;++slot){
+                const unsigned size=slot?m_pRom->GetSufamiROM(slot-1):SNSufami::BiosBytes;
+                if(!size)continue;
+                for(unsigned bank=0;bank<32;++bank)for(unsigned mirror=0;mirror<2;++mirror){
+                    // Never bind WRAM banks $7E/$7F: slot ROM ends at $5F.
+                    const Uint32 addr=((slot*32+bank+(mirror?128:0))<<16)|0x8000;
+                    SNCPUSetBank(&m_Cpu,addr,0x8000,
+                                 rom+slot*SNSufami::MiB+(bank*0x8000)%size,FALSE);
+                }
+            }
+            for(unsigned slot=0;slot<2;++slot)if(m_pRom->GetSufamiRAM(slot))
+                for(unsigned bank=0;bank<4;++bank)for(unsigned mirror=0;mirror<2;++mirror){
+                    const Uint32 addr=((0x60+slot*16+bank+(mirror?128:0))<<16)|0x8000;
+                    SNCPUSetTrap(&m_Cpu,addr,0x8000,ReadSufamiRAM,WriteSufamiRAM);
+                }
+            break;
+        }
 
 		case SNROM_MAPPING_SA1:
 		{

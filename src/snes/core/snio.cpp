@@ -63,17 +63,22 @@ void SnesIO::LatchMouseSerial()
 
 void SnesIO::LatchScopeSerial()
 {
-	Uint16 uButtons = m_Input.uPad[3];
-	Uint16 uReport = 0x00FF;
-
-	if (uButtons & EMUSYS_SNES_SCOPE_FIRE)   uReport |= 0x8000;
-	if (uButtons & EMUSYS_SNES_SCOPE_CURSOR) uReport |= 0x4000;
-	if (uButtons & EMUSYS_SNES_SCOPE_TURBO)  uReport |= 0x2000;
-	if (uButtons & EMUSYS_SNES_SCOPE_PAUSE)  uReport |= 0x1000;
-
-	/* Noise/null remain clear: the emulated pointer always represents an
-	   on-screen receiver hit. */
-	m_uScopeSerial = uReport;
+    const Uint16 buttons=m_Input.uPad[3];
+    const Uint8 previous=m_uPeripheralPad;
+    const bool fire=(buttons&EMUSYS_SNES_SCOPE_FIRE)!=0;
+    const bool turbo=(buttons&EMUSYS_SNES_SCOPE_TURBO)!=0;
+    const bool cursor=(buttons&EMUSYS_SNES_SCOPE_CURSOR)!=0;
+    const bool pause=(buttons&EMUSYS_SNES_SCOPE_PAUSE)!=0;
+    Uint16 report=0x00ff;
+    if(fire && (turbo || !(previous&EMUSYS_SNES_SCOPE_FIRE)))report|=0x8000;
+    if(cursor)report|=0x4000;
+    // The switch is reported when firing, not immediately when toggled.
+    const bool latchedTurbo=fire?turbo:(previous&0x80)!=0;
+    if(latchedTurbo)report|=0x2000;
+    if(pause && !fire && !cursor && !(previous&EMUSYS_SNES_SCOPE_PAUSE))report|=0x1000;
+    if(buttons&EMUSYS_SNES_SCOPE_OFFSCREEN)report|=0x0200;
+    m_uPeripheralPad=Uint8((buttons&0x1f)|(latchedTurbo?0x80:0));
+    m_uScopeSerial=report;
 }
 
 void SnesIO::LatchJustifierSerial()
@@ -130,7 +135,7 @@ Uint8 SnesIO::ReadJustifierSerial()
 
 Bool SnesIO::GetSuperScopePosition(Uint16 *pX, Uint16 *pY) const
 {
-	if (!IsSuperScopeMode())
+	if (!IsSuperScopeMode() || (m_Input.uPad[3]&EMUSYS_SNES_SCOPE_OFFSCREEN))
 		return FALSE;
 
 	if (pX) *pX = (Uint16)(m_Input.uPad[2] & 0xFF);
@@ -187,7 +192,12 @@ Uint8 SnesIO::ReadSerial0()
 	Uint32 uData;
 
 	if (IsMouseMode())
-		return ReadMouseSerial();
+        return ReadMouseSerial();
+    if(IsNTTMode()){
+        Uint8 bit=m_uMouseSerial>>31;
+        if(!(m_Regs.joydata&1))m_uMouseSerial=(m_uMouseSerial<<1)|1u;
+        return bit;
+    }
 
 	uData  = ReadSerialPad(0) << 0;
 
@@ -214,7 +224,7 @@ Uint8 SnesIO::ReadSerial1()
 	// Special peripherals and multitap cannot coexist on real hardware.
 	// Mouse mode therefore keeps port 2 as a direct standard controller even
 	// though uPad[2]/uPad[3] carry the mouse payload.
-	if (IsMouseMode())
+	if (IsMouseMode() || IsNTTMode())
 	{
 		uData = ReadSerialPad(1);
 		if (!(m_Regs.joydata & 1))
@@ -305,7 +315,9 @@ void SnesIO::WriteSerial(Uint8 uData)
 		}
 
 		if (IsMouseMode())
-			LatchMouseSerial();
+            LatchMouseSerial();
+        if(IsNTTMode())
+            m_uMouseSerial=(Uint32((m_Input.uPad[0]&0xfff0u)|4u)<<16)|(m_Input.uPad[2]&0xfffdu);
 		if (IsSuperScopeMode())
 			LatchScopeSerial();
 	}
@@ -332,7 +344,7 @@ void SnesIO::UpdateJoyPads()
 	WriteSerial(1);
 	WriteSerial(0);
 
-	if (IsMouseMode() || IsSuperScopeMode() || IsJustifierMode())
+	if (IsMouseMode() || IsNTTMode() || IsSuperScopeMode() || IsJustifierMode())
 	{
 		m_Regs.joy1.w = 0;
 		m_Regs.joy2.w = 0;
@@ -652,6 +664,9 @@ void SnesIO::LatchInput(Emu::SysInputT  *pInput)
 	if (pInput)
 	{
 		m_Input = *pInput;
+        if(IsSuperScopeMode())
+            m_uPeripheralPad &= Uint8(0x80|(m_Input.uPad[3]&0x1f));
+        else m_uPeripheralPad=0;
 	} else
 	{
 		// not connected

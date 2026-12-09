@@ -921,7 +921,10 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 		return uData;
 	}
 
-	// SA-1 registers and 2 KiB I-RAM share the existing PPU0 trap page.
+	if(uAddr>=0x2000&&uAddr<=0x2007&&pSnes->m_MSU1.Enabled())
+        return pSnes->m_MSU1.Read(uAddr);
+
+    // SA-1 registers and 2 KiB I-RAM share the existing PPU0 trap page.
 	if (pSnes->m_bSA1)
 	{
 		if (uAddr >= 0x2200 && uAddr <= 0x23FF)
@@ -1071,7 +1074,11 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		return;
 	}
 
-	if (pSnes->m_bSA1)
+	if(uAddr>=0x2000&&uAddr<=0x2007&&pSnes->m_MSU1.Enabled()){
+        pSnes->m_MSU1.Write(uAddr,uData);return;
+    }
+
+    if (pSnes->m_bSA1)
 	{
 		if (uAddr >= 0x2200 && uAddr <= 0x23FF)
 		{
@@ -1522,6 +1529,26 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		}
 	}
 
+}
+
+
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSufamiRAM(SNCpuT *cpu,Uint32 addr)
+{
+    auto *s=(SnesSystem*)cpu->pUserData;
+    const unsigned slot=(addr&0x100000)?1:0;
+    const unsigned size=s->m_pRom->GetSufamiRAM(slot);
+    const unsigned base=slot?s->m_pRom->GetSufamiRAM(0):0;
+    const unsigned off=((addr>>16)&3)*0x8000+(addr&0x7fff);
+    return size?s->m_SRam[base+off%size]:cpu->uOpenBus;
+}
+void SNCPU_TRAPFUNC SnesSystem::WriteSufamiRAM(SNCpuT *cpu,Uint32 addr,Uint8 data)
+{
+    auto *s=(SnesSystem*)cpu->pUserData;
+    const unsigned slot=(addr&0x100000)?1:0;
+    const unsigned size=s->m_pRom->GetSufamiRAM(slot);
+    const unsigned base=slot?s->m_pRom->GetSufamiRAM(0):0;
+    const unsigned off=((addr>>16)&3)*0x8000+(addr&0x7fff);
+    if(size)s->m_SRam[base+off%size]=data;
 }
 
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSPC7110Stream(SNCpuT *cpu, Uint32)
@@ -2224,6 +2251,7 @@ SnesSystem::~SnesSystem()
 
 void SnesSystem::Reset()
 {
+    if(m_MSU1.Enabled())m_MSU1.Reset();
     if(m_ST011.Ready()) m_ST011.Reset();
     if(m_ST018.Ready()) m_ST018.Reset();
 	SetSlowRom();
@@ -2305,6 +2333,7 @@ void SnesSystem::Reset()
 
 void SnesSystem::SoftReset()
 {
+    if(m_MSU1.Enabled())m_MSU1.Reset();
     if(m_bSPC7110) {m_SPC7110.Reset(); m_RTC4513.Reset(); RemapSPC7110();}
     if(m_ST011.Ready()) m_ST011.Reset();
     if(m_ST018.Ready()) m_ST018.Reset();
@@ -2332,6 +2361,7 @@ void SnesSystem::SetRom(class Emu::Rom *pRom)
 
 void SnesSystem::SetSnesRom(SnesRom *pRom)
 {
+    m_MSU1.Detach();
     m_ST011.Unload();
     m_ST018.Unload();
     m_bSPC7110=FALSE;
@@ -3293,7 +3323,9 @@ void SnesSystem::ExecuteTimedSlice(
 			/* The optical receiver toggles controller-port-2 I/O here. The PPU
 			   records the aimed dot/line; timing of the transition is what games
 			   use to synchronize the gun with the raster. */
-			m_PPU.LatchCounters(m_uLightGunLatchX, m_uLightGunLatchY);
+			if(m_IO.m_Regs.wrio&0x80)
+                m_PPU.LatchCounters(m_uLightGunLatchX +
+                    SNES_SUPERSCOPE_SENSOR_OFFSET_DOTS, m_uLightGunLatchY);
 			m_bLightGunLatchPending = FALSE;
 			if (nCycles == 0) return;
 		}
@@ -3718,7 +3750,27 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	Uint32 _tMix = ProfCtrGetCycle();
 #endif
 	SNTARGET_BEGIN(_targetMix);
-	m_SpcDspMixer.Mix(pSound);
+	if(m_MSU1.Enabled()){
+        class MSUMix : public CMixBuffer {
+            CMixBuffer *out;SNMSU1 &chip;Uint32 rate=32000;
+        public:
+            MSUMix(CMixBuffer *o,SNMSU1 &c):out(o),chip(c){}
+            void GetFormat(Uint32 *r,Uint32 *b,Uint32 *c) override {out->GetFormat(r,b,c);rate=*r;}
+            Int32 GetOutputSamples() override{return out->GetOutputSamples();}
+            void OutputSamplesStereo(Int16 *l,Int16 *r,Int32 n) override{
+                chip.Mix(l,r,n,rate);out->OutputSamplesStereo(l,r,n);
+            }
+            void OutputSamplesMono(Int16 *l,Int32 n) override{
+                chip.Mix(l,nullptr,n,rate);out->OutputSamplesMono(l,n);
+            }
+        };
+        if(pSound){MSUMix mixed(pSound,m_MSU1);m_SpcDspMixer.Mix(&mixed);}
+        else {
+            const unsigned hz=bPALFrame?50:60;
+            const unsigned phase=m_uFrame%hz;
+            m_MSU1.Mix(nullptr,nullptr,(phase+1)*32000/hz-phase*32000/hz,32000);
+        }
+    }else m_SpcDspMixer.Mix(pSound);
 	SNTARGET_END(Mix, _targetMix);
 #if SNDBG_LOG
 	g_TmgCycMix += ProfCtrGetCycle() - _tMix;
