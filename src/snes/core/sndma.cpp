@@ -1547,7 +1547,30 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 #if SNDBG_LOG
 			g_DbgHDMATransferChannels++;
 #endif
+#if SNDBG_DEEP
+            // Capture actual palette writes, including paths that bypass the
+            // generic PPU trap. No additional A-bus reads or guest effects.
+            const SnesDMAChT &traceCh = m_Channels[uChan];
+            const Bool paletteTrace = g_DbgCaptureActive && m_pPPU &&
+                !(traceCh.dmapx & 0x80) && (traceCh.bbadx == 0x21 || traceCh.bbadx == 0x22) &&
+                (uLine == 15 || uLine == 79 || uLine == 143 || uLine == 167 ||
+                 uLine == 168 || uLine == 207);
+            const Uint32 source = paletteTrace ?
+                ((Uint32)((traceCh.dmapx & 0x40) ? traceCh.dasbx : traceCh.a1bx) << 16) |
+                ((traceCh.dmapx & 0x40) ? traceCh.dasx : traceCh.a2ax) : 0;
+            const Uint16 before = paletteTrace ? m_pPPU->GetCG(0) : 0;
+            const Uint16 addrBefore = paletteTrace ? m_pPPU->GetRegs()->cgadd.w : 0;
+#endif
 			ProcessHDMACh(uChan, uLine);
+#if SNDBG_DEEP
+            if (paletteTrace)
+                DLog("[snes-hdma-palette] f=%u y=%u ch=%u dmap=%02X port=%02X source=%06X cgadd=%04X>%04X pal0=%04X>%04X mode=%u",
+                    (unsigned)g_DbgCaptureFrameNo,(unsigned)uLine,(unsigned)uChan,
+                    (unsigned)traceCh.dmapx,(unsigned)traceCh.bbadx,(unsigned)source,
+                    (unsigned)addrBefore,(unsigned)m_pPPU->GetRegs()->cgadd.w,
+                    (unsigned)before,(unsigned)m_pPPU->GetCG(0),
+                    (unsigned)(m_pPPU->GetRegs()->bgmode & 7u));
+#endif
 		}
 	}
     }

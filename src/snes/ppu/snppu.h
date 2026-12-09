@@ -261,6 +261,12 @@ public:
         WriteCGADDAlreadySynced(data);
         return TRUE;
     }
+    // The first visible output pixel begins at H=22 (88 master clocks).
+    // A CGRAM write before it must not render the current scanline first.
+    static _INLINE Uint32 CGRAMSyncLine(Uint32 line, Uint32 clock)
+    {
+        return (line && clock < 88u) ? line - 1 : line;
+    }
 	void                    Sync(Uint32 uLine);
 
 	void                    WriteCGDATA(Uint8 uData);

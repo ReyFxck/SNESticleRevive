@@ -41,6 +41,7 @@ AudMixBuffer::AudMixBuffer(Uint32 uSampleRate, Bool bAsync)
     m_uSampleRate = uSampleRate;
     m_uFrameRate  = 60;
     m_bAsync      = bAsync;
+    m_bOutputClockCorrection = FALSE;
     Reset();
 }
 
@@ -53,6 +54,8 @@ void AudMixBuffer::Reset()
     memset(m_ResamplePending, 0, sizeof(m_ResamplePending));
     m_uLastOutput = 0;
     m_uFrameSamplePhase = 0;
+    m_nOutputClockPhase = 0;
+    m_nOutputClockFrames = m_nOutputClockPpm = 0;
     memset(m_OutData, 0, sizeof(m_OutData));
 }
 
@@ -201,6 +204,39 @@ void AudMixBuffer::OutputSamplesStereo(Int16 *pLeftSamples, Int16 *pRightSamples
     }
 }
 
+// RFAuds2/SPU2 and display pacing use independent physical clocks.
+// Apply small rate corrections to already mixed PCM only. Interpolate a
+// stereo frame when inserting/removing; never request extra SPC samples.
+static Int32 AudCorrectOutputClock(Int16 *left, Int16 *right, Int32 count,
+                                  Int32 *phase, Int32 ppm)
+{
+    if (count < 32) return count;
+    *phase += count * ppm;
+    Int32 delta = *phase / 1000000;
+    *phase -= delta * 1000000;
+    if (!delta) return count;
+    const Int32 steps = delta > 0 ? delta : -delta;
+    for (Int32 i = 0; i < steps; ++i)
+    {
+        const Int32 at = (i + 1) * count / (steps + 1);
+        Int16 *channels[2] = {left, right};
+        for (Int32 ch = 0; ch < 2; ++ch)
+        {
+            Int16 *p = channels[ch];
+            const Int16 midpoint = (Int16)(((Int32)p[at - 1] + p[at]) / 2);
+            if (delta > 0) {
+                memmove(p + at + 1, p + at, (count - at) * sizeof(Int16));
+                p[at] = midpoint;
+            } else {
+                p[at - 1] = midpoint;
+                memmove(p + at, p + at + 1, (count - at - 1) * sizeof(Int16));
+            }
+        }
+        count += delta > 0 ? 1 : -1;
+    }
+    return count;
+}
+
 void AudMixBuffer::Flush()
 {
     Int32 nOutSamples;
@@ -209,6 +245,26 @@ void AudMixBuffer::Flush()
 
     if (nOutSamples > 0)
     {
+        if (m_bAsync && m_bOutputClockCorrection)
+        {
+            m_nOutputClockPpm = 0;
+            AudOutputStatsT stats;
+            if (Aud_GetOutputStats(&stats) && stats.iop_capacity_frames >= 2048 &&
+                !stats.rebuffering)
+            {
+                // Bounded ±0.4%: counter normal long-run drift, not stalls.
+                // Use EE plus IOP occupancy so pending RPC prefixes count.
+                const Int32 queued = (Int32)(stats.queued_iop_frames + stats.queued_ee_frames);
+                const Int32 target = (Int32)stats.iop_capacity_frames * 3 / 4;
+                Int32 ppm = (target - queued) * 3;
+                if (ppm > 4000) ppm = 4000;
+                if (ppm < -4000) ppm = -4000;
+                m_nOutputClockPpm = ppm;
+                nOutSamples = AudCorrectOutputClock(m_OutData[0], m_OutData[1],
+                    nOutSamples, &m_nOutputClockPhase, ppm);
+                m_nOutputClockFrames += nOutSamples - m_nOutSamples;
+            }
+        }
         /* Apply volume after resampling for every sample-rate path.
            Game Volume 100 is unity and skips the complete gain pass. */
         {

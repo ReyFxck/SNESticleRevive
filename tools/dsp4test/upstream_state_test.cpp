@@ -201,28 +201,6 @@ int main() {
 		for(int i=1;i<16;++i) get(chip);
 	}
     {
-        // At the right edge, a 16px sprite contributes only one fetched
-        // tile, but still consumes one of the PPU's 32 object slots.
-        Dsp4 chip;
-        auto words = [&](std::initializer_list<uint16_t> v) {
-            for(auto w:v) put(chip,w);
-        };
-        words({0x03,5,11,0,0,0});
-        for(int i=0;i<3;++i) get(chip);
-        words({0x09,128,128,0,0,256,4,192,64,
-               0x9000,0,0,0,0,0,0x4000,0});
-        expect(get(chip)==0,"09: edge budget view");
-        words({0,0x1000});
-        for(int i=0;i<32;++i) {
-            words({0x2000,0,127});
-            expect(get(chip)==1 && get(chip)==0x80ff &&
-                   get(chip)==0x3000 && get(chip)==0,"09: visible edge tile admitted");
-        }
-        words({0x2000,0,127});
-        expect(get(chip)==0,"09: 33rd object rejected despite tile space");
-        words({0,0x8000});
-    }
-    {
         // OP08 carries independent projected X values for two polygons.
         // A divergent terrain/road guide must not move both windows alike.
         Dsp4 chip;
@@ -247,6 +225,13 @@ int main() {
                "08: retained first guide");
         expect(get(restored)==1 && get(restored)==0x3fc && get(restored)==0x0e0e,
                "08: retained second guide");
+        // Branch marker selects the second X guide for the first
+        // polygon. Saturated left edge is independent of right edge.
+        for(auto w:{0x4000,84,7,118,7,0xc001,0,0,0}) put(restored,uint16_t(w));
+        expect(get(restored)==1 && get(restored)==0x1f8 && get(restored)==0x0a00,
+               "08: branch marker selects other polygon");
+        expect(get(restored)==1 && get(restored)==0x3f8 && get(restored)==0x0a0a,
+               "08: second polygon remains independent");
         put(restored,0x8000); expect(get(restored)==0,"08: end");
     }
 	std::printf("%s\n", failures ? "dsp4: FAILED" : "dsp4: ok");

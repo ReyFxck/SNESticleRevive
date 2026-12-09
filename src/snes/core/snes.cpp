@@ -829,14 +829,19 @@ void SnesSystem::AssertTimerIRQ()
 
 inline void SnesSystem::SyncPPU()
 {
-	if (!m_PPU.NeedsSync(m_uLine)) return;
+    SyncPPUTo(m_uLine);
+}
+
+inline void SnesSystem::SyncPPUTo(Uint32 uLine)
+{
+	if (!m_PPU.NeedsSync(uLine)) return;
 #if SNDBG_LOG
-    const Bool queueOnly = !m_PPU.HasPendingLines(m_uLine);
+    const Bool queueOnly = !m_PPU.HasPendingLines(uLine);
 	Uint32 _tSync = ProfCtrGetCycle();
 	g_DbgPPUSyncCalls++;
 #endif
 	// sync ppu to current line
-	m_PPU.Sync(m_uLine);
+	m_PPU.Sync(uLine);
 #if SNDBG_LOG
     const Uint32 elapsed = ProfCtrGetCycle() - _tSync;
 	g_TmgCycPPUSync += elapsed;
@@ -1024,8 +1029,12 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
         if (pSnes->m_PPU.TryWriteCGDATALatch(uData)) return;
         const Uint32 clock = pSnes->GetSCPULineClock();
         if (pSnes->m_PPU.TryWriteCGDATAUnchanged(uData, pSnes->m_uLine, clock)) return;
-        pSnes->SyncPPU();
-        pSnes->m_PPU.WriteCGRAMTimed(uData, pSnes->m_uLine, clock);
+        // In the pre-pixel CGRAM access window (H < 22), a palette
+        // commit affects this scanline, not the next one. Drain older
+        // scanlines and queued addresses, without drawing this line early.
+        const Uint32 line = pSnes->m_uLine;
+        pSnes->SyncPPUTo(SnesPPU::CGRAMSyncLine(line, clock));
+        pSnes->m_PPU.WriteCGRAMTimed(uData, line, clock);
 #else
         pSnes->m_PPU.WriteCGRAMTimed(uData, pSnes->m_uLine,
                                     pSnes->GetSCPULineClock());

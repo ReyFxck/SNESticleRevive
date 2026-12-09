@@ -13,7 +13,7 @@
 
 class AudMixBuffer : public CMixBuffer
 {
-    Int16   m_OutData[2][AUDMIXBUFFER_MAXENQUEUE] _ALIGN(16);
+    Int16   m_OutData[2][AUDMIXBUFFER_MAXENQUEUE + 32] _ALIGN(16);
     Int32   m_nOutSamples;
 
     Int32   m_iPrevSample[2];
@@ -23,6 +23,9 @@ class AudMixBuffer : public CMixBuffer
     Uint32  m_uFrameRate;
     Bool    m_bAsync;
     Uint32  m_uFrameSamplePhase;
+    Int32   m_nOutputClockPhase;
+    Int32   m_nOutputClockFrames, m_nOutputClockPpm;
+    Bool    m_bOutputClockCorrection;
 
 	Uint32	m_uLastOutput;
 
@@ -51,6 +54,14 @@ public:
             m_uFrameSamplePhase = 0;
         }
     }
+    // Output transport only; never changes the source sample schedule.
+    void SetOutputClockCorrection(Bool enabled)
+    {
+        if (m_bOutputClockCorrection != enabled) m_nOutputClockPhase = 0;
+        m_bOutputClockCorrection = enabled;
+    }
+    Int32 GetOutputClockFrames() const { return m_nOutputClockFrames; }
+    Int32 GetOutputClockPpm() const { return m_nOutputClockPpm; }
     Uint32 GetFrameRate() const { return m_uFrameRate; }
 	Uint32 GetLastOutput() {return m_uLastOutput;}
     void Reset();

@@ -55,6 +55,7 @@ public:
 	Uint16 uLastCGRAMData;
 	Uint16 uInternalOAMAddress;
 	Uint16 uInternalCGRAMAddress;
+    Uint16 backdropAtLine[256];
 
 	TestRender()
 	{
@@ -65,7 +66,7 @@ public:
 
 	void BeginRender(CRenderSurface *) {}
 	void EndRender() {}
-	void RenderLine(Int32) {}
+	void RenderLine(Int32 line) { if (line >= 0 && line < 256) backdropAtLine[line] = m_pPPU->GetCG(0); }
 	void UpdateVRAM(Uint32 uAddress)
 	{
 		if (!uSingleCalls) uFirstAddress = uAddress;
@@ -105,6 +106,7 @@ public:
 		uLastCGRAMData = 0;
 		uInternalOAMAddress = 0xFFFF;
 		uInternalCGRAMAddress = 0;
+        memset(backdropAtLine,0,sizeof(backdropAtLine));
 	}
 };
 
@@ -609,6 +611,26 @@ static void CheckFixedPortDMA()
         Check("fixed port regs",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
         Check("fixed port cycles",cpu.Cycles,10000-sizeof(data)*SNCPU_CYCLE_SLOW);
         Check("fixed port bus",cpu.uOpenBus,data[sizeof(data)-1]);
+    }
+}
+
+static void CheckCGRAMRasterBoundary()
+{
+    for (Uint32 clock : {0u, 87u, 88u, 1096u}) {
+        SnesPPU ppu; TestRender render;
+        ppu.SetPPURender(&render); render.SetPPU(&ppu);
+        ppu.Reset(); ppu.BeginFrame();
+        ppu.Write8(0x2100,0x0f);
+        ppu.Write8(0x2121,0);
+        ppu.WriteCGDATA(0x12); ppu.WriteCGDATA(0x00);
+        ppu.EnqueueWrite(2,0x2121,0);
+        ppu.Sync(SnesPPU::CGRAMSyncLine(2,clock));
+        ppu.WriteCGRAMTimed(0x34,2,clock);
+        ppu.WriteCGRAMTimed(0x00,2,clock);
+        ppu.Sync(3);
+        Check("CGRAM prior line retains old color",render.backdropAtLine[1],0x12);
+        Check("CGRAM first visible pixel timing",render.backdropAtLine[2],clock<88u?0x34:0x12);
+        Check("CGRAM next line sees new color",render.backdropAtLine[3],0x34);
     }
 }
 
@@ -1189,6 +1211,7 @@ static void CheckSyncGuard()
 int main(int argc, char **argv)
 {
 	CheckFixedPortDMA();
+    CheckCGRAMRasterBoundary();
     CheckFixedCGRAMHDMA();
     CheckFixedScrollHDMA();
     CheckHDMAAllModes();

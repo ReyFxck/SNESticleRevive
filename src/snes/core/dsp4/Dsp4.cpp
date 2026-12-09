@@ -355,8 +355,11 @@ void Dsp4::c08() {
 					{
 						// k is in [1, nf]; combine the reciprocal once for all three outputs.
 						const int32_t fraction = (m.sPrev[m.side] - m.row + 1) * reciprocal(m.nf);
-						const int32_t previousX = m.side == 0 ? m.W : m.c;
-                        const int32_t nextX = m.side == 0 ? m.b : s16(m.inp[3]);
+						const bool secondGuide = m.side == 1 ||
+                            m.inp[5 + 2*m.side] == 0xc001 ||
+                            m.inp[6 + 2*m.side] == 0x3fff;
+                        const int32_t previousX = secondGuide ? m.c : m.W;
+                        const int32_t nextX = secondGuide ? s16(m.inp[3]) : m.b;
                         int32_t v = previousX + 1 + tz14(int64_t(fraction) * (nextX - previousX));
 						int32_t byte[2];
 						for(int j = 0; j < 2; j++) {
@@ -371,7 +374,7 @@ void Dsp4::c08() {
 				m.sPrev[m.side] = m.rowA;
 				m.sTop[m.side] = std::min(m.sTop[m.side], m.rowA);
 			}
-			m.W = m.b;
+			m.W = (m.inp[5] == 0xc001 || m.inp[6] == 0x3fff) ? s16(m.inp[3]) : m.b;
             m.c = s16(m.inp[3]);
 			for(int q = 0; q < 4; q++) m.E[q] = m.E1[q];
 		}
@@ -461,24 +464,19 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 		// The mask is itself an OAM sprite. The two intervals overlap;
 		// checking each against the old count independently can admit
 		// both even when their combined charge exceeds the budget.
-		// STAT77 tile budget counts only 8-pixel columns intersecting
-        // the physical 256-dot screen. A clipped 16px object can cost one.
-        // The viewport is game-defined, but the PPU's limits are physical.
-        const int32_t tiles = (x + 8 > 0 && x < 256 ? 1 : 0) +
-            (big && x + 16 > 0 && x + 8 < 256 ? 1 : 0);
-		auto fitsRange = [&](int32_t from, int32_t to, int32_t charge, int32_t objects) {
+		const int32_t tiles = h / 8;
+		auto fitsRange = [&](int32_t from, int32_t to, int32_t charge) {
 			const int32_t start = std::max(int32_t(0), from + LineBase);
 			const int32_t end = std::min(int32_t(LineSpan), to + LineBase);
 			for(int32_t i = start; i < end; ++i)
-				if((m.lines[i] & 255) + charge > 33 ||
-                    (m.lines[i] >> 8) + objects > 32) return false;
+				if(m.lines[i] + charge > 33) return false;
 			return true;
 		};
 		const bool fits = m.spriteCount + count <= 128 &&
-			(count == 1 ? fitsRange(y, y + h, tiles, 1) :
-			(fitsRange(y, clip, tiles, 1) &&
-			 fitsRange(clip, y + h, 2 * tiles, 2) &&
-			 fitsRange(y + h, clip + h, tiles, 1)));
+			(count == 1 ? fitsRange(y, y + h, tiles) :
+			(fitsRange(y, clip, tiles) &&
+			 fitsRange(clip, y + h, 2 * tiles) &&
+			 fitsRange(y + h, clip + h, tiles)));
 #if defined(SNDBG_LOG) && SNDBG_LOG
 		if(!fits) {
             ++debug.spriteBudgetRejected;
@@ -489,7 +487,7 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 			for(int s = 0; s < count; s++) {
 				const int32_t start = std::max(int32_t(0), sy[s] + LineBase);
 				const int32_t end = std::min(int32_t(LineSpan), sy[s] + h + LineBase);
-				for(int32_t i = start; i < end; ++i) m.lines[i] += 256 + tiles;
+				for(int32_t i = start; i < end; ++i) m.lines[i] += tiles;
 				addSprite(x, big);
 				m.obuf[m.olen++] = 1;
 				m.obuf[m.olen++] = (sy[s] & 255) << 8 | (x & 255);
@@ -652,7 +650,7 @@ bool Dsp4::saveState(uint8_t* data, size_t size) const {
 	static_assert(sizeof(State) % 4 == 0, "State holds 32-bit integers only");
 	if(!data || size != StateBytes) return false;
 	std::memcpy(data, "DSP4", 4);
-	data[4] = 2;
+	data[4] = 3;
 	const auto* bytes = reinterpret_cast<const uint8_t*>(&m);
 	for(size_t i = 0; i < sizeof(State); i += 4) {
 		uint32_t v;
@@ -663,7 +661,7 @@ bool Dsp4::saveState(uint8_t* data, size_t size) const {
 }
 
 bool Dsp4::loadState(const uint8_t* data, size_t size) {
-	if(!data || size != StateBytes || std::memcmp(data, "DSP4", 4) || (data[4] != 1 && data[4] != 2))
+	if(!data || size != StateBytes || std::memcmp(data, "DSP4", 4) || (data[4] < 1 || data[4] > 3))
 		return false;
 	State s{};
 	auto* bytes = reinterpret_cast<uint8_t*>(&s);
@@ -677,14 +675,11 @@ bool Dsp4::loadState(const uint8_t* data, size_t size) {
 	   unsigned(s.highByte) > 1 || unsigned(s.readHigh) > 1 || unsigned(s.spriteCount) > 65535u)
 		return false;
     for(int32_t &count : s.lines) {
-        if(data[4] == 1) {
-            if(unsigned(count) > 35u) return false;
-            // Legacy states tracked tiles only; conservatively bound OBJ count
-            // until OP03 starts the next sprite list.
-            const int32_t objects = count > 32 ? 32 : count;
-            count = (objects << 8) | (count > 33 ? 33 : count);
-        } else if(unsigned(count) > 0x2021u ||
-                  (count & 255) > 33 || (count >> 8) > 32) return false;
+        if(data[4] == 2) {
+            if(unsigned(count) > 0x2021u ||
+                (count & 255) > 33 || (count >> 8) > 32) return false;
+            count &= 255;
+        } else if(unsigned(count) > 35u) return false;
     }
 	if(s.busy) {
 		// Validate resume labels and array indices before allowing the next DR transfer.

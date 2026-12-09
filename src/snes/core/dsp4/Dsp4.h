@@ -51,7 +51,7 @@ public:
 		// the commands before
 		int32_t bw, bx;
 		// the sprites of the frame (since 03): the high table (2 bits a sprite) and the sprite
-		// each screen line holds tiles (low byte) and objects (high byte).
+		// tiles each screen line holds
 		int32_t spriteCount, hiTable[16], lines[LineSpan];
 		// the running command's own values
 		int32_t st[45];

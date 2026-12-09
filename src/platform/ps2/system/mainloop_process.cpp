@@ -368,6 +368,7 @@ Bool MainLoopProcess()
                 Uint32 sourceHz = _pNes->GetFrameRate();
                 Uint32 hostHz = (Uint32)GSK_GetRefreshHz();
                 _AudMix->SetFrameRate(sourceHz);
+                _AudMix->SetOutputClockCorrection(FALSE);
                 Bool allowed = NetInput.eGameState == NETPLAY_GAMESTATE_IDLE &&
                     !s_pMovieClip->IsPlaying() && !s_pMovieClip->IsRecording();
                 Uint32 hidden = MainLoopSafeFrameskipTake(allowed);
@@ -415,6 +416,7 @@ Bool MainLoopProcess()
                     ? 50u : 60u;
                 Uint32 uHostHz = (Uint32)GSK_GetRefreshHz();
                 _AudMix->SetFrameRate(uSourceHz);
+                _AudMix->SetOutputClockCorrection(TRUE);
 #if SNDBG_LOG
 				g_DbgHostRefreshHz = uHostHz;
 #endif
@@ -662,6 +664,8 @@ Bool MainLoopProcess()
                     (unsigned)window.uSession, audio.queued_ee_frames,
                     audio.queued_iop_frames, audio.underruns, audio.silent_frames,
                     audio.backpressure_waits, audio.missed_refills);
+                DLog("[ps2-audio-clock] ppm=%d net-output-frames=%d",
+                    (int)_AudMix->GetOutputClockPpm(), (int)_AudMix->GetOutputClockFrames());
                 DLog("[ps2-audio-queue] capacity/min/max=%u/%u/%u",
                     audio.iop_capacity_frames, audio.iop_min_frames, audio.iop_max_frames);
                 DLog("[ps2-audio-rpc] session=%u submitted/accepted=%u/%u zero/partial=%u/%u stats/service=%u/%u flight/pending=%u/%u rebuffer/count-active=%u/%u",

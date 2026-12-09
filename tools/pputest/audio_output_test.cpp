@@ -9,6 +9,14 @@ extern "C" {
 
 static std::vector<Int16> capturedLeft, capturedRight;
 static unsigned serviceCalls;
+static unsigned queueFrames = 0;
+extern "C" int Aud_GetOutputStats(AudOutputStatsT *stats)
+{
+    *stats = AudOutputStatsT{};
+    stats->iop_capacity_frames = 4096;
+    stats->queued_iop_frames = queueFrames;
+    return 1;
+}
 extern "C" void Aud_ServicePending(void) { ++serviceCalls; }
 extern "C" int Aud_IsInitialized(void) { return 1; }
 extern "C" void Aud_Enqueue(short *left, short *right, int count, int)
@@ -121,6 +129,24 @@ int main()
 								rate, async, length, chunk, flush);
 							return 1;
 						}
-	std::puts("audio_output_test: PASS (int16 gain, odd/large buffers, chunk-independent cubic PCM)");
+    for (unsigned occupancy : {0u,3072u,4096u}) {
+        queueFrames = occupancy;
+        AudMixBuffer clock(48000, TRUE);
+        clock.SetOutputClockCorrection(TRUE);
+        Int16 left[800], right[800];
+        for (int i=0;i<800;++i) { left[i]=100; right[i]=-100; }
+        capturedLeft.clear(); capturedRight.clear();
+        for (int frame=0;frame<100;++frame) {
+            clock.OutputSamplesStereo(left,right,800); clock.Flush();
+        }
+        const size_t expected = occupancy==0 ? 80320 : occupancy==3072 ? 80000 : 79755;
+        if (capturedLeft.size()!=expected || capturedRight.size()!=expected) {
+            std::printf("clock correction count %zu != %zu\n", capturedLeft.size(), expected);
+            return 1;
+        }
+        for (size_t i=0;i<expected;++i)
+            if (capturedLeft[i]!=100 || capturedRight[i]!=-100) return 1;
+    }
+    std::puts("audio_output_test: PASS (int16 gain, odd/large buffers, chunk-independent cubic PCM)");
 	return 0;
 }
