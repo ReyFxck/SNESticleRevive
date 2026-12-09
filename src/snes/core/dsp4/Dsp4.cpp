@@ -442,8 +442,8 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 	// OP09 supplies an explicit viewport. Do not emit invisible OAM entries:
 	// X=256 wraps to the SNES special -256 OBJ position and still consumes
 	// sprite-evaluation capacity despite drawing nothing.
-	const int32_t left = std::max(0, s16(m.st[3]));
-	const int32_t right = std::min(256, s16(m.st[4]));
+	const int32_t left = std::max<int32_t>(0, s16(m.st[3]));
+	const int32_t right = std::min<int32_t>(256, s16(m.st[4]));
 	const int32_t top = s16(m.st[5]), bottom = s16(m.st[6]);
 	if(y <= clip && x + h > left && x < right && y + h > top && y <= bottom) {
 		int32_t sy[2], hi[2], count = 0;
