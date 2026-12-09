@@ -13,7 +13,7 @@
 struct Test {
  unsigned char ram[4096]={},rom[53248]={}; SNST011 ref; SNDSP3 hle;
  explicit Test(const char *path){unsigned char b[8192];FILE*f=fopen(path,"rb");assert(f);assert(fread(b,1,sizeof b,f)==sizeof b && fgetc(f)==EOF);fclose(f);memcpy(rom,b,6144);memcpy(rom+49152,b+6144,2048);assert(ref.Load(rom,sizeof rom));run();}
- void run(){ref.Run(ram,200000);}
+ void run(){ref.Run(ram,2000000);}
  void reset(){memset(ram,0,sizeof ram);ref.Reset();hle.Reset();run();}
  void check(){if(uint8_t(ref.GetState().sr>>8)!=hle.ReadStatus(0)){printf("status %x vs %x at pc %x\n",ref.GetState().sr>>8,hle.ReadStatus(0),ref.GetState().pc);abort();}}
  void w(unsigned v){check();ref.WritePort(ram,0,v);hle.WriteData(0,v);run();}
@@ -36,6 +36,34 @@ int main(int argc,char **argv){assert(argc==2);setbuf(stdout,nullptr);Test t(arg
    t.finish();
  }
  puts("coordinate stream 200 cases");
+ for(unsigned test=0;test<120;test++){
+   t.reset();unsigned w=8+rng()%56,h=8+rng()%56,x=rng()%w,y=rng()%h;
+   unsigned radius=3+rng()%9;
+   t.w(6);t.ww(w|(h<<8));t.w(0x3e);t.ww(x|(y<<8));t.rr();
+   t.w(0x1e);t.ww(radius<<8);
+   unsigned count=0;
+   while(t.rr()!=0xffff){t.w((rng()%7==0?128:0)|(rng()&127));t.w(rng()%8);++count;assert(count<=396);}
+   assert(count==3*radius*(radius+1));
+   t.ww((1+rng()%radius)<<8);
+   count=0;while(t.rr()!=0xffff){t.r();++count;assert(count<=396);}
+   t.finish();
+ }
+ puts("pathfinding 120 maps");
+ for(unsigned test=0;test<80;test++){
+   t.reset();unsigned w=8+rng()%56,h=8+rng()%56,x=rng()%w,y=rng()%h;
+   t.w(6);t.ww(w|(h<<8));t.w(0x3e);t.ww(x|(y<<8));t.rr();
+   for(unsigned pass=0;pass<3;pass++){
+     unsigned lo=pass?rng()%5+1:0,hi=lo+3+rng()%(9-lo);
+     t.w(0x1e);t.ww(lo|(hi<<8));
+     unsigned count=0;
+     while(t.rr()!=0xffff){t.w((rng()%5==0?128:0)|(rng()&127));t.w(rng()&255);++count;assert(count<=396);}
+     unsigned outlo=rng()%hi; t.ww(outlo|(hi<<8));
+     count=0;while(t.rr()!=0xffff){t.r();++count;assert(count<=396);}
+     t.finish();
+   }
+ }
+ puts("pathfinding 240 incremental maps");
+
 
  for(int i=0;i<100;i++){t.w(0x18);t.ww(2);for(int j=0;j<2;j++){for(int k=0;k<8;k++)t.w(rng()&255);for(int k=0;k<4;k++)t.rr();}t.finish();}
  puts("bitmap 200 blocks");

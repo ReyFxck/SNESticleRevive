@@ -52,12 +52,32 @@ int main(){
     assert(rr()==0xff00&&rr()==0x8000);idle();
     assert(c.RestoreState(snapshot.data(),snapshot.size()));
     assert(rr()==0xff00&&rr()==0x8000);idle();
+    // Original firmware trace, 16x16 board, odd-column origin, radius 3.
+    // Verify both complete streams and a restore in the middle of a cell.
+    c.Reset();w(6);ww(0x1010);w(0x3e);ww(0x0505);assert(rr()==0x55);idle();
+    w(0x1e);ww(0x0300);
+    uint32_t inputHash=2166136261u,outputHash=2166136261u;
+    auto add=[](uint32_t &h,unsigned b){h=(h^b)*16777619u;};
+    for(unsigned i=0;i<36;++i){
+        unsigned idx=rr();assert(c.ReadStatus(0)==0x84);
+        add(inputHash,idx&255);add(inputHash,idx>>8);
+        w(0);if(i==17){assert(c.SaveState(snapshot.data(),snapshot.size()));c.Reset();assert(c.RestoreState(snapshot.data(),snapshot.size()));}
+        w(1);
+    }
+    assert(rr()==0xffff&&c.ReadStatus(0)==0xc0&&inputHash==0xd7136bc1u);
+    ww(0x0300);
+    for(unsigned i=0;i<36;++i){
+        unsigned idx=rr();assert(c.ReadStatus(0)==0x84);
+        add(outputHash,idx&255);add(outputHash,idx>>8);
+        unsigned weight=r();add(outputHash,weight);assert(weight>=1&&weight<=3);
+    }
+    assert(rr()==0xffff&&outputHash==0x3fc872e5u);idle();
     // Invalid inputs and unknown commands fail boundedly instead of
     // pretending to have calculated a map or indexing beyond chip RAM.
     w(0x38);ww(513);idle();uint8_t op;
     assert(c.ConsumeUnsupported(op)&&op==0x38);
-    w(0x1e);idle();assert(c.ConsumeUnsupported(op)&&op==0x1e);
+    w(0x1e);ww(0xff00);idle();assert(c.ConsumeUnsupported(op)&&op==0x1e);
     assert(c.SaveState(snapshot.data(),snapshot.size()));snapshot[0]^=1;
     assert(!c.RestoreState(snapshot.data(),snapshot.size()));
-    puts("DSP-3 HLE: geometry, bitmap, streaming literal/LZ, status, data table and savestate PASS");
+    puts("DSP-3 HLE: geometry, bitmap, streaming literal/LZ, pathfinding, status, data table and savestate PASS");
 }

@@ -20,13 +20,17 @@ redistribution with credit. It is not a separate ROM file.
 | 2F | Hardware version | Implemented |
 | 02 | Coordinate list / clipping protocol | Tested for four list slots |
 | 10 | Coordinate-list initialization | Implemented |
-| 1E | Pathfinding | Not implemented |
+| 1E | Hexagonal pathfinding | Implemented, including incremental searches |
 
 Unknown commands or malformed compressed streams return to the command
 boundary and are reported by diagnostic builds. The backend is **not**
-a claim of full game compatibility yet. In particular, pathfinding is
-necessary to validate actual gameplay. No retail cartridge or physical
-PS2 was tested.
+a claim of full game compatibility yet. All documented commands now have
+a functional HLE path; no retail cartridge or physical PS2 was tested.
+The pathfinder uses six triangular local sectors and the original ordered
+relaxation (not Dijkstra). Supports radii up to 11, the capacity of the
+physical packed map. Radius 1 or 2 is bounded in HLE but not verified against
+firmware, which did not complete in the oracle instruction budget. Larger or
+invalid ranges are rejected instead of corrupting adjacent DSP state.
 
 The mapped DR/SR windows are banks 20–3F and A0–BF at 8000–BFFF and
 C000–FFFF respectively, as documented for the SHVC-1B3B-01 board.
@@ -34,7 +38,7 @@ The USF1 request bit and low/high byte transfer state are preserved.
 The streaming decoder holds bounded tables and a small bit reservoir,
 and produces one response at a time rather than allocating a
 decompressed buffer. Save states include the partially received word,
-decoder tables, remaining symbols and pending output in unused SRAM
+decoder tables, path costs, terrain flags, sector origins, remaining symbols and pending output in unused SRAM
 payload space; ordinary games keep their existing state layout.
 
 ## Tests
@@ -57,6 +61,11 @@ The additional coordinate-list protocol was derived from the original instructio
 trace, with 200 randomized origin/coordinate/list-slot cases, including rejected
 coordinates, initialization and the end marker. Full retail gameplay remains
 unverified; out-of-range list indices are rejected rather than emulating RAM corruption.
+Pathfinding passed 120 randomized complete maps (radii 3–11),
+240 incremental maps with independent input/output ranges, randomized
+terrain/cost bytes and wrapped board edges, checking every data/status byte.
+A firmware-free regression fixture compares both path streams to recorded
+hashes and resumes a partial cell from a save state.
 
 ## Sources
 

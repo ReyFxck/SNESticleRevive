@@ -17,7 +17,8 @@ class SNDSP3 : public ISNDSP {
         VersionInput, VersionOutput, DumpInput, DumpOutput,
         DecodeSymbols, DecodeCount, DecodeInput, DecodeOutput,
         ObjOriginX, ObjOriginY, ObjIndex, ObjX, ObjY, ObjFlag, ObjFirst, ObjSecond,
-        ObjCommit, ObjInit, StageCount
+        ObjCommit, ObjInit, PathRange, PathCell, PathTerrain, PathCost, PathEndInput,
+        PathOutputRange, PathOutputCell, PathWeight, PathEndOutput, StageCount
     };
     enum Phase : uint8_t { Symbol, SymbolExtra, Tree, TreeLengths, Branch, Leaf, OffsetFlag, Offset, PhaseCount };
     struct State {
@@ -29,6 +30,12 @@ class SNDSP3 : public ISNDSP {
         uint8_t stage, half, direction, byteIndex, phase, bits, code,
                 groups, branchIndex, offsetBits, unsupported, pendingUnsupported;
         uint16_t objX, objY, objDX, objDY, objAdjusted, objFlags;
+        // Six independent triangular sectors, 68 slots each (radius <= 11).
+        // Keep local cells rather than board indices: edges wrap, but the
+        // original chip keeps duplicate wrapped cells independent.
+        uint8_t pathCells[408], pathBlocked[408];
+        uint16_t pathOrigins[6];
+        uint8_t pathMin, pathMax, pathSector, pathRing, pathPos;
     };
     State s{};
     static constexpr unsigned Magic=0x33505344u; // DSP3
@@ -41,7 +48,7 @@ class SNDSP3 : public ISNDSP {
     void StageNext(Stage p) {s.stage=p;s.half=0;}
     void Finish() {StageNext(Idle);s.dr=0x80;}
     void Unsupported(uint8_t op) {s.unsupported=op;s.pendingUnsupported=1;Finish();}
-    bool IsByte() const {return s.stage==Idle || s.stage==Direction || s.stage==BitmapInput;}
+    bool IsByte() const {return s.stage==Idle || s.stage==Direction || s.stage==BitmapInput || s.stage==PathTerrain || s.stage==PathCost || s.stage==PathWeight;}
     bool Take(unsigned n,unsigned &v) {
         if(s.bits<n)return false;
         s.bits=uint8_t(s.bits-n);
@@ -111,6 +118,94 @@ class SNDSP3 : public ISNDSP {
                 s.plane[bit]|=uint8_t(((s.bitmap[row]>>bit)&1)<<(7-row));
         s.byteIndex=0;BitmapWord();
     }
+    static constexpr int PathLimit=11, PathSide=23, PathSlots=68;
+    static unsigned PathSlot(unsigned sector,unsigned ring,unsigned pos) {
+        return sector*PathSlots+ring*(ring-1)/2+pos;
+    }
+    static void AxialStep(int &x,int &y,unsigned dir,unsigned distance=1) {
+        static constexpr int dx[]={0,1,1,0,-1,-1},dy[]={-1,-1,0,1,1,0};
+        x+=dx[dir%6]*int(distance);y+=dy[dir%6]*int(distance);
+    }
+    void BoardStep(int &x,int &y,unsigned dir) const {
+        static constexpr int dx[]={0,1,1,0,-1,-1},dy[]={-1,-1,0,1,0,-1};
+        dir%=6;
+        if(x&1)y+=dx[dir]&1;
+        x+=dx[dir];y+=dy[dir];
+        if(x<0)x+=s.width;else if(x>=s.width)x-=s.width;
+        if(y<0)y+=s.height;else if(y>=s.height)y-=s.height;
+    }
+    unsigned CurrentPathSlot() const {return PathSlot(s.pathSector,s.pathRing,s.pathPos);}
+    void PathCoordinate(bool output) {
+        const unsigned first=output ? s.pathMin+1 : (s.pathMin?s.pathMin+3:1);
+        const unsigned radius=s.pathRing-first+(output||!s.pathMin?1:3);
+        int x=s.pathOrigins[s.pathSector]&255,y=s.pathOrigins[s.pathSector]>>8;
+        for(unsigned i=0;i<radius;++i)BoardStep(x,y,s.pathSector);
+        for(unsigned i=0;i<s.pathPos;++i)BoardStep(x,y,s.pathSector+2);
+        s.dr=CellOffset(s.width,unsigned(x),unsigned(y));
+        StageNext(output?PathOutputCell:PathCell);
+    }
+    void PathAdvance(bool output) {
+        if(++s.pathPos>=s.pathRing){
+            s.pathPos=0;
+            if(++s.pathRing>s.pathMax){
+                if(output){
+                    int x=s.pathOrigins[s.pathSector]&255,y=s.pathOrigins[s.pathSector]>>8;
+                    for(unsigned i=0;i<unsigned(s.pathMax-s.pathMin);++i)BoardStep(x,y,s.pathSector);
+                    s.pathOrigins[s.pathSector]=uint16_t(x|(y<<8));
+                }
+                s.pathRing=uint8_t(output?s.pathMin+1:(s.pathMin?s.pathMin+3:1));
+                if(++s.pathSector==6){s.dr=0xffff;StageNext(output?PathEndOutput:PathEndInput);return;}
+            }
+        }
+        PathCoordinate(output);
+    }
+    bool PathBegin(uint16_t range,bool output) {
+        s.pathMin=uint8_t(range);s.pathMax=uint8_t(range>>8);
+        const unsigned first=output?s.pathMin+1:(s.pathMin?s.pathMin+3:1);
+        if(!s.width||!s.height||s.pathMax>PathLimit||first>s.pathMax){Unsupported(0x1e);return false;}
+        s.pathSector=s.pathPos=0;s.pathRing=uint8_t(first);
+        PathCoordinate(output);return true;
+    }
+    void PathCompute() {
+        // The measured chip does a bounded, ordered relaxation, NOT a
+        // complete Dijkstra search. Sweep outward, backwards through each
+        // sector and ring. A decreased current cell restarts its neighborhood.
+        int16_t lookup[PathSide][PathSide];
+        memset(lookup,0xff,sizeof lookup);
+        for(unsigned d=0;d<6;++d)
+            for(unsigned r=1;r<=PathLimit;++r){
+                int x=0,y=0;AxialStep(x,y,d,r);
+                for(unsigned j=0;j<r;++j){
+                    lookup[y+PathLimit][x+PathLimit]=int16_t(PathSlot(d,r,j));
+                    AxialStep(x,y,d+2);
+                }
+            }
+        if(!s.pathMin)for(unsigned d=0;d<6;++d){
+            const unsigned i=PathSlot(d,1,0),cost=s.pathCells[i]&7;
+            if(cost)s.pathCells[i]=uint8_t(cost|(cost<<3));
+        }
+        const unsigned first=s.pathMin?s.pathMin+1:2;
+        for(unsigned r=first;r<s.pathMax;++r)
+            for(int d=5;d>=0;--d)
+                for(int j=int(r)-1;j>=0;--j){
+                    const unsigned i=PathSlot(unsigned(d),r,unsigned(j)),cost=s.pathCells[i]&7;
+                    if(!cost||s.pathBlocked[i])continue;
+                    int x=0,y=0;AxialStep(x,y,unsigned(d),r);AxialStep(x,y,unsigned(d)+2,unsigned(j));
+                    unsigned dir=0,left=6;
+                    while(left){
+                        int nx=x,ny=y;AxialStep(nx,ny,dir++%6);--left;
+                        if(nx<-PathLimit||nx>PathLimit||ny<-PathLimit||ny>PathLimit)continue;
+                        const int n=lookup[ny+PathLimit][nx+PathLimit];
+                        if(n<0)continue;
+                        const unsigned nc=s.pathCells[n]&7,cw=s.pathCells[i]>>3,nw=s.pathCells[n]>>3;
+                        if(!nc)continue;
+                        if(cw+nc<nw)s.pathCells[n]=uint8_t(nc|((cw+nc)<<3));
+                        else if(!s.pathBlocked[n]&&nw+cost<cw){
+                            s.pathCells[i]=uint8_t(cost|((nw+cost)<<3));left=5;
+                        }
+                    }
+                }
+    }
     void Complete() {
         const uint16_t word=s.dr;
         switch(s.stage) {
@@ -122,6 +217,7 @@ class SNDSP3 : public ISNDSP {
             case 0x06: StageNext(Grid);break;
             case 0x07: StageNext(Direction);break;
             case 0x18: StageNext(BitmapCount);break;
+            case 0x1e: StageNext(PathRange);break;
             case 0x38: StageNext(DecodeSymbols);break;
             case 0x3e: StageNext(Start);break;
             case 0x0f: StageNext(TestInput);break;
@@ -129,6 +225,25 @@ class SNDSP3 : public ISNDSP {
             case 0x2f: StageNext(VersionInput);break;
             default: if(uint8_t(word)==0x80)Finish();else Unsupported(uint8_t(word));break;
             } break;
+        case PathRange:PathBegin(word,false);break;
+        case PathCell:s.dr=0;StageNext(PathTerrain);break;
+        case PathTerrain: {
+            const unsigned i=CurrentPathSlot();
+            s.pathBlocked[i]=(word&0x80)?1:0;
+            if(!(i&1))s.pathCells[i]=s.pathCells[i+1]=0xf8;
+            StageNext(PathCost);break;
+        }
+        case PathCost:
+            if(!(word&0x80))s.pathCells[CurrentPathSlot()]|=uint8_t(word);
+            PathAdvance(false);break;
+        case PathEndInput:PathCompute();s.dr=0;StageNext(PathOutputRange);break;
+        case PathOutputRange:PathBegin(word,true);break;
+        case PathOutputCell: {
+            const unsigned w=s.pathCells[CurrentPathSlot()]>>3;
+            s.dr=w==31?0xff:uint16_t(w);StageNext(PathWeight);break;
+        }
+        case PathWeight:PathAdvance(true);break;
+        case PathEndOutput:Finish();break;
         case ObjInit:
             // Initialization stream is terminated by the high bit.
             if(word&0x8000)Finish();
@@ -168,7 +283,7 @@ class SNDSP3 : public ISNDSP {
             StageNext(ObjIndex);break;
         case Grid:s.width=word&255;s.height=word>>8;Finish();break;
         case Cell:case Start:
-            if(s.stage==Start)s.start=word;
+            if(s.stage==Start){s.start=word;for(auto &p:s.pathOrigins)p=word;}
             s.dr=CellOffset(s.width,word&255,word>>8);
             StageNext(TestOutput);break;
         case Direction:s.direction=uint8_t(word);StageNext(Adjacent);break;
@@ -232,7 +347,7 @@ public:
     void Reset() override {memset(&s,0,sizeof(s));s.magic=Magic;Finish();}
     Uint8 ReadStatus(Uint32) override {
         const bool objFlag=(s.stage==ObjY || s.stage==ObjFlag || s.stage==ObjFirst || s.stage==ObjIndex) && (s.objFlags&0x8000);
-        return uint8_t(0x80|(IsByte()?4:0)|(s.half?0x10:0)|((s.stage==DecodeInput || objFlag)?0x40:0));
+        return uint8_t(0x80|(IsByte()?4:0)|(s.half?0x10:0)|((s.stage==DecodeInput || s.stage==PathOutputRange || objFlag)?0x40:0));
     }
     Uint8 ReadData(Uint32) override {
         const uint8_t out=uint8_t(s.dr>>(s.half?8:0));Transfer();return out;
@@ -256,6 +371,13 @@ public:
            v.byteIndex>8||v.bits>31||v.phase>=PhaseCount||v.code>3||v.numSymbols>512||
            v.numDecoded>v.numSymbols||v.groups>8||v.branchIndex>8||v.dumpIndex>1024||
            v.offsetBits>12||v.pendingUnsupported>1)return false;
+        if(v.stage>=PathCell&&v.stage<=PathEndOutput&&v.stage!=PathOutputRange){
+            const bool output=v.stage>=PathOutputCell;
+            const bool end=v.stage==PathEndInput||v.stage==PathEndOutput;
+            const unsigned first=output?v.pathMin+1:(v.pathMin?v.pathMin+3:1);
+            if(v.pathMax>PathLimit||first>v.pathMax||v.pathRing<first||v.pathRing>v.pathMax||
+               v.pathSector>(end?6:5)||v.pathPos>=v.pathRing||!v.width||!v.height)return false;
+        }
         if(v.stage==BitmapInput&&v.byteIndex>=8)return false;
         if(v.stage==BitmapOutput&&(v.byteIndex<2||v.byteIndex>8||(v.byteIndex&1)||!v.remaining))return false;
         if(v.stage==DumpOutput&&v.dumpIndex>=1024)return false;
