@@ -690,8 +690,17 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 		case 227:
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_RAM | SNROM_FLAG_GAMEBOY;
 			break;
-		case 246:
-			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_DSP2;
+		case 0xF6:
+			// SETA uPD96050 carts: 8 Mbit racing / 4 Mbit shogi.
+			// Both have 4 KiB of battery-backed data RAM inside the chip.
+			m_Flags = SNROM_FLAG_ROM | SNROM_FLAG_SAVERAM |
+			    (pCartInfo->RomSize == 0x09 ? SNROM_FLAG_ST011 : SNROM_FLAG_ST010);
+			m_uSRAMSize = 32; // kilobits, irrespective of the header RAM field
+			break;
+		case 0xF5:
+			// Extended chipset byte at FFBF distinguishes ST018 from SPC7110.
+			if (((const Uint8 *)pCartInfo)[-1] == 0x02)
+				m_Flags = SNROM_FLAG_ROM | SNROM_FLAG_SAVERAM | SNROM_FLAG_ST018;
 			break;
 		}
 

@@ -758,9 +758,10 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 			/* NoMAD1 decodes SRAM through the complete cartridge banks regardless
 			   of ROM size. Keep the legacy small-LoROM full-bank behavior as a
 			   separate compatibility path for ordinary cartridges. */
-			if ((uFlags & SNROM_FLAG_NOMAD1) ||
-			    (m_pRom->GetSRAMBytes() > 0 &&
-			     m_pRom->GetBytes() < 0x200000u))
+			if (!(uFlags & (SNROM_FLAG_ST010 | SNROM_FLAG_ST011)) &&
+			    ((uFlags & SNROM_FLAG_NOMAD1) ||
+			     (m_pRom->GetSRAMBytes() > 0 &&
+			      m_pRom->GetBytes() < 0x200000u)))
 				MapMem(_SnesMemMap_LoRom_SRAMFullHigh);
 
 #if SNES_DSP1
@@ -785,6 +786,26 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 				m_pDsp = &m_DSP4;
 			}
 #endif
+            if (uFlags & SNROM_FLAG_ST010)
+            {
+                // The PCB selects the chip port in $60-$67/$E0-$E7:0000-3FFF
+                // and its 4 KiB RAM mirrored in $68-$6F/$E8-$EF:0000-7FFF.
+                // Install full page ranges (not the generic SRAM fast path).
+                for (Uint32 bank=0x60; bank<=0x6f; ++bank)
+                    for (Uint32 mirror=0; mirror<2; ++mirror) {
+                        const Uint32 base=(bank | (mirror ? 0x80u : 0u)) << 16;
+                        const bool ram=bank>=0x68;
+                        const Uint32 size=ram ? 0x8000u : 0x4000u;
+                        SNCPUSetMemSpeed(&m_Cpu,base,size,SNCPU_CYCLE_SLOW);
+                        SNCPUSetTrap(&m_Cpu,base,size,ram ? ReadST010 : ReadST010Port,
+                                      ram ? WriteST010 : WriteST010Port);
+                    }
+                // No conventional LoROM SRAM window on this PCB.
+                for (Uint32 bank=0x70; bank<=0x7d; ++bank)
+                    SNCPUSetTrap(&m_Cpu,bank<<16,0x8000,ReadMem,WriteMem);
+                for (Uint32 bank=0xf0; bank<=0xff; ++bank)
+                    SNCPUSetTrap(&m_Cpu,bank<<16,0x8000,ReadMem,WriteMem);
+            }
 			if (uFlags & SNROM_FLAG_OBC1) { MapMem(_SnesMemMap_OBC1); }
 			if (uFlags & SNROM_FLAG_CX4)
 			{

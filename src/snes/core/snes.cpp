@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include "types.h"
 #include "snes.h"
+#include "snst010.h"
 extern "C" {
 #include "sncpu_c.h"
 }
@@ -1957,6 +1958,41 @@ void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	pSnes->RefreshSCPUIRQ();
 }
 
+// The ST010 shares battery-backed RAM with the SNES. Only this cart
+// installs these callbacks; no guest cycles or traps change for other carts.
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadST010(SNCpuT *pCpu, Uint32 uAddr)
+{
+    SnesSystem *s = (SnesSystem *)pCpu->pUserData;
+    return s->m_SRam[uAddr & (SNST010::RamBytes-1)];
+}
+void SNCPU_TRAPFUNC SnesSystem::WriteST010(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
+{
+    SnesSystem *s = (SnesSystem *)pCpu->pUserData;
+    const bool handled = SNST010::Write(s->m_SRam,uAddr,uData);
+#if SNDBG_LOG
+    if (!handled) {
+        const Uint8 op=s->m_SRam[SNST010::Command];
+        const Uint32 bit=1u << (op < 31 ? op : 31);
+        if (!(s->m_ST010Unimplemented & bit)) {
+            s->m_ST010Unimplemented |= bit;
+            DLog("[st010] unimplemented op=%02X", (unsigned)op);
+        }
+    }
+#else
+    (void)handled;
+#endif
+}
+Uint8 SNCPU_TRAPFUNC SnesSystem::ReadST010Port(SNCpuT *pCpu, Uint32)
+{
+    // HLE idle/ready response; raw uPD96050 firmware ports not implemented.
+    (void)pCpu;
+    return 0x80;
+}
+void SNCPU_TRAPFUNC SnesSystem::WriteST010Port(SNCpuT *, Uint32, Uint8)
+{
+    // HLE has no firmware data-register transfer.
+}
+
 Uint8 SNCPU_TRAPFUNC SnesSystem::ReadOBC1(SNCpuT *pCpu, Uint32 uAddr)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
@@ -2206,6 +2242,9 @@ void SnesSystem::SetRom(class Emu::Rom *pRom)
 
 void SnesSystem::SetSnesRom(SnesRom *pRom)
 {
+#if SNDBG_LOG
+    m_ST010Unimplemented = 0;
+#endif
 #if SNDBG_LOG
 	SnesDbgResetSession();
 	m_GSU.ClearDiagWindow();

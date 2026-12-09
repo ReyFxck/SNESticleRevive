@@ -248,6 +248,9 @@ jobs:
       - name: Verify self-contained DSP-4 HLE and address map
         run: bash tools/dsp4test/test.sh
 
+      - name: Verify ST010 hardware command HLE
+        run: bash tools/st010test/test.sh
+
       - name: Verify integrated portable ROM Lab
         run: |
           bash tools/romlab/build.sh

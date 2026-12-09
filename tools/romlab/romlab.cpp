@@ -781,6 +781,58 @@ static std::vector<uint8_t> BuildSelfTestRom()
     return rom;
 }
 
+static bool CheckST010Bus()
+{
+    auto image=BuildSelfTestRom();
+    image.resize(0x100000,0);
+    auto *header=(SNRomInfoT *)&image[0x7fc0];
+    memset(header->Title,' ',sizeof(header->Title));
+    memcpy(header->Title,"ST010 TEST",10);
+    header->RomType=0xf6; header->RomSize=0x0a; header->SRAMSize=0;
+    image[0x7fbf]=1; image[0x80000]=0x9d;
+    CMemFileIO file;
+    file.Open(image.data(),(Uint32)image.size());
+    SnesRom rom;
+    if(rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE ||
+       !(rom.m_Flags & SNROM_FLAG_ST010) ||
+       (rom.m_Flags & SNROM_FLAG_DSP2) || rom.GetSRAMBytes()!=4096) return false;
+    SnesSystem system;
+    system.SetSnesRom(&rom); system.Reset();
+    SNCpuT *cpu=system.GetCpu();
+    // RAM is mirrored throughout all physical windows; the port is separate.
+    SNCPUWrite8(cpu,0x680000,0xfd); SNCPUWrite8(cpu,0xe81001,0xff);
+    SNCPUWrite8(cpu,0x6f0002,7); SNCPUWrite8(cpu,0xef7003,0);
+    SNCPUWrite8(cpu,0xe70000,0x01);
+    if(SNCPURead8(cpu,0x600000)!=0x80 || SNCPURead8(cpu,0xe80000)!=0xfd) return false;
+    SNCPUWrite8(cpu,0x680020,6);
+    if(SNCPURead8(cpu,0xef7020)!=6 || SNCPURead8(cpu,0x680010)!=0) return false;
+    auto saved=std::make_unique<SnesStateT>();
+    system.SaveState(saved.get());
+    auto multiply=[&]() {
+        SNCPUWrite8(cpu,0xef7021,0x80);
+        return SNCPURead8(cpu,0xe80010)==0xd6 && SNCPURead8(cpu,0x680011)==0xff &&
+               SNCPURead8(cpu,0x680012)==0xff && SNCPURead8(cpu,0x680013)==0xff &&
+               SNCPURead8(cpu,0x680021)==0;
+    };
+    if(!multiply() || !system.RestoreState(saved.get()) || !multiply()) return false;
+    // ROM at the high half is not hidden by the generic SRAM overlay.
+    SNCPUWrite8(cpu,0x708000,0x32);
+    if(SNCPURead8(cpu,0x708000)!=0x9d || SNCPURead8(cpu,0x680000)!=0xfd) return false;
+    // ST011 and ST018 are recognized, never dispatched to the racing HLE.
+    image.resize(0x80000); header=(SNRomInfoT *)&image[0x7fc0];
+    header->RomSize=9;
+    CMemFileIO file2; file2.Open(image.data(),(Uint32)image.size());
+    SnesRom st011;
+    if(st011.LoadRom(&file2)!=Emu::Rom::LOADERROR_NONE ||
+       !(st011.m_Flags & SNROM_FLAG_ST011) || (st011.m_Flags & SNROM_FLAG_ST010)) return false;
+    header->RomType=0xf5; image[0x7fbf]=2;
+    CMemFileIO file3; file3.Open(image.data(),(Uint32)image.size());
+    SnesRom st018;
+    if(st018.LoadRom(&file3)!=Emu::Rom::LOADERROR_NONE ||
+       !(st018.m_Flags & SNROM_FLAG_ST018)) return false;
+    return true;
+}
+
 static bool CheckDSP4Bus()
 {
     // The synthetic cart deliberately selects the real DSP-4 map. No
@@ -2127,6 +2179,8 @@ static bool CheckActiveSCPUPollDifferential()
 
 static int SelfTestCommand()
 {
+    if (!CheckST010Bus()) { fprintf(stderr, "ST010 bus integration failed\n"); return 1; }
+    puts("ST010 cartridge detection, bus mirrors and savestate: PASS");
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;

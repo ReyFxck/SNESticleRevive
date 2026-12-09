@@ -542,6 +542,10 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
 #if SNDBG_LOG
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP4))
         DLog("[dsp4-load] backend=hle firmware=none game=%s", pFileName);
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_ST010))
+        DLog("[st010-load] backend=partial-hle firmware=none game=%s", pFileName);
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & (SNROM_FLAG_ST011 | SNROM_FLAG_ST018)))
+        DLog("[seta-load] backend=unsupported game=%s", pFileName);
 #endif
 
     if (pSystem == _pNes && !_pNes->IsRomReady())

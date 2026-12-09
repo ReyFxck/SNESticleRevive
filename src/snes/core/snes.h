@@ -176,6 +176,13 @@ private:
 	static void SNCPU_TRAPFUNC  WriteSRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC ReadDSP1(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
+    static Uint8 SNCPU_TRAPFUNC ReadST010(SNCpuT *pCpu, Uint32 uAddr);
+    static void SNCPU_TRAPFUNC WriteST010(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
+    static Uint8 SNCPU_TRAPFUNC ReadST010Port(SNCpuT *pCpu, Uint32 uAddr);
+    static void SNCPU_TRAPFUNC WriteST010Port(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
+#if SNDBG_LOG
+    Uint32 m_ST010Unimplemented;
+#endif
 	static Uint8 SNCPU_TRAPFUNC ReadOBC1(SNCpuT *pCpu, Uint32 uAddr);
 	static void SNCPU_TRAPFUNC  WriteOBC1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData);
 	static Uint8 SNCPU_TRAPFUNC ReadCX4(SNCpuT *pCpu, Uint32 uAddr);
