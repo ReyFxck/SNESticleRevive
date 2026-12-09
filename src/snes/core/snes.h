@@ -27,6 +27,7 @@ extern "C" {
 
 #include "sndsp1.h"
 #include "sndsp2.h"
+#include "sndsp3.h"
 #include "sndsp4.h"
 #include "snobc1.h"
 #include "sncx4.h"
@@ -96,6 +97,7 @@ private:
 #if SNES_DSP1
 	SNDSP1		m_DSP1;
 	SNDSP2		m_DSP2;
+    SNDSP3 m_DSP3;
 	// DSP-4 (Top Gear 3000), self-contained HLE.
 	SNDSP4		m_DSP4;
 #endif

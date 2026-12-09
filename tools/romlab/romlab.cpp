@@ -877,6 +877,49 @@ static bool CheckST010Bus()
     return true;
 }
 
+static bool CheckDSP3Bus()
+{
+    auto image=BuildSelfTestRom();
+    image.resize(0x100000,0);
+    image[0]=0xa6;
+    auto *header=(SNRomInfoT *)&image[0x7fc0];
+    memset(header->Title,' ',sizeof(header->Title));
+    const unsigned char title[]={'S','D',0xb6,0xde,0xdd,0xc0,0xde,0xd1,'G','X'};
+    memcpy(header->Title,title,sizeof(title));
+    header->RomType=5;header->RomSize=10;header->SRAMSize=3;
+    CMemFileIO file;file.Open(image.data(),(Uint32)image.size());
+    SnesRom rom;
+    if(rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE ||
+       !(rom.m_Flags&SNROM_FLAG_DSP3) || (rom.m_Flags&SNROM_FLAG_DSP1)) return false;
+    SnesSystem system;
+    system.SetSnesRom(&rom);system.Reset();
+    SNCpuT *cpu=system.GetCpu();
+    auto w=[&](unsigned n){SNCPUWrite8(cpu,0x208000,Uint8(n));};
+    auto ww=[&](unsigned n){w(n);SNCPUWrite8(cpu,0xbfbfff,Uint8(n>>8));};
+    auto r=[&](){return unsigned(SNCPURead8(cpu,0xa08000));};
+    auto sr=[&](){return SNCPURead8(cpu,0x3fffff);};
+    if(sr()!=0x84 || SNCPURead8(cpu,0xc08000)!=0xa6) return false;
+    SNCPUWrite8(cpu,0xa0c000,0x27);if(sr()!=0x84)return false;
+    w(0x38);ww(2);ww(2);
+    if(sr()!=0xc0)return false;
+    ww(0x0828);w(1);
+    if(sr()!=0xd0)return false;
+    auto saved=std::make_unique<SnesStateT>();
+    system.GetSRAM()[7]=0x62;system.SaveState(saved.get());
+    auto finish=[&](){
+        w(0);
+        return sr()==0x80&&r()==0x41&&sr()==0x90&&r()==0&&
+               r()==0x42&&r()==0&&sr()==0x84;
+    };
+    if(!finish() || !system.RestoreState(saved.get()) || system.GetSRAM()[7]!=0x62 ||
+       !finish()) return false;
+    saved->SRam[SNStateDSP3Offset]^=1;
+    if(system.RestoreState(saved.get()))return false;
+    system.SoftReset();if(sr()!=0x84)return false;
+    system.SetSnesRom(NULL);
+    return true;
+}
+
 static bool CheckDSP4Bus()
 {
     // The synthetic cart deliberately selects the real DSP-4 map. No
@@ -2225,6 +2268,8 @@ static int SelfTestCommand()
 {
     if (!CheckST010Bus()) { fprintf(stderr, "ST010 bus integration failed\n"); return 1; }
     puts("SETA/ST010/ST011/ST018 cartridge detection, bus mirrors and savestate: PASS");
+    if (!CheckDSP3Bus()) { fprintf(stderr, "DSP-3 bus integration failed\n"); return 1; }
+    puts("DSP-3 cartridge detection, stream, map and savestate: PASS");
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;

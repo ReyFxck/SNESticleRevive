@@ -1917,6 +1917,11 @@ void SNCPU_TRAPFUNC SnesSystem::WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 #endif
 		pSnes->m_pDsp->WriteData(uAddr, uData);
 #if SNDBG_LOG
+        if(pSnes->m_pDsp==&pSnes->m_DSP3) {
+            Uint8 op;
+            if(pSnes->m_DSP3.ConsumeUnsupported(op)) DLog("[dsp3] unsupported or invalid command %02X",(unsigned)op);
+        }
+
         if (sample) {
             g_TmgDSP4Ticks += Uint32(ProfCtrGetCycle() - start);
             ++g_TmgDSP4Samples;
@@ -2243,6 +2248,7 @@ void SnesSystem::SoftReset()
     if(m_ST011.Ready()) m_ST011.Reset();
     if(m_ST018.Ready()) m_ST018.Reset();
 	if (m_pDsp == &m_DSP4) m_DSP4.Reset();
+    if (m_pDsp == &m_DSP3) m_DSP3.Reset();
 	// reset cpu
 	SNCPUReset(&m_Cpu, false);
 	SNSPCReset(&m_Spc, false);
@@ -2283,6 +2289,7 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 #ifdef SNES_DSP1
 	m_pDsp = NULL;
 	m_DSP4.Reset();
+    m_DSP3.Reset();
 	m_DSP1.SetTargetYSubtract(FALSE);
 	m_DSP1.SetOriginalDistanceBug(FALSE);
 #endif

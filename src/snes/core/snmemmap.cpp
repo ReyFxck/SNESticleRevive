@@ -767,16 +767,18 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 #if SNES_DSP1
 			if (uFlags & SNROM_FLAG_DSP1) { MapMem(_SnesMemMap_LoRom_DSP1); m_pDsp = &m_DSP1; }
 			if (uFlags & SNROM_FLAG_DSP2) { MapMem(_SnesMemMap_LoRom_DSP1); m_pDsp = &m_DSP2; }
-			// DSP-3 (SD Gundam GX): ainda SEM HLE proprio.  Mapeia a
-			// regiao do DSP, mas m_pDsp fica NULL -> a guarda anti-crash
-			// em ReadDSP1/WriteDSP1 mantem o emulador estavel (status
-			// "pronto", dados 0).  O jogo nao renderiza certo, mas nao
-			// trava.  (Sem dependencia de firmware externo.)
-			if (uFlags & SNROM_FLAG_DSP3)
-			{
-				MapMem(_SnesMemMap_LoRom_DSP1);
-				// m_pDsp permanece NULL (inerte)
-			}
+            // DSP-3 PCB: $20-$3F/$A0-$BF:8000-BFFF DR, C000-FFFF SR.
+            // Do not inherit the DSP1-specific $C0-$CF HDMA aliases.
+            if (uFlags & SNROM_FLAG_DSP3)
+            {
+                for(Uint32 bank=0x20;bank<=0x3f;++bank)
+                    for(unsigned mirror=0;mirror<2;++mirror) {
+                        const Uint32 base=((bank|(mirror?0x80u:0u))<<16)|0x8000u;
+                        SNCPUSetMemSpeed(&m_Cpu,base,0x8000,SNCPU_CYCLE_FAST);
+                        SNCPUSetTrap(&m_Cpu,base,0x8000,ReadDSP1,WriteDSP1);
+                    }
+                m_pDsp=&m_DSP3;
+            }
 			// DSP-4 (Top Gear 3000): HLE self-contained -- NAO precisa de
 			// firmware.  O chip esta sempre disponivel, entao a regiao do
 			// DSP e' sempre mapeada e m_pDsp aponta para o HLE.

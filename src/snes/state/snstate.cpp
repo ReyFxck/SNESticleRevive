@@ -84,7 +84,13 @@ void SnesSystem::SaveState(SnesStateT *pState)
 			m_DSP4.SaveState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes);
 		}
 	}
-	else if(m_ST018.Ready()) {
+	else if(m_pDsp==&m_DSP3) {
+        if(m_uSramSize<=SNStateDSP3Offset) {
+            memcpy(pState->SRam,m_SRam,SNStateDSP3Offset);
+            m_DSP3.SaveState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes);
+        }
+    }
+    else if(m_ST018.Ready()) {
         constexpr size_t offset=SNES_SRAMSIZE-32768;
         static_assert(sizeof(SNST018::State)<=32768,"ST018 state fits reserved SRAM tail");
         if(m_uSramSize<=offset) {
@@ -123,6 +129,8 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	     !m_DSP4.RestoreState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes)))
 		return FALSE;
 
+    if(m_pDsp==&m_DSP3 && (m_uSramSize>SNStateDSP3Offset ||
+       !m_DSP3.RestoreState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes))) return FALSE;
     if(m_ST018.Ready()) {
         constexpr size_t offset=SNES_SRAMSIZE-32768;
         if(m_uSramSize>offset) return FALSE;
@@ -188,6 +196,7 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	memcpy(m_Ram, pState->Ram, sizeof(m_Ram));
 	memcpy(m_SRam, pState->SRam,
 	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset :
+           m_pDsp == &m_DSP3 ? SNStateDSP3Offset :
            m_ST011.Ready() ? SNST011::RamBytes :
            m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam));
 	if (m_bSA1)

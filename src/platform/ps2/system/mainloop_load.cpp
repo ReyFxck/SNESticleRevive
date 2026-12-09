@@ -566,6 +566,8 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
     }
 
 #if SNDBG_LOG
+    if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP3))
+        DLog("[dsp3-load] backend=command-hle firmware=none game=%s", pFileName);
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP4))
         DLog("[dsp4-load] backend=hle firmware=none game=%s", pFileName);
     if (pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_ST010))
