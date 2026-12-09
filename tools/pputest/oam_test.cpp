@@ -54,7 +54,7 @@ public:
 	Uint32 uLastCGRAMAddress;
 	Uint16 uLastCGRAMData;
 	Uint16 uInternalOAMAddress;
-	Uint8 uInternalCGRAMAddress;
+	Uint16 uInternalCGRAMAddress;
 
 	TestRender()
 	{
@@ -89,7 +89,7 @@ public:
 	{
 		return uInternalOAMAddress;
 	}
-	Uint8 GetInternalCGRAMAddress(Uint32, Uint32)
+	Uint16 GetInternalCGRAMAddress(Uint32, Uint32)
 	{
 		return uInternalCGRAMAddress;
 	}
@@ -359,6 +359,21 @@ static void CheckActiveDisplayMemoryPorts()
 	Check("active CGRAM redirected value", ppu.GetCG(5), 0x1278);
 	Check("active CGRAM requested address untouched", ppu.GetCG(2), 0x0000);
 	Check("active CGRAM address advances", ppu.GetRegs()->cgadd.w, 6);
+
+	// Missing palette-bus data is distinct from a known backdrop index.
+	render.uInternalCGRAMAddress = 0xffff;
+	ppu.Write8(0x2121, 0x04);
+	ppu.WriteTimed(0x2122, 0xab, 1, 500);
+	ppu.WriteTimed(0x2122, 0x23, 1, 500);
+	Check("unknown active CGRAM uses requested address", ppu.GetCG(4), 0x23ab);
+	Check("unknown active CGRAM preserves backdrop", ppu.GetCG(0), 0);
+	ppu.Write8(0x2121, 0x04);
+	Check("unknown active CGRAM read low", ppu.ReadTimed(0x213B, 0, FALSE, 1, 500), 0xab);
+	render.uInternalCGRAMAddress = 0;
+	ppu.Write8(0x2121, 0x06);
+	ppu.WriteTimed(0x2122, 0x01, 1, 500);
+	ppu.WriteTimed(0x2122, 0x02, 1, 500);
+	Check("known zero CGRAM index still redirects", ppu.GetCG(0), 0x0201);
 
 	/* H<88 is an allowed CGRAM access window and therefore uses CGADD. */
 	ppu.Write8(0x2121, 0x03);

@@ -47,9 +47,9 @@ public:
 	{
 		(void)uLine; (void)uHClock; return 0xFFFF;
 	}
-	virtual Uint8 GetInternalCGRAMAddress(Uint32 uLine, Uint32 uHClock)
+	virtual Uint16 GetInternalCGRAMAddress(Uint32 uLine, Uint32 uHClock)
 	{
-		(void)uLine; (void)uHClock; return 0;
+		(void)uLine; (void)uHClock; return 0xFFFF;
 	}
 };
 

@@ -175,6 +175,31 @@ int main() {
 		expect(table[0] == 0xaaa8 && table[1] == 0x2aaa && table[2] == 0,
 		       "06: rejected pair must not consume high-table entries");
 	}
+	{
+		// Completely offscreen sprites must not occupy an OAM slot.
+		// A partially visible 16px sprite at the edge must still be emitted.
+		Dsp4 chip;
+		auto words = [&](std::initializer_list<uint16_t> v) {
+			for(auto w : v) put(chip, w);
+		};
+		words({0x03, 5, 11, 0, 0, 0});
+		for(int i=0;i<3;++i) get(chip);
+		words({0x09,128,128,0,0,256,4,220,48,
+		       0x9000,0,0,0,0,0,0x4000,0});
+		expect(get(chip) == 0, "09: viewport fixture view");
+		words({0,0x1000,0x2000,0,128});
+		expect(get(chip) == 0, "09: fully offscreen right edge rejected");
+		words({0x2000,0, uint16_t(-144)});
+		expect(get(chip) == 0, "09: fully offscreen left edge rejected");
+		words({0x2000,uint16_t(-150),0});
+		expect(get(chip) == 0, "09: fully offscreen top rejected");
+		words({0x2000,0,127});
+		expect(get(chip) == 1 && get(chip) == 0x80ff &&
+		       get(chip) == 0x3000 && get(chip) == 0, "09: partial right edge stays visible");
+		words({0,0x8000,0x06});
+		expect(get(chip) == 8, "06: only visible sprite uses OAM slot");
+		for(int i=1;i<16;++i) get(chip);
+	}
 	std::printf("%s\n", failures ? "dsp4: FAILED" : "dsp4: ok");
 	return failures ? 1 : 0;
 }

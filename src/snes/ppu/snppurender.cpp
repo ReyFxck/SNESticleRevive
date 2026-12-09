@@ -290,18 +290,17 @@ void SnesPPURender::RenderLine(Int32 iLine)
 			break;
 
 		}
-		m_iLastRenderedLine = iLine;
 	}
 }
 
-Uint8 SnesPPURender::GetInternalCGRAMAddress(Uint32 uLine, Uint32 uHClock)
+Uint16 SnesPPURender::GetInternalCGRAMAddress(Uint32 uLine, Uint32 uHClock)
 {
 	/* Revive renders a whole scanline at once, but its 8-bit main buffer keeps
 	   the actual CGRAM index selected for every output pixel.  After SyncPPU()
 	   this is a substantially better model of the live palette bus than using
 	   the CPU CGADD register (and costs no per-pixel side buffer). */
 	if (!m_pRenderInfo || m_iLastRenderedLine != (Int32)uLine)
-		return 0;
+		return 0xFFFF;
 
 	Int32 iX = (Int32)(uHClock >> 2) - 22;
 	if (iX < 0) iX = 0;
@@ -559,6 +558,7 @@ static Bool bPrint = TRUE;
 
 		// render line
 		RenderLine8(iLine, pRenderInfo);
+		m_iLastRenderedLine = iLine;
 
 #if CODE_PLATFORM == CODE_PS2
         /* Palette entry zero is the real backdrop, not transparent RGB.
@@ -732,6 +732,7 @@ static Bool bPrint = TRUE;
 		}
 		else if (bPseudoHiresSimple)
 		{
+			m_iLastRenderedLine = -1; // indexed data is replaced by a transient CLUT
 			Uint16 PseudoCGRAM[256] _ALIGN(16);
 			Int32 i;
 			_SnesPPUBuildPseudoHiresLine(

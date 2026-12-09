@@ -439,9 +439,15 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
         else if(y <= clip && y + h > clip) ++debug.vehicleExtraMask;
     }
 #endif
-	if(y <= clip && x + h > 0 && x <= 256) {
+	// OP09 supplies an explicit viewport. Do not emit invisible OAM entries:
+	// X=256 wraps to the SNES special -256 OBJ position and still consumes
+	// sprite-evaluation capacity despite drawing nothing.
+	const int32_t left = std::max(0, s16(m.st[3]));
+	const int32_t right = std::min(256, s16(m.st[4]));
+	const int32_t top = s16(m.st[5]), bottom = s16(m.st[6]);
+	if(y <= clip && x + h > left && x < right && y + h > top && y <= bottom) {
 		int32_t sy[2], hi[2], count = 0;
-		if(y + h > clip) {
+		if(y + h > clip && clip + h > top && clip <= bottom) {
 			sy[count] = clip, hi[count++] = 0x00ee;
 #if defined(SNDBG_LOG) && SNDBG_LOG
 			++debug.spriteMaskCandidates;
@@ -459,10 +465,11 @@ void Dsp4::entry(int32_t x, int32_t y, int32_t clip, bool big, int32_t attr, int
 				if(m.lines[i] + charge > 33) return false;
 			return true;
 		};
-		const bool fits = count == 1 ? fitsRange(y, y + h, tiles) :
+		const bool fits = m.spriteCount + count <= 128 &&
+			(count == 1 ? fitsRange(y, y + h, tiles) :
 			(fitsRange(y, clip, tiles) &&
 			 fitsRange(clip, y + h, 2 * tiles) &&
-			 fitsRange(y + h, clip + h, tiles));
+			 fitsRange(y + h, clip + h, tiles)));
 #if defined(SNDBG_LOG) && SNDBG_LOG
 		if(!fits) {
             ++debug.spriteBudgetRejected;

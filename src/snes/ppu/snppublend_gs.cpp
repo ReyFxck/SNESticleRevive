@@ -88,7 +88,7 @@ struct SNPPUGSDiagT
 	Uint32 FixedSubLines;
 	Uint32 StageMismatch;
     // Sparse samples of finalized RGB, separate from DMA staging checks.
-    Uint32 PixelSamples, PixelMismatch, BackdropSamples, BackdropBlue, BlueSamples, BackdropLutRepairs;
+    Uint32 PixelSamples, PixelMismatch, BackdropSamples, BackdropBlue, BlueSamples, BackdropLutRepairs, BackdropDarkBlue;
     Uint32 SampleLine, SampleX, SampleIndices, SampleFlags;
     Uint32 SamplePalette0, SampleFixed, SampleExpected, SampleOutput;
 	Uint32 SourceHash;
@@ -364,7 +364,7 @@ void SNPPUBlendGS::End()
 			(unsigned)_SNPPUGSDiag.KickCycles,
 			(unsigned)_SNPPUGSDiag.SyncCalls,
             (unsigned)_SNPPUGSDiag.DimDirectLines);
-        DLog("[snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=%u/%u/%u/%u/%u lut-repairs=%u example y/x=%u/%u main/sub=%02X/%02X flags=%02X pal0/fixed/expected/output=%08X/%08X/%08X/%08X",
+        DLog("[snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=%u/%u/%u/%u/%u lut-repairs=%u example y/x=%u/%u main/sub=%02X/%02X flags=%02X pal0/fixed/expected/output=%08X/%08X/%08X/%08X dark-backdrop-blue=%u",
             (unsigned)_SNPPUGSDiag.PixelSamples, (unsigned)_SNPPUGSDiag.PixelMismatch,
             (unsigned)_SNPPUGSDiag.BackdropSamples, (unsigned)_SNPPUGSDiag.BackdropBlue,
             (unsigned)_SNPPUGSDiag.BlueSamples, (unsigned)_SNPPUGSDiag.BackdropLutRepairs,
@@ -373,7 +373,7 @@ void SNPPUBlendGS::End()
             (unsigned)(_SNPPUGSDiag.SampleIndices >> 8),
             (unsigned)_SNPPUGSDiag.SampleFlags, (unsigned)_SNPPUGSDiag.SamplePalette0,
             (unsigned)_SNPPUGSDiag.SampleFixed, (unsigned)_SNPPUGSDiag.SampleExpected,
-            (unsigned)_SNPPUGSDiag.SampleOutput);
+            (unsigned)_SNPPUGSDiag.SampleOutput, (unsigned)_SNPPUGSDiag.BackdropDarkBlue);
 		#if SNDBG_DEEP
 		DLog("[snes-gs-deep] mismatch stage/copy=%u/0",
 			(unsigned)_SNPPUGSDiag.StageMismatch);
@@ -487,12 +487,16 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
             const unsigned b = SNES_CARRIER_NATIVE_HIRES ? (actual >> 7) & 248u : (actual >> 16) & 255u;
             const bool blue = b >= 160u && b > r + 64u && b > g + 64u;
             const bool backdropBlue = blue && mi == 0;
+            const bool darkBackdropBlue = !blue && mi == 0 && b >= 24u &&
+                b > r + 16u && b > g + 16u;
+            if (darkBackdropBlue) ++_SNPPUGSDiag.BackdropDarkBlue;
             ++_SNPPUGSDiag.PixelSamples;
             if (mi == 0) ++_SNPPUGSDiag.BackdropSamples;
             // Prefer mismatches over merely blue (which may be legitimate).
             if ((mismatch && !_SNPPUGSDiag.PixelMismatch) ||
                 (!_SNPPUGSDiag.PixelMismatch &&
                  ((backdropBlue && !_SNPPUGSDiag.BackdropBlue) ||
+                  (darkBackdropBlue && _SNPPUGSDiag.BackdropDarkBlue == 1 && !_SNPPUGSDiag.BackdropBlue) ||
                   (blue && !_SNPPUGSDiag.BlueSamples))))
             {
                 _SNPPUGSDiag.SampleLine = iLine;

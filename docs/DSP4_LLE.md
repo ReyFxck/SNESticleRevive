@@ -170,3 +170,29 @@ palette index and beam position of the last change. No palette writes
 are suppressed and no color is forced. The first track description
 showed black in the private-cart host replay; the second-track blue
 report still needs a corresponding save state / target capture.
+
+## Viewport admission and missing palette-bus data
+
+OP09 now tests the supplied viewport before allocating OAM entries,
+including rejecting the entirely invisible X=256 position. Partially
+visible sprites and clip masks remain valid. The 128-entry OAM and
+33-tile HLE budgets are retained. A synthetic test checks both screen
+edges and the high-table slot count; the chip state format is unchanged.
+
+In a 9000-frame private-cart replay, vehicle entry/budget-rejected counts
+changed from 44699/2239 to 44612/2135; PPU range/time-over scanline counts
+changed from 5130/0 to 5091/0. The race state diverges after OAM changes,
+so these are diagnostic counts, not matched visual proof of flicker removal.
+
+A renderer can return an unknown CGRAM bus address instead of a fabricated
+palette index zero when a scanline was not composed (black or cached line)
+or its indices were replaced by the pseudo-hires transient CLUT. In that
+case the timed port falls back to CGADD; this is an approximation, not
+cycle-exact bus emulation. A genuinely rendered index zero still redirects.
+Low-byte writes never need to resolve the bus address, since they only
+latch a byte. Tests cover unknown and known-zero cases. The GS diagnostic
+also counts dark blue backdrop samples separately from bright blue; neither
+count alone proves a rendering fault.
+
+The fourth-planet grass and the post-race planet screen still need a
+matching reproduction on the target; do not claim that either is fixed.

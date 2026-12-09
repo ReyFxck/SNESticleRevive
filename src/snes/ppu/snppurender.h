@@ -279,7 +279,7 @@ public:
 	void UpdateCGRAM(Uint32 uAddr, Uint16 uData);
 	void InvalidateHiresPalette();
 	Uint16 GetInternalOAMAddress(Uint32 uLine, Uint32 uHClock);
-	Uint8 GetInternalCGRAMAddress(Uint32 uLine, Uint32 uHClock);
+	Uint16 GetInternalCGRAMAddress(Uint32 uLine, Uint32 uHClock);
 };
 
 void SnesPPUInvalidateOutputCache();

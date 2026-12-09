@@ -675,10 +675,19 @@ void SnesPPU::UpdateMatMul()
 
 void SnesPPU::WriteCGRAMTimed(Uint8 uData, Uint32 uLine, Uint32 uHClock)
 {
+    // A low byte only updates the latch; no palette-bus address is used.
+    if (!(m_Regs.cgadd.w & 1u)) {
+        WriteCGDATAAlreadySynced(uData);
+        return;
+    }
     const Uint32 requested = (m_Regs.cgadd.w >> 1) & (SNESPPU_CGRAM_NUM - 1);
     Uint32 address = requested;
-    if (!CanAccessCGRAM(uLine, uHClock) && m_pRender)
-        address = m_pRender->GetInternalCGRAMAddress(uLine, uHClock);
+    if (!CanAccessCGRAM(uLine, uHClock) && m_pRender) {
+        const Uint16 internal = m_pRender->GetInternalCGRAMAddress(uLine, uHClock);
+        // No current indexed scanline (e.g. brightness-zero shortcut). Do
+        // not fabricate a write to backdrop entry zero from missing data.
+        if (internal < SNESPPU_CGRAM_NUM) address = internal;
+    }
 #if SNDBG_LOG
     // Count only real changes to the backdrop, and distinguish explicit
     // CGADD=0 writes from active-display palette bus redirection.
@@ -751,8 +760,10 @@ Uint8 SnesPPU::ReadTimed(Uint32 uAddr, Uint8 uCpuOpenBus,
 	{
 		Uint32 uCGAddr = (m_Regs.cgadd.w >> 1) &
 		                 (SNESPPU_CGRAM_NUM - 1);
-		if (!CanAccessCGRAM(uLine, uHClock) && m_pRender)
-			uCGAddr = m_pRender->GetInternalCGRAMAddress(uLine, uHClock);
+		if (!CanAccessCGRAM(uLine, uHClock) && m_pRender) {
+			const Uint16 internal = m_pRender->GetInternalCGRAMAddress(uLine, uHClock);
+			if (internal < SNESPPU_CGRAM_NUM) uCGAddr = internal;
+		}
 		return ReadCGDATATimed(uCGAddr);
 	}
 	default:
