@@ -12,7 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: inline-kernels, jit: 0, span: 0, opt: 2, mmi: 0}
+          - {variant: hash-base, jit: 0, span: 0, opt: 2, mmi: 0}
+          - {variant: prefix-fast, jit: 0, span: 0, opt: 2, mmi: 0}
+          - {variant: loop-retry, jit: 0, span: 0, opt: 2, mmi: 0}
+          - {variant: hot-opcodes, jit: 0, span: 0, opt: 2, mmi: 0}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -30,23 +33,110 @@ jobs:
           p.write_text(s)
           PY
           git diff --check
-      - name: Optimize exact-loop dispatch without changing guest timing
+      - name: Install exact timing candidates and common game-state verification
+        env:
+          LAB_VARIANT: ${{ matrix.variant }}
         run: |
           python3 - <<'PY'
+          import os
           from pathlib import Path
+          p = Path("src/snes/core/snes.cpp")
+          s = p.read_text()
+          anchor = '\t\t\t#if SNDBG_DEEP\n\t\t\t{\n\t\t\t\tconst SnesPPURegsT *pr = m_PPU.GetRegs();\n\t\t\t\tUint32 hOAM = SnesDbgHash32'
+          assert s.count(anchor) == 1
+          digest = '''            {
+                          const auto labHash = [](const void *data, Uint32 n) {
+                              const Uint8 *b = (const Uint8 *)data;
+                              Uint32 h = 2166136261u;
+                              while (n--) { h ^= *b++; h *= 16777619u; }
+                              return h;
+                          };
+                          DLog("[lab-state] f=%u oam/vram/cgram=%08X/%08X/%08X",
+                               (unsigned)g_TmgFrameNo,
+                               (unsigned)labHash(m_PPU.GetOAM(), sizeof(SnesOAMT)),
+                               (unsigned)labHash(m_PPU.GetVramPtr(0), 0x10000),
+                               (unsigned)labHash(m_PPU.GetCGData(), 512));
+                      }
+          '''
+          s = s.replace(anchor, digest + anchor)
+          p.write_text(s)
           p = Path("src/snes/core/sngsu.cpp")
           s = p.read_text()
-          old = "Int32 SNGSU::TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op)"
-          new = "SNGSU_ALWAYS_INLINE Int32 SNGSU::TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op)"
-          assert s.count(old) == 1
-          s = s.replace(old,new)
-          old = "Uint32 loops = 1 + (Uint32)(remaining - firstCost) / (Uint32)steadyCost;"
-          new = """// Either entry phase has steadyWait = latency - 2*clock.
-          // Therefore the repeated STW loop costs 2*latency (10/12).
-          const Uint32 extra = (Uint32)(remaining - firstCost);
-          Uint32 loops = 1 + (clock == 1 ? extra / 10u : extra / 12u);"""
-          assert s.count(old) == 1
-          s = s.replace(old,new)
+          variant = os.environ["LAB_VARIANT"]
+          def replace(old,new):
+              global s
+              assert s.count(old) == 1, old[:100]
+              s = s.replace(old,new)
+          if variant == "prefix-fast":
+              replace('if (m_Pipeline == 0x3C && CanPairFetch(remaining, retired))\n        { loopSlot = FALSE; goto pair_fetch; }', '''#if SNDBG_DEEP
+                  if (m_Pipeline == 0x3C && CanPairFetch(remaining, retired))
+                  { loopSlot = FALSE; goto pair_fetch; }
+          #endif''')
+              replace('prefix_retire:\n    if (CanPairFetch(remaining, retired))', '''prefix_retire:
+          #if !SNDBG_DEEP
+              goto retire_pc;
+          #endif
+              if (CanPairFetch(remaining, retired))''')
+          elif variant == "loop-retry":
+              replace('''        // Execute INC in the delay slot, fetching from the resolved target''', '''#if SNGSU_CACHED_BLOCKS && !SNDBG_DEEP && !SNGSU_JIT_ACTIVE
+                  // Only retry an exact, live cached loop at its taken back-edge.
+                  // A completed LOOP leaves the delay-slot opcode prefetched.
+                  const Int32 after = remaining - m_LastStepClocks;
+                  if (m_R[12] >= 3 && after >= 16 &&
+                      (m_Pipeline == 0xd1 || m_Pipeline == 0x4c ||
+                       (m_Pipeline >= 0x30 && m_Pipeline <= 0x3b)))
+                  {
+                      const Uint32 clk = 2u - (m_CLSR & 1u);
+                      const Uint32 off = (Uint16)(m_R[13] - m_CBR);
+                      if (m_PipelineFetchClocks == (Int32)clk && off <= 510 &&
+                          (m_CacheValid & (1u << (off >> 4))) &&
+                          ((m_Cache[off] == 0x3c &&
+                            (m_CacheValid & (1u << ((off+1)>>4))) &&
+                            m_Cache[off+1] == m_Pipeline) ||
+                           (m_Pipeline == 0xd1 && off <= 508 &&
+                            (m_CacheValid & (1u << ((off+3)>>4))) &&
+                            m_Cache[off] == 0x31 && m_Cache[off+1] == 0xd1 &&
+                            m_Cache[off+2] == 0x3c && m_Cache[off+3] == 0xd1)))
+                      {
+                          const Int32 last = m_LastStepClocks;
+                          ResetPrefix();
+                          ++m_R[15];
+          #if SNDBG_LOG
+                          m_Runaway = retired;
+          #endif
+                          const Int32 next = RunExactCachedKernel(after, off, 0, clk);
+                          if (next != after)
+                          {
+          #if SNDBG_LOG
+                              retired = m_Runaway;
+          #endif
+                              if (next > 0) { remaining = next; goto fetch_normal; }
+                              remaining = next + m_LastStepClocks;
+                              return TRUE;
+                          }
+                          --m_R[15];
+                          m_LastStepClocks = last;
+                      }
+                  }
+          #endif
+                  // Execute INC in the delay slot, fetching from the resolved target''')
+          elif variant == "hot-opcodes":
+              replace('dispatch:\n    n = op & 15;', '''dispatch:
+          #if !SNDBG_DEEP
+              if (op == 0x3c) goto hot_loop;
+              if (op == 0xd1) goto hot_inc1;
+              if (op == 0x4c) goto hot_plot;
+          #endif
+              n = op & 15;''')
+              for old, label in [('case 0x3C: // LOOP (delay slot)','hot_loop'),('case 0xD1: // INC R1; guarded cached successor','hot_inc1'),('case 0x4C:', 'hot_plot')]:
+                  if old == 'case 0x4C:':
+                      import re
+                      m = re.search(r'case 0x4C:[^\n]*\n',s)
+                      assert m
+                      old = m.group(0).rstrip('\n')
+                  replace(old,old+'\n    '+label+':')
+          elif variant != "hash-base":
+              raise ValueError(variant)
           p.write_text(s)
           PY
           git diff --check
