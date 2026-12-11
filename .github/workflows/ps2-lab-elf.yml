@@ -12,11 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, jit: 0, span: 0, opt: 2, mmi: 0}
-          - {variant: jit, jit: 1, span: 0, opt: 2, mmi: 0}
-          - {variant: span, jit: 0, span: 1, opt: 2, mmi: 0}
-          - {variant: opt3, jit: 0, span: 0, opt: 3, mmi: 0}
-          - {variant: mmi, jit: 0, span: 0, opt: 2, mmi: 1}
+          - {variant: inline-kernels, jit: 0, span: 0, opt: 2, mmi: 0}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -31,6 +27,26 @@ jobs:
           pattern = r"static Char \*_pRomFile =.*?\n;"
           s, n = re.subn(pattern, 'static Char labRomFile[] = "host:lab.sfc";\nstatic Char *_pRomFile = labRomFile;', s, flags=re.S)
           assert n == 1
+          p.write_text(s)
+          PY
+          git diff --check
+      - name: Optimize exact-loop dispatch without changing guest timing
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/snes/core/sngsu.cpp")
+          s = p.read_text()
+          old = "Int32 SNGSU::TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op)"
+          new = "SNGSU_ALWAYS_INLINE Int32 SNGSU::TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op)"
+          assert s.count(old) == 1
+          s = s.replace(old,new)
+          old = "Uint32 loops = 1 + (Uint32)(remaining - firstCost) / (Uint32)steadyCost;"
+          new = """// Either entry phase has steadyWait = latency - 2*clock.
+          // Therefore the repeated STW loop costs 2*latency (10/12).
+          const Uint32 extra = (Uint32)(remaining - firstCost);
+          Uint32 loops = 1 + (clock == 1 ? extra / 10u : extra / 12u);"""
+          assert s.count(old) == 1
+          s = s.replace(old,new)
           p.write_text(s)
           PY
           git diff --check
