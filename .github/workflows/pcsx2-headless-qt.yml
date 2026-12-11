@@ -1,0 +1,39 @@
+name: PCSX2 headless Qt compatibility
+
+on:
+  push:
+    branches:
+      - test/pcsx2-headless
+    paths:
+      - '.github/workflows/pcsx2-headless-qt.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qt-plugins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve version-matched Qt runtime plugins
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/aqt"
+          "$RUNNER_TEMP/aqt/bin/pip" install --disable-pip-version-check aqtinstall
+          AQT="$RUNNER_TEMP/aqt/bin/aqt"
+          "$AQT" list-qt linux desktop --arch 6.12.1
+          "$AQT" install-qt linux desktop 6.12.1 linux_gcc_64 -O "$RUNNER_TEMP/Qt"
+          QTDIR="$RUNNER_TEMP/Qt/6.12.1/gcc_64"
+          mkdir -p headless-qt/platforms
+          cp "$QTDIR/plugins/platforms/libqoffscreen.so" "$QTDIR/plugins/platforms/libqminimal.so" headless-qt/platforms/
+          find headless-qt -type f -exec sha256sum {} +
+          ldd headless-qt/platforms/libqoffscreen.so || true
+      - name: Upload only Qt platform plugins
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-6.12.1-headless-linux-x64
+          path: headless-qt/
+          retention-days: 7
+          if-no-files-found: error
