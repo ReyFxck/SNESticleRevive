@@ -1260,9 +1260,6 @@ fetch_normal:
 
     Uint8 n;
     Bool take; // branch condition, assigned only by branch opcodes
-    Bool loopSlot; // fused LOOP delay slot: do not recursively fuse it
-
-dispatch:
     n = op & 15;
     // Dense opcode dispatch avoids a long chain of range tests on the EE.
     switch (op)
@@ -1490,14 +1487,10 @@ dispatch:
         Uint16 res = (Uint16)r; SetZSfromWord(res); WriteRegister(m_Dreg, res);
     }
         break;
-    case 0xD1: // INC R1; guarded cached successor
+    case 0xD1: // INC R1
     {
         const Uint16 value = (Uint16)(m_R[1] + 1);
         m_R[1] = value;
-        // LOOP overwrites Z/S, and neither instruction consumes prefixes.
-        // A rejected pair still retires INC alone, with its own flags.
-        if (m_Pipeline == 0x3C && CanPairFetch(remaining, retired))
-        { loopSlot = FALSE; goto pair_fetch; }
         SetZSfromWord(value);
     }
         break;
@@ -1592,7 +1585,6 @@ dispatch:
         if ((m_Pipeline == 0xd1 || m_Pipeline == 0x4c || m_Pipeline == 0x01) &&
             CanPairFetch(remaining, retired))
         {
-            loopSlot = TRUE;
             goto pair_fetch;
         }
         ResetPrefix();
@@ -1695,12 +1687,10 @@ dispatch:
 
     ResetPrefix();
     goto retire_pc;
+// Prefixes now share the ordinary retirement path. The non-deep decoder
+// already stays inside Step across successive instructions; a second
+// speculative pair-fetch duplicated timing checks and dispatch work.
 prefix_retire:
-    if (CanPairFetch(remaining, retired))
-    {
-        loopSlot = FALSE;
-        goto pair_fetch;
-    }
     goto retire_pc;
 
 pair_fetch:
@@ -1730,7 +1720,6 @@ pair_fetch:
         if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
             m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
 #endif
-        if (!loopSlot) goto dispatch;
         if (op == 0xd1)
         {
             const Uint16 value = (Uint16)(m_R[1] + 1);
