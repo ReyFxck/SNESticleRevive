@@ -22,8 +22,10 @@ fi
 if [[ -z "${CI_BUILD_JOBS:-}" ]] && (( jobs > 4 )); then jobs=4; fi
 echo "[ci] variant=$1 jobs=$jobs CPUs=$(nproc) launcher=${COMPILER_LAUNCHER:-none}"
 start=$SECONDS
+# Native PCSX2 A/B (Star Fox, frames 240–1560, 1440 matching source
+# frames): the JIT increased GSU ticks by 11.33% and core ticks by 5.03%.
+# Keep all default variants on the interpreter; JIT remains an opt-in experiment.
 jit_default=0
-if [[ "$diagnostics" == 1 ]]; then jit_default=1; fi
 vu0_shadow=0
 if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
