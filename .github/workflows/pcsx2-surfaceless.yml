@@ -1,0 +1,73 @@
+name: Build PCSX2 surfaceless
+on:
+  push:
+    branches: [test/pcsx2-headless]
+    paths: ['.github/workflows/pcsx2-surfaceless.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: PCSX2/pcsx2
+          ref: cf68d519363259a07ac114a8aecb4bf9080fcd50
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Add opt-in surfaceless presentation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("pcsx2-qt/QtHost.cpp")
+          s = p.read_text()
+          old = "std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)\n{"
+          assert s.count(old) == 1
+          s = s.replace(old, old + "\n\tif (qEnvironmentVariableIsSet(\"PCSX2_LAB_SURFACELESS\"))\n\t\treturn WindowInfo();")
+          p.write_text(s)
+          p = Path("pcsx2/GS/Renderers/OpenGL/GLContext.cpp")
+          s = p.read_text()
+          old = '#else // Linux\n#ifdef X11_API'
+          assert old in s
+          s = s.replace(old, '#else // Linux\n#include "GS/Renderers/OpenGL/GLContextEGL.h"\n#ifdef X11_API', 1)
+          old = '#else // Linux\n#if defined(X11_API)'
+          assert s.count(old) == 1
+          s = s.replace(old, '#else // Linux\n\tif (wi.type == WindowInfo::Type::Surfaceless)\n\t\tcontext = GLContextEGL::Create(wi, vlist, error);\n#if defined(X11_API)')
+          p.write_text(s)
+          PY
+          git diff --check
+          git diff > surfaceless.patch
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ccache cmake curl extra-cmake-modules git libasound2-dev libaio-dev libcurl4-openssl-dev libdbus-1-dev libdecor-0-dev libegl-dev libevdev-dev libfontconfig-dev libfreetype-dev libfuse2 libgtk-3-dev libgudev-1.0-dev libharfbuzz-dev libinput-dev libopengl-dev libopus-dev libpcap-dev libpipewire-0.3-dev libpulse-dev libssl-dev libudev-dev libva-dev libvpl2 libvpl-dev libwayland-dev libx11-dev libx11-xcb-dev libx264-dev libxcb1-dev libxcb-composite0-dev libxcb-cursor-dev libxcb-damage0-dev libxcb-glx0-dev libxcb-icccm4-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-present-dev libxcb-randr0-dev libxcb-render0-dev libxcb-render-util0-dev libxcb-shape0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-util-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxext-dev libxkbcommon-x11-dev libxrandr-dev nasm ninja-build patchelf pkg-config zlib1g-dev
+          curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm-install.sh
+          sudo bash /tmp/llvm-install.sh 17
+      - name: Cache upstream dependency build
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: ~/deps
+          key: pcsx2-headless-cf68d519-qt6.12.1
+      - name: Build upstream dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: BUILD_FFMPEG=1 .github/workflows/scripts/linux/build-dependencies-qt.sh "$HOME/deps"
+      - name: Build emulator
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DCMAKE_PREFIX_PATH="$HOME/deps" -DCMAKE_C_COMPILER=clang-17 -DCMAKE_CXX_COMPILER=clang++-17 -DCMAKE_EXE_LINKER_FLAGS_INIT="-fuse-ld=lld" -DENABLE_SETCAP=OFF -DDISABLE_ADVANCE_SIMD=TRUE -DUSE_LINKED_FFMPEG=ON -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          cmake --build build --target pcsx2-qt --parallel 4
+      - name: Package lab executable
+        run: |
+          mkdir -p result/platforms
+          cp build/bin/pcsx2-qt result/
+          strip result/pcsx2-qt
+          cp "$HOME/deps/plugins/platforms/libqoffscreen.so" "$HOME/deps/plugins/platforms/libqminimal.so" result/platforms/
+          cp surfaceless.patch result/
+          sha256sum result/pcsx2-qt result/platforms/*.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcsx2-lab-surfaceless
+          path: result/
+          retention-days: 14
+          if-no-files-found: error
