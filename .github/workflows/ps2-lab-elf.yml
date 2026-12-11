@@ -1,0 +1,50 @@
+name: PS2 lab autoboot ELF
+on:
+  push:
+    branches: [test/pcsx2-headless]
+    paths: ['.github/workflows/ps2-lab-elf.yml']
+permissions:
+  contents: read
+jobs:
+  diag2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable automatic ROM loading in this lab build only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("src/platform/ps2/system/mainloop_init.cpp")
+          s = p.read_text()
+          pattern = r"static Char \*_pRomFile =.*?\n;"
+          s, n = re.subn(pattern, 'static Char labRomFile[] = "host:lab.sfc";\nstatic Char *_pRomFile = labRomFile;', s, flags=re.S)
+          assert n == 1
+          p.write_text(s)
+          PY
+          git diff --check
+      - name: Prepare paths
+        run: |
+          echo "PS2DEV=$HOME/.local/ps2dev" >> "$GITHUB_ENV"
+          echo "PS2SDK=$HOME/.local/ps2dev/ps2sdk" >> "$GITHUB_ENV"
+          echo "GSKIT=$HOME/.local/ps2dev/gsKit" >> "$GITHUB_ENV"
+          echo "PS2DEV_CACHE_DIR=$HOME/.cache/ps2dev" >> "$GITHUB_ENV"
+          echo "PS2_PACKER_SRC_DIR=$HOME/.cache/ps2dev/ps2-packer-src" >> "$GITHUB_ENV"
+          for directory in bin ee/bin iop/bin dvp/bin ps2sdk/bin; do
+            echo "$HOME/.local/ps2dev/$directory" >> "$GITHUB_PATH"
+          done
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.local/ps2dev
+            ~/.cache/ps2dev
+          key: ps2dev-ubuntu-24.04-v3
+      - run: bash tools/ci/prepare-deps.sh ps2
+      - run: bash tools/ci/build-variant.sh diag2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SNESticle-lab-diag2
+          path: artifacts/SNESticle-diag2.elf
+          retention-days: 14
+          if-no-files-found: error
