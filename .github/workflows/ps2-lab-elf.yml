@@ -6,7 +6,17 @@ on:
 permissions:
   contents: read
 jobs:
-  diag2:
+  profile:
+    name: ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {variant: baseline, jit: 0, span: 0, opt: 2, mmi: 0}
+          - {variant: jit, jit: 1, span: 0, opt: 2, mmi: 0}
+          - {variant: span, jit: 0, span: 1, opt: 2, mmi: 0}
+          - {variant: opt3, jit: 0, span: 0, opt: 3, mmi: 0}
+          - {variant: mmi, jit: 0, span: 0, opt: 2, mmi: 1}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -41,10 +51,15 @@ jobs:
             ~/.cache/ps2dev
           key: ps2dev-ubuntu-24.04-v3
       - run: bash tools/ci/prepare-deps.sh ps2
-      - run: bash tools/ci/build-variant.sh diag2
+      - run: bash tools/ci/build-variant.sh diag1
+        env:
+          CI_GSU_JIT: ${{ matrix.jit }}
+          CI_GSU_REGISTER_SPAN: ${{ matrix.span }}
+          CI_GSU_OPT_LEVEL: ${{ matrix.opt }}
+          CI_GSU_MMI_STORE: ${{ matrix.mmi }}
       - uses: actions/upload-artifact@v4
         with:
-          name: SNESticle-lab-diag2
-          path: artifacts/SNESticle-diag2.elf
+          name: SNESticle-lab-diag1-${{ matrix.variant }}
+          path: artifacts/SNESticle-diag1.elf
           retention-days: 14
           if-no-files-found: error
