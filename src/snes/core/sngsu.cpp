@@ -549,7 +549,7 @@ void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
 }
 
 template <bool fused>
-inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
+inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks, Int32 cacheClocks)
 {
     const Uint16 offset = (Uint16)(pc - m_CBR);
     if (offset < 512 && (m_CacheValid & ((Uint32)1 << (offset >> 4))))
@@ -557,7 +557,7 @@ inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
 #if SNDBG_DEEP
         m_Diag.CacheHits++;
 #endif
-        nFetchClocks = (m_CLSR & 1) ? 1 : 2;
+        nFetchClocks = cacheClocks;
         return m_Cache[offset];
     }
 #if SNDBG_LOG
@@ -571,7 +571,7 @@ inline Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks)
 #if SNDBG_LOG
         ++m_OutsideFetches;
 #endif
-        nFetchClocks = 6 - (m_CLSR & 1);
+        nFetchClocks = cacheClocks + 4;
         if (m_CodeFast.base) return m_CodeFast.base[pc & m_CodeFast.mask];
         return RawCodeRead(pc);
     }
@@ -593,39 +593,31 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
     Uint16 base = (Uint16)(m_CBR + (line << 4));
     // CBR and cache lines are 16-byte aligned, so the logical
     // range cannot cross the 16-bit PC or LoROM half-bank boundary.
-    // Resolve the physical mirror once; retain byte reads if an
-    // irregular image wraps inside this cache line.
-    const Bool ram = IsProgramRamBank();
-    const Uint8 *src = ram ? m_pRam : m_pRom;
-    const Uint32 size = ram ? m_uRamSize : m_uRomSize;
-    const Uint32 mask = size - 1;
-    Uint32 off = ram ? (((Uint32)(m_PBR & 1) << 16) | base)
-                     : RomOffset(m_PBR, base);
     Uint8 *dst = m_Cache + (line << 4);
-    if (!ram && m_PBR < 0x60 && m_pRomFast && m_uRomSize >= 16)
+    if (m_CodeFast.base && m_CodeFast.mask >= 15)
+        SNGSUCopyCodeLine(dst, m_CodeFast.base + (base & m_CodeFast.mask));
+    else
     {
-        const FastRomBank &map = m_FastRomBank[m_PBR];
-        SNGSUCopyCodeLine(dst, map.base + (base & map.mask));
-    }
-    else if (ram && m_pRamFast && m_uRamSize >= 16)
-        SNGSUCopyCodeLine(dst, m_pRamFast + (off & m_uRamMask));
-    else if ((ram || m_PBR < 0x60) && src && size >= 16)
-    {
-        if (!(size & mask))
+        // Resolve irregular cartridge mirrors once. Keep byte reads when
+        // the physical image wraps inside the cache line.
+        const Bool ram = IsProgramRamBank();
+        const Uint8 *src = ram ? m_pRam : m_pRom;
+        const Uint32 size = ram ? m_uRamSize : m_uRomSize;
+        const Uint32 off = ram ? (((Uint32)(m_PBR & 1) << 16) | base)
+                              : RomOffset(m_PBR, base);
+        if ((ram || m_PBR < 0x60) && src && size >= 16)
         {
-            // Logical base and mirror are 16-byte aligned: no wrap inside
-            // a line. Avoid the remainder and physical bounds check.
-            SNGSUCopyCodeLine(dst, src + (off & mask));
+            const Uint32 mapped = off % size;
+            if (mapped <= size - 16)
+                SNGSUCopyCodeLine(dst, src + mapped);
+            else
+                for (Uint32 i = 0; i < 16; ++i)
+                    dst[i] = RawCodeRead((Uint16)(base + i));
         }
-        else if ((off %= size) <= size - 16)
-            SNGSUCopyCodeLine(dst, src + off);
         else
-            for (Uint32 i = 0; i < 16; i++)
+            for (Uint32 i = 0; i < 16; ++i)
                 dst[i] = RawCodeRead((Uint16)(base + i));
     }
-    else
-        for (Uint32 i = 0; i < 16; i++)
-            dst[i] = RawCodeRead((Uint16)(base + i));
 #if SNGSU_JIT_ACTIVE
     if(jitValidationActive)AdvanceJitValidationEpoch();
 #endif
@@ -637,21 +629,21 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
 // Retorna o byte ja prebuscado e coloca no pipeline o byte seguinte. O
 // incremento feito aqui e' parte do mecanismo interno de prefetch, nao uma
 // escrita de R15 pela instrucao em execucao.
-inline Uint8 SNGSU::Pipe()
+inline Uint8 SNGSU::Pipe(Int32 cacheClocks)
 {
     // O byte de operando ja estava prebuscado. Cobra seu fetch agora e agenda
     // o custo do proximo byte para quando ele for consumido.
     AdvanceClocks(m_PipelineFetchClocks);
     Uint8 b = m_Pipeline;
     m_R[15]++;
-    m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
+    m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks, cacheClocks);
     return b;
 }
 
 // Both operand fetches can share the aligned cache-line check. The
 // pipelined low byte is already latched; two subsequent cache reads
 // supply the high byte and the next opcode. Fall back at line edges.
-inline Uint16 SNGSU::PipeWord()
+inline Uint16 SNGSU::PipeWord(Int32 cacheClocks)
 {
     const Uint16 pc = m_R[15];
     const Uint16 offset = (Uint16)(pc + 1 - m_CBR);
@@ -659,7 +651,7 @@ inline Uint16 SNGSU::PipeWord()
         (m_CacheValid & ((Uint32)1 << (offset >> 4))))
     {
         const Uint8 lo = m_Pipeline;
-        const Int32 clocks = (m_CLSR & 1) ? 1 : 2;
+        const Int32 clocks = cacheClocks;
         const Int32 first = m_PipelineFetchClocks;
         if ((m_RomDelay | m_RamDelay) != 0)
         {
@@ -684,7 +676,7 @@ inline Uint16 SNGSU::PipeWord()
         // The two new fetches cannot trigger a refill or a delayed
         // write here. Read through the same program-bank mirror as CodeRead.
         const Uint8 lo = m_Pipeline;
-        const Int32 clocks = 6 - (m_CLSR & 1);
+        const Int32 clocks = cacheClocks + 4;
         const Int32 first = m_PipelineFetchClocks;
         m_LastStepClocks += (first > 0 ? first : 0) + clocks;
         const Uint8 hi = m_CodeFast.base[next & m_CodeFast.mask];
@@ -696,8 +688,8 @@ inline Uint16 SNGSU::PipeWord()
 #endif
         return (Uint16)(lo | (hi << 8));
     }
-    const Uint8 lo = Pipe();
-    const Uint8 hi = Pipe();
+    const Uint8 lo = Pipe(cacheClocks);
+    const Uint8 hi = Pipe(cacheClocks);
     return (Uint16)(lo | (hi << 8));
 }
 
@@ -1226,7 +1218,7 @@ __attribute__((cold,noinline)) void SNGSU::ReportWatchdog()
 }
 #endif
 
-SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &fused)
+SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &fused, Int32 cacheClocks)
 {
 #if SNDBG_DEEP
     ++m_Profile.opcode[m_Pipeline];
@@ -1256,7 +1248,7 @@ fetch_normal:
     // esse byte como delay slot e muda somente a proxima origem de fetch.
     if (fetch > 0) AdvanceFetchEvents(fetch);
     Uint8 op = m_Pipeline;
-    m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks);
+    m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks, cacheClocks);
 
     Uint8 n;
     Bool take; // branch condition, assigned only by branch opcodes
@@ -1461,7 +1453,7 @@ fetch_normal:
         // Produto com sinal de Sreg x R6 (32 bits).  FMULT: 16 bits altos ->
         // destino, CY = bit15 do produto.  LMULT (ALT1): alem disso, 16 bits
         // baixos -> R4 antes de escrever o destino (inclusive se Dreg=R4).
-        AdvanceClocks(((m_CFGR & 0x20) ? 3 : 7) * ((m_CLSR & 1) ? 1 : 2));
+        AdvanceClocks(((m_CFGR & 0x20) ? 3 : 7) * cacheClocks);
         Int32  p  = (Int32)(Int16)sr * (Int32)(Int16)m_R[6];
         Uint32 up = (Uint32)p;
         Uint16 hi = (Uint16)(up >> 16);
@@ -1475,7 +1467,7 @@ fetch_normal:
     case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8C: case 0x8D: case 0x8E: case 0x8F: // MULT / UMULT / +#imm (low 16)
     {
         const Uint16 sr = m_R[m_Sreg];
-        if (!(m_CFGR & 0x20)) AdvanceClocks((m_CLSR & 1) ? 1 : 2);
+        if (!(m_CFGR & 0x20)) AdvanceClocks(cacheClocks);
         Int32 r;
         if (m_bAlt1) {                        // UMULT (sem sinal)
             Uint32 b = m_bAlt2 ? (Uint32)n : (Uint32)(Uint8)m_R[n];
@@ -1514,16 +1506,16 @@ fetch_normal:
     case 0xA8: case 0xA9: case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF: // IBT Rn,#imm8 / LMS / SMS
     {
         if (m_bAlt1) {                        // LMS Rn,(yy): Rn = word[ramb:kk*2]
-            Uint16 addr = (Uint16)(Pipe() * 2);
+            Uint16 addr = (Uint16)(Pipe(cacheClocks) * 2);
             SyncRamBuffer();
-            AdvanceClocks((m_CLSR & 1) ? 10 : 12);
+            AdvanceClocks(2 * (cacheClocks + 4));
             Uint16 v = RamReadWordReady(addr); m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SMS (yy),Rn: word[ramb:kk*2] = Rn
-            Uint16 addr = (Uint16)(Pipe() * 2);
+            Uint16 addr = (Uint16)(Pipe(cacheClocks) * 2);
             RamWriteWord(addr, m_R[n]); m_LastRamAddr = addr;
         } else {                              // IBT Rn,#imm8 (sign-extend)
-            Uint8 imm = Pipe();
+            Uint8 imm = Pipe(cacheClocks);
             WriteRegister(n, (Uint16)(Int16)(Int8)imm);
         }
     }
@@ -1532,16 +1524,16 @@ fetch_normal:
     case 0xF8: case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD: case 0xFE: case 0xFF: // IWT Rn,#imm16 / LM / SM
     {
         if (m_bAlt1) {                        // LM Rn,(hilo)
-            Uint16 addr = PipeWord();
+            Uint16 addr = PipeWord(cacheClocks);
             SyncRamBuffer();
-            AdvanceClocks((m_CLSR & 1) ? 10 : 12);
+            AdvanceClocks(2 * (cacheClocks + 4));
             Uint16 v = RamReadWordReady(addr); m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SM (hilo),Rn
-            Uint16 addr = PipeWord();
+            Uint16 addr = PipeWord(cacheClocks);
             RamWriteWord(addr, m_R[n]); m_LastRamAddr = addr;
         } else {                              // IWT Rn,#imm16
-            Uint16 value = PipeWord();
+            Uint16 value = PipeWord(cacheClocks);
             WriteRegister(n, value);
         }
     }
@@ -1562,7 +1554,7 @@ fetch_normal:
     case 0x0F: take =  m_bOV;
     branch:
     {
-        const Int8 disp = (Int8)Pipe();
+        const Int8 disp = (Int8)Pipe(cacheClocks);
 #if SNDBG_DEEP
         m_Diag.Branches++;
         if (take) m_Diag.BranchesTaken++;
@@ -1604,7 +1596,7 @@ fetch_normal:
     {
         Uint16 addr = m_R[n];
         SyncRamBuffer();
-        const Int32 latency = (m_CLSR & 1) ? 5 : 6;
+        const Int32 latency = cacheClocks + 4;
         if (m_bAlt1) { AdvanceClocks(latency); WriteRegister(m_Dreg, (Uint16)RamReadByte(RamLinear(addr))); } // LDB
         else { AdvanceClocks(2 * latency); WriteRegister(m_Dreg, RamReadWordReady(addr)); } // LDW
         m_LastRamAddr = addr;
@@ -1709,7 +1701,7 @@ pair_fetch:
 #if SNDBG_DEEP
         ++m_Profile.opcode[op];
 #endif
-        m_Pipeline = CodeRead<true>(pc, m_PipelineFetchClocks);
+        m_Pipeline = CodeRead<true>(pc, m_PipelineFetchClocks, cacheClocks);
         m_R[15] = pc;
 #if SNDBG_LOG
         ++retired;
@@ -1767,11 +1759,12 @@ void SNGSU::Run(Int32 nInstructions)
 {
     // API mantida para as bancadas host-side e chamadas legadas que pedem
     // quantidade de instrucoes, nao uma fatia temporal.
+    const Int32 cacheClocks = 2 - (m_CLSR & 1);
     Int32 single = 0; // legacy API must retire exactly one opcode per call
     Uint32 retired = m_Runaway, fused = 0;
     if (m_bGo)
         while (nInstructions-- > 0)
-            if (!Step(single, retired, fused)) break;
+            if (!Step(single, retired, fused, cacheClocks)) break;
 #if SNDBG_LOG
     m_Runaway = retired;
     m_FusedInstructions += fused;
@@ -1870,22 +1863,26 @@ Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
 {
     // The slice gate verified the anchor, cache line, clock and count.
     const Uint8 *code = m_Cache + off;
-    if (((distance == 1 && m_Pipeline == 0x3c) ||
-         (!distance && m_Pipeline == 0x4c && !m_bAlt1)) &&
-        code[0] == 0x3c && off <= 510 &&
-        (m_CacheValid & (1u << ((off + 1) >> 4))) && code[1] == 0x4c)
-        return RunExactPlotKernel(remaining, clock, distance == 0);
-    if (off <= 510 && code[0] == 0x3c && !m_RomDelay && m_pRamFast &&
-        (m_CacheValid & (1u << ((off + 1) >> 4))) &&
-        code[1] >= 0x30 && code[1] <= 0x3b &&
-        ((distance == 1 && m_Pipeline == 0x3c) ||
-         (!distance && m_Pipeline == code[1] && m_Sreg == 0 && !m_bAlt1)))
-        return RunRepeatedStoreKernel(remaining, clock, code[1] & 15, distance == 0);
+    if (code[0] == 0x3c)
+    {
+        if (off > 510 || !(m_CacheValid & (1u << ((off + 1) >> 4))))
+            return remaining;
+        const Uint8 slot = code[1];
+        if (!(distance == 1 && m_Pipeline == 0x3c) &&
+            (distance || m_Pipeline != slot || m_bAlt1))
+            return remaining;
+        if (slot == 0x4c) return RunExactPlotKernel(remaining, clock, distance == 0);
+        if (slot >= 0x30 && slot <= 0x3b && !m_RomDelay && m_pRamFast &&
+            (distance || m_Sreg == 0))
+            return RunRepeatedStoreKernel(remaining, clock, slot & 15, distance == 0);
+        return remaining;
+    }
     if (off > 508 || m_RomDelay || !m_pRamFast ||
-        !(m_CacheValid & (1u << ((off + 3) >> 4)))) return remaining;
+        !(m_CacheValid & (1u << ((off + 3) >> 4))))
+        return remaining;
     const Uint32 anchor = (distance + 3) & 3u;
-    if (code[anchor] != m_Pipeline || code[0] != 0x31 ||
-        code[1] != 0xd1 || code[2] != 0x3c || code[3] != 0xd1)
+    static const Uint8 storeLoop[] = {0x31, 0xd1, 0x3c, 0xd1};
+    if (code[anchor] != m_Pipeline || memcmp(code, storeLoop, sizeof(storeLoop)))
         return remaining;
     // On the store-first rotation the incoming prefix may be meaningful.
     // Keep it on the generic path rather than guessing the source/width.
@@ -1963,15 +1960,16 @@ Int32 SNGSU::RunRepeatedStoreKernel(Int32 remaining, Uint32 clock, Uint8 reg, Bo
 
 Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
 {
-    const Int32 latency = clock == 1 ? 5 : 6;
-    const Uint32 storePos = (4 - anchor) & 3u;
-    const Int32 before = (Int32)((storePos + 1) * clock);
-    const Int32 after = (Int32)((3 - storePos) * clock);
+    const Int32 latency = (Int32)clock + 4;
+    const Int32 before = (Int32)(((4 - anchor) & 3u) + 1) * (Int32)clock;
     const Int32 firstWait = m_RamDelay > before ? m_RamDelay - before : 0;
-    const Int32 finalDelay = latency > after ? latency - after : 0;
-    const Int32 steadyWait = finalDelay > before ? finalDelay - before : 0;
-    const Int32 firstCost = (Int32)(4 * clock) + latency + firstWait;
-    const Int32 steadyCost = (Int32)(4 * clock) + latency + steadyWait;
+    // The four fetches consume 4 or 8 clocks. The final byte is still
+    // pending for one clock at the next store in fast mode and is ready
+    // in slow mode, regardless of the entry rotation.
+    const Int32 steadyWait = 2 - (Int32)clock;
+    const Int32 finalDelay = latency - 4 * (Int32)clock + before;
+    const Int32 firstCost = 4 * (Int32)clock + latency + firstWait;
+    const Int32 steadyCost = clock == 1 ? 10 : 14;
     if (remaining < firstCost) return remaining;
     // With four cached fetches per iteration, steady cost is exactly
     // 10 (fast GSU) or 14 (slow GSU). Avoid a variable division on EE.
@@ -2003,7 +2001,17 @@ Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
     // or guest read can observe an earlier commit inside this verified
     // block. Separate the last store so the inner loop has no latch test.
     Uint32 complete = loops - 1;
-    if (mask)
+    const Uint32 alignedAddr = addr & 0xfffeu;
+    const Uint32 index = (bank | alignedAddr) & mask;
+    if (complete && complete <= ((0x10000u - alignedAddr) >> 1) &&
+        complete <= ((mask + 1 - index) >> 1))
+    {
+        // The common span fits in one physical run. Skip mirror and bank
+        // splitting and leave the last word to the pending-byte path.
+        SNGSUStoreCompleteWords(ram + index, complete, value);
+        addr = (Uint16)(addr + complete * 2);
+    }
+    else if (mask)
     {
         // Even addresses and a power-of-two mirror guarantee complete
         // words cannot cross the physical boundary. Split at guest wrap
@@ -3227,6 +3235,9 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
 
 Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
+    // CLSR is written by the S-CPU between slices. Every fetch in this
+    // slice uses the same cache latency even when its instruction stalls.
+    const Int32 cacheClocks = 2 - (m_CLSR & 1);
 #if SNGSU_JIT_ACTIVE
     AdvanceJitValidationEpoch();
     jitValidationActive=true;
@@ -3240,7 +3251,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
         const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
         if (distance <= 7)
         {
-            const Uint32 clock = 2u - (m_CLSR & 1u);
+            const Uint32 clock = (Uint32)cacheClocks;
             const Uint16 off = (Uint16)(m_R[13] - m_CBR);
             if (m_PipelineFetchClocks == (Int32)clock && off < 512 &&
                 (m_CacheValid & (1u << (off >> 4))))
@@ -3286,7 +3297,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
             if(next!=remaining){remaining=next;continue;}
         }
 #endif
-        const Bool running = Step(remaining, retired, fused);
+        const Bool running = Step(remaining, retired, fused, cacheClocks);
         if (m_LastStepClocks <= 0) break;
         remaining -= m_LastStepClocks;
         if (!running) break;

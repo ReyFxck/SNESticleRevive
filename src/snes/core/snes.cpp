@@ -2669,7 +2669,7 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 	return TRUE;
 }
 
-// Ordinary cartridges: a ROM BIT abs / BEQ or BNE back to BIT can
+// A ROM BIT abs / BEQ or BNE back to BIT can
 // wait on a stable WRAM flag until the next scheduled hardware event.
 // No I/O, SRAM, shared coprocessor RAM, or writable instruction stream.
 Bool SnesSystem::TryFastForwardWRAMPoll()
@@ -2688,6 +2688,7 @@ Bool SnesSystem::TryFastForwardWRAMPoll()
     if (pc > 0xFFFFFFu) return FALSE;
     const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
     if (!bank.pMem || bank.bRAM) return FALSE;
+    if (m_bSuperFX) return TryFastForwardLoadPoll(pc, bank);
     const Uint8 *code = bank.pMem + pc;
     const Uint32 offset = pc & SNCPU_BANK_MASK;
     const Bool branchPhase = (*code == 0xD0 || *code == 0xF0);
@@ -2750,6 +2751,101 @@ Bool SnesSystem::TryFastForwardWRAMPoll()
         if (branchPhase) SnesRomLabTraceCpuOpcode(&m_Cpu, pc + 3u, code[3]);
         SnesRomLabTraceCpuOpcode(&m_Cpu, pc, 0x2C);
         if (!branchPhase) SnesRomLabTraceCpuOpcode(&m_Cpu, pc + 3u, code[3]);
+    }
+#endif
+#if SNDBG_LOG
+    g_WRAMPollSkipped += (Uint32)repeat;
+#endif
+    return TRUE;
+}
+
+// Entry is an idle-GSU CPU slice. Recognize read-only 8-bit WRAM waits
+// from their live instructions, independent of cartridge or ROM address.
+Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
+{
+    if (!m_Cpu.Regs.rE && !(m_Cpu.Regs.rP & SNCPU_FLAG_M))
+        return FALSE;
+
+    const Uint8 *code = bank.pMem + pc;
+    const Uint32 offset = pc & SNCPU_BANK_MASK;
+    Uint32 phase = 0;
+    switch (code[0])
+    {
+    case 0xa5: // LDA direct
+    case 0xad: // LDA absolute
+        break;
+    case 0xc9: // CMP immediate after the load
+        phase = 3;
+        break;
+    case 0xd0:
+    case 0xf0:
+        if (offset == SNCPU_BANK_MASK) return FALSE;
+        switch (code[1])
+        {
+        case 0xfc: phase = 2; break;
+        case 0xfb: phase = 3; break;
+        case 0xf9: phase = 5; break;
+        default: return FALSE;
+        }
+        break;
+    default:
+        return FALSE;
+    }
+    if (offset < phase) return FALSE;
+    pc -= phase;
+    code -= phase;
+    const Uint32 available = SNCPU_BANK_SIZE - (pc & SNCPU_BANK_MASK);
+    const bool direct = code[0] == 0xa5;
+    if ((!direct && code[0] != 0xad) || (direct && (m_Cpu.Regs.rDP & 0xff)))
+        return FALSE;
+    const Uint32 loadBytes = direct ? 2 : 3;
+    if (available < loadBytes + 2) return FALSE;
+    const bool compare = !direct && code[loadBytes] == 0xc9;
+    const Uint32 branch = loadBytes + (compare ? 2 : 0);
+    const Uint32 width = branch + 2;
+    if (available < width || (pc & 0xffffu) > 0xffffu - width ||
+        (phase && phase != branch && !(compare && phase == loadBytes)) ||
+        (code[branch] != 0xd0 && code[branch] != 0xf0) ||
+        (Int8)code[branch + 1] != -(Int32)width)
+        return FALSE;
+
+    const Uint32 addr = direct ? (Uint16)(m_Cpu.Regs.rDP + code[1])
+        : m_Cpu.Regs.rDB | code[1] | ((Uint32)code[2] << 8);
+    if (addr > 0xffffffu) return FALSE;
+    const SNCpuBankT &data = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
+    if (!data.pMem || !data.bRAM ||
+        (uintptr_t)data.pMem + addr - (uintptr_t)m_Ram >= sizeof(m_Ram))
+        return FALSE;
+
+    const bool wantZero = code[branch] == 0xf0;
+    const Uint8 value = data.pMem[addr];
+    if ((value == (compare ? code[loadBytes + 1] : 0)) != wantZero ||
+        (phase == branch && ((m_Cpu.Regs.rP & SNCPU_FLAG_Z) != 0) != wantZero) ||
+        (compare && phase == loadBytes && m_Cpu.Regs.rA.b.l != value))
+        return FALSE;
+
+    const Int32 clock = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
+    if (clock < 0 || clock + m_Cpu.Cycles > SNES_CYCLESPERLINE)
+        return FALSE;
+    const Uint32 internal = 1u + (m_Cpu.Regs.rE && ((pc ^ (pc + width)) & 0xff00u));
+    const Int32 cost = width * bank.uBankCycle + data.uBankCycle + internal * SNCPU_CYCLE_FAST;
+    const Int32 repeat = (m_Cpu.Cycles - 1) / cost - 1;
+    if (repeat <= 0) return FALSE;
+
+    // Leave a complete real iteration to materialize A, flags and open
+    // bus before the scheduler can expose them to an interrupt.
+    SNCPUConsumeCycles(&m_Cpu, repeat * cost);
+    m_Cpu.uCpuCycleCount += (Uint32)repeat * (width + 1u + internal);
+#if SNESTICLE_ROMLAB
+    g_RomLabWRAMPollSkipped += (Uint32)repeat;
+    for (Int32 i = 0; i < repeat; ++i)
+    {
+        Uint32 at = phase;
+        do
+        {
+            SnesRomLabTraceCpuOpcode(&m_Cpu, pc + at, code[at]);
+            at = at == branch ? 0 : at == 0 ? loadBytes : branch;
+        } while (at != phase);
     }
 #endif
 #if SNDBG_LOG
@@ -2943,8 +3039,16 @@ Bool SnesSystem::TryExecuteGSUPoll()
             m_Cpu.uOpenBus = 0x30;
             m_Cpu.nAbortCycles = 0;
             m_Cpu.bRunning = TRUE;
-            // Both backends expose the instruction-entry PC to the trap.
-            value = SNCPURead8(&m_Cpu, addr);
+            // Admission proved this is the side-effect-free SFR low read.
+            // Keep its bus timing and IRQ/abort ordering without decoding
+            // the mapped page and MMIO register again.
+#if SNDBG_LOG
+            ++g_DbgChipReads[SNDBG_CHIP_GSU];
+#endif
+            SyncGSU();
+            value = m_GSU.ReadStatusLow();
+            RefreshSCPUIRQ();
+            m_Cpu.uOpenBus = value;
             m_Cpu.bRunning = FALSE;
             m_Cpu.Cycles += m_Cpu.nAbortCycles;
             m_Cpu.nAbortCycles = 0;
@@ -3012,7 +3116,7 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
             }
             else
             {
-                if (!m_bSuperFX && m_Cpu.Cycles >= 160)
+                if (m_Cpu.Cycles >= 160)
                     TryFastForwardWRAMPoll();
                 SNCPUExecute(&m_Cpu);
             }

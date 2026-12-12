@@ -415,10 +415,10 @@ private:
 
     Uint32 RomOffset(Uint8 uBank, Uint16 uAddr) const;  // GSU addr -> offset linear
     Uint8  RawCodeRead(Uint16 uAddr) const;             // sem passar pelo code-cache
-    template <bool fused = false> Uint8 CodeRead(Uint16 uAddr, Int32 &nFetchClocks);  // le opcode/cache e informa custo
+    template <bool fused = false> Uint8 CodeRead(Uint16 uAddr, Int32 &nFetchClocks, Int32 cacheClocks);  // le opcode/cache e informa custo
     Uint8  CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks);
-    Uint16 PipeWord();                                  // two cached operand bytes
-    Uint8  Pipe();                                       // consome byte do pipeline
+    Uint16 PipeWord(Int32 cacheClocks);                                  // two cached operand bytes
+    Uint8  Pipe(Int32 cacheClocks);                                       // consome byte do pipeline
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
     void   AdvancePendingClocks(Int32 nClocks);
     void   AdvanceFetchEvents(Int32 nClocks);
@@ -481,7 +481,7 @@ private:
 #if SNDBG_LOG
     void ReportWatchdog();
 #endif
-    Bool   Step(Int32 &remaining, Uint32 &retired, Uint32 &fused);           // executes one or more clock-bounded opcodes; false only on STOP
+    Bool   Step(Int32 &remaining, Uint32 &retired, Uint32 &fused, Int32 cacheClocks);           // executes one or more clock-bounded opcodes; false only on STOP
 };
 
 #endif
