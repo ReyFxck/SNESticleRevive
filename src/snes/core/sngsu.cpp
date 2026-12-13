@@ -2738,7 +2738,7 @@ struct JitKey {
 };
 struct alignas(64) JitEntry {
     JitKey key;
-    Prefix end;
+    alignas(4) Prefix end;
     Uint16 cost,last,words;
     Uint8 status,count,bytes,next,seen,requirements,repeat;
     Uint16 cacheOff;
@@ -2886,10 +2886,11 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         Compiler assembler(layout);
         const unsigned repeat=Repeatable(plan,key,clock);
 #if !SNGSU_JIT_FORCE
-        // On the measured EE, 3-op ordinary leaves were dominated by
-        // dispatcher overhead. Admit useful work, not coverage alone.
-        // Repeated loops and costly RAM/PLOT operations retain fast paths.
-        if(!repeat && plan.count<(plan.usesRam || plan.usesPlot?4u:5u)) {
+        // Short leaves spend too much of their time in validation and
+        // dispatch. RAM/PLOT leaves cover costlier instructions, and
+        // repeatable leaves can amortize one dispatch over several loops.
+        const unsigned minInstructions = plan.usesRam || plan.usesPlot ? 7u : 10u;
+        if (!repeat && plan.count < minInstructions) {
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
@@ -2983,7 +2984,11 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 rema
     const unsigned consumed=e.cost*iterations;
     if(!(e.requirements&4))AdvanceFetchEvents(consumed);
     m_Pipeline=e.next;m_PipelineFetchClocks=e.key.fetch;m_LastStepClocks=e.last;
-    m_Sreg=e.end.s;m_Dreg=e.end.d;m_bAlt1=e.end.a1;m_bAlt2=e.end.a2;m_bB=e.end.b;
+    static_assert(offsetof(Prefix, b) == sizeof(Uint32), "packed JIT prefix");
+    static_assert(offsetof(SNGSU, m_bB) - offsetof(SNGSU, m_Sreg) == sizeof(Uint32),
+                  "packed GSU prefix");
+    memcpy((Uint8 *)this + offsetof(SNGSU, m_Sreg), &e.end, sizeof(Uint32));
+    m_bB=e.end.b;
 #if SNDBG_LOG
     retired+=e.count*iterations;m_JitRetired+=e.count*iterations;++m_JitRuns;
     if(e.cacheOff==0xffff)m_OutsideFetches+=e.bytes;
@@ -2995,18 +3000,25 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 rema
     return remaining-consumed;
 }
 
-SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining,Uint32 &retired)
+SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold)
 {
     const Uint16 pc=m_R[15];
     const Uint32 token=jitHint[pc];
     const unsigned hint=token&8191u;
-    if(JitHintMatches(token,m_Pipeline,remaining) && jitSelfState==1) {
+    if(JitHintMatches(token,m_Pipeline,remaining)) {
         JitEntry &e=jitCache[(hint-1)/JitWays][(hint-1)&(JitWays-1)];
         Uint32 prefix;memcpy(&prefix,&m_Sreg,4);
         const unsigned clock=2-(m_CLSR&1);
         const Uint16 off=(Uint16)(pc-m_CBR);
-        if(e.status==2 && e.key.pc==pc && e.cost<=remaining &&
-           e.key.op==m_Pipeline && e.key.initial==m_PipelineFetchClocks &&
+#if SNGSU_JIT_FORCE
+        const bool current = e.status==2 && e.key.pc==pc &&
+            e.cost<=remaining && e.key.op==m_Pipeline;
+#else
+        // Production never evicts compiled entries. The hint already
+        // proves the slot, opcode, and cost until the whole cache is reset.
+        const bool current = true;
+#endif
+        if(current && e.key.initial==m_PipelineFetchClocks &&
            e.hotPrefix==prefix && ((e.key.prefix>>10)&1)==m_bB &&
            e.key.fast==((m_CFGR&0x20)!=0)) {
             const Uint8 *bytes=nullptr;
@@ -3041,6 +3053,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining,Uint32 &retired)
             }
         }
     }
+    if (!allowCold) return remaining;
 #if !SNGSU_JIT_FORCE
     // Negative admissions may be extremely frequent. Retry periodically per
     // guest PC, never on every failed lookup. Hot leaves bypass this gate.
@@ -3067,7 +3080,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining,Uint32 &retired)
 }
 
 Int32 SNGSU::RunNativeBlock(Int32 remaining,Uint32 &retired) {
-    return TryNativeBlock(remaining,retired);
+    return TryNativeBlock(remaining, retired, true);
 }
 
 __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &retired)
@@ -3153,7 +3166,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         }
         if(!e && rejected) {
 #if !SNGSU_JIT_FORCE
-            jitCooldown[pc]=31; // known unprofitable or unsupported variant
+            jitCooldown[pc]=127; // known unprofitable or unsupported variant
 #endif
 #if SNDBG_LOG
             ++m_JitRejected;
@@ -3273,12 +3286,19 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
     // These diagnostics have no guest observer during a slice; keep
     // retirement/fusion resident in host temporaries, then publish once.
     Uint32 retired = m_Runaway, fused = 0;
+#if SNGSU_JIT_ACTIVE
+    // Try a cold lookup once, at the start of a slice with enough GSU
+    // clocks for a useful block. Short slices can still use proven hints.
+    bool allowCold = remaining >= 48;
+#endif
     while (remaining > 0)
     {
 #if SNGSU_JIT_ACTIVE
         // Exact loops still run first. Re-enter compiled blocks at proven
         // hot branch targets without adding a lookup to every guest opcode.
-        if(remaining>=4) {
+        const bool probe = allowCold ||
+            (remaining >= 4 && JitHintMatches(jitHint[m_R[15]], m_Pipeline, remaining));
+        if (probe) {
 #if SNDBG_LOG
             ++m_JitProbes;
 #if !SNGSU_JIT_TEST
@@ -3286,7 +3306,8 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
             const Uint32 t=sampled?ProfCtrGetCycle():0;
 #endif
 #endif
-            const Int32 next=TryNativeBlock(remaining,retired);
+            const Int32 next=TryNativeBlock(remaining, retired, allowCold);
+            allowCold = false;
 #if SNDBG_LOG && !SNGSU_JIT_TEST
             if(sampled) {
                 const Uint32 ticks=ProfCtrGetCycle()-t;

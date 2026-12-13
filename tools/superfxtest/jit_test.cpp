@@ -61,7 +61,10 @@ static void warmAndModify()
         g.m_CBR=0xbe00;g.m_CacheValid=trial==79?0:~0u;g.m_R[15]=0xbe01;
         g.m_Pipeline=0xf0;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
         memset(g.m_Cache,1,sizeof(g.m_Cache));
-        const Uint8 body[]={0x34,0x12,0xd0,0xf1,(Uint8)(trial<40?0x11:0x77),0x33,0xd1,0xd2,0x00};
+        // Keep the modified immediate beyond the hint signature and
+        // make the trace long enough for normal JIT admission.
+        const Uint8 body[]={0x34,0x12,0xd0,0xf1,(Uint8)(trial<40?0x11:0x77),0x33,
+                            0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0x00};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
     }
@@ -131,7 +134,8 @@ static void branchTrace()
         g.m_CBR=0xac00;g.m_CacheValid=~0u;g.m_R[15]=0xac01;
         g.m_Pipeline=1;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
         memset(g.m_Cache,0,sizeof(g.m_Cache));
-        const Uint8 body[]={0xd1,5,4,0xa2,0,0,0,0x7f,0xd3,0xd4,0xd5,0};
+        const Uint8 body[]={0xd1,5,4,0xa2,0,0,0,0x7f,0xd3,0xd4,0xd5,
+                            0xd6,0xd7,0xd8,0xd9,0};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),trial&1?8:64,runs,ops);
     }
@@ -159,7 +163,7 @@ static void plotInteriorCases()
         g.m_PixFlags[0]=variant==6?0xfe:0x20;
         memset(g.m_PixColor,0x5a,sizeof(g.m_PixColor));
         memset(g.m_Cache,0,sizeof(g.m_Cache));
-        const Uint8 body[]={0xd2,0xd3,0x01,0};
+        const Uint8 body[]={0xd2,0xd3,0x01,0xd4,0xd5,0xd6,0xd7,0};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
     }
