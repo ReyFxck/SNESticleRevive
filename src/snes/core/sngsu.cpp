@@ -2743,9 +2743,10 @@ struct alignas(64) JitEntry {
     Uint8 status,count,bytes,next,seen,requirements,repeat;
     Uint16 cacheOff;
     Uint32 lineMask,hotPrefix,validationEpoch;
-    Uint32 codeOffset;
+    Uint32 codeOffset, repeatReciprocal;
     alignas(4) Uint8 guest[MaxBytes];
 };
+static_assert(sizeof(JitEntry)==128, "JIT cache entry footprint");
 // Shared, bounded, pointer-free translation cache. Generated code is
 // relocatable between SNGSU instances; validity is tied to live guest bytes,
 // not ROM address or lifetime. Never serialised and no heap allocation.
@@ -2910,6 +2911,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         e->codeOffset=jitUsed;jitUsed+=aligned;
         Uint32 *const code=jitArena+e->codeOffset;
         e->repeat=repeat;
+        e->repeatReciprocal=repeat?RepeatReciprocal(plan.cost):0;
         e->hotPrefix=(key.prefix&15)|(((key.prefix>>4)&15)<<8)|
             (((key.prefix>>8)&1)<<16)|(((key.prefix>>9)&1)<<24);
         e->end=plan.end;e->cost=plan.cost;e->last=plan.last;
@@ -2960,9 +2962,12 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 rema
         }
     }
     unsigned iterations=1;
-    if(e.repeat && !m_RomDelay && m_RamDelay==e.key.delay &&
+    // The entry budget already covers one iteration. Avoid the repeat
+    // checks entirely when a second iteration cannot fit.
+    if(e.repeat && (Uint32)remaining>=2u*e.cost &&
+       !m_RomDelay && m_RamDelay==e.key.delay &&
        (e.repeat==2 || m_R[13]==e.key.pc)) {
-        iterations=(unsigned)remaining/e.cost;
+        iterations=RepeatQuotient((Uint32)remaining,e.cost,e.repeatReciprocal);
         if(e.repeat==1) {
             const unsigned count=m_R[12]?m_R[12]:65536u;
             if(iterations>count)iterations=count;
