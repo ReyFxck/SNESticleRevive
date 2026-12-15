@@ -13,6 +13,20 @@
 namespace GsuJit {
 enum { MaxBytes=32, MaxOps=32, MaxWords=384 };
 enum { ZS=1, CY=2, OV=4, AllFlags=7 };
+// Every repeatable native leaf has a positive cost of at least three
+// clocks. Precompute the unsigned reciprocal when compiling the leaf,
+// not in the EE dispatcher. The high product rounds down by at most
+// one; a single remainder correction recovers exact division.
+inline Uint32 RepeatReciprocal(Uint32 cost) {
+    // Only powers of two divide 2^32 exactly. This avoids a 64-bit
+    // divide even in the cold compiler.
+    return ~Uint32(0)/cost+((cost&(cost-1))==0);
+}
+inline Uint32 RepeatQuotient(Uint32 budget, Uint32 cost, Uint32 reciprocal) {
+    const Uint32 q=(Uint32)((Uint64(budget)*reciprocal)>>32);
+    return q+(budget-q*cost>=cost);
+}
+
 struct Prefix { Uint8 s,d,a1,a2,b; };
 struct Op {
     Uint8 op, s,d,a1,a2,b, flags, reads, live;

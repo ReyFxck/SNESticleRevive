@@ -30,3 +30,27 @@ These counts exclude chip/RAM timing, cache misses and whole-frame work;
 they are not PS2 FPS measurements. The current scheduler still counts
 384/960 instructions per scanline. Correct SuperFX clocks, instruction
 costs, memory/cache waits and CPU synchronization remain open in issue #31.
+
+
+## Experimental native JIT dispatch
+
+`bash tools/superfxtest/test_jit.sh` runs the emitter against the host
+R5900 instruction model in both forced and normal admission modes. The
+repeat-division fixture checks 517,356 exact quotients per mode (including
+large unsigned boundaries); the scheduled-slice fixture checks 2,400
+state snapshots against single-op execution, varying slice budgets and
+changing a cached immediate through the CPU-facing register interface.
+It also requires native execution and hot hits, so a silent interpreter
+fallback cannot accidentally satisfy the fixture.
+
+The repeating-leaf dispatcher precomputes a reciprocal at compilation
+time. A 32-bit multiply-high and one remainder correction replace the
+variable division in the hot loop; single-iteration budgets skip the
+repeat calculation entirely. Guest timing and leaf admission are unchanged,
+and the translation cache entry retains its previous 128-byte footprint.
+
+For an A/B comparison against an earlier checkout, use
+`SNGSU_JIT=1 bash tools/superfxtest/compare_hotpath.sh PREVIOUS_CORE_DIRECTORY`.
+The host instruction model and synthetic workload are not a substitute for
+the native EE replay. Keep the JIT opt-in until tests of matching Star Fox
+input/checkpoints show a real improvement over the optimized interpreter.

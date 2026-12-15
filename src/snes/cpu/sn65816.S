@@ -1921,6 +1921,9 @@ _SNCPU_Fetch8Fast:
 		bltz	R_PCCount,_SNCPU_Fetch8Update
 		addiu	R_PCCount,R_PCCount,-1
 
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+_SNCPU_Fetch8Mapped:
+#endif
 #if !defined(SNCPU_ASM_VARIANT_PLAIN)
 		lwu		t0,SP_PCBank
 		subu	R_Addr,R_PC,t0
@@ -1968,8 +1971,15 @@ _SNCPU_Fetch8Update:
         andi	R_PCCount, R_PC, SNCPU_BANK_MASK		// R_PCCount = PC & 0x1FFF ^ 0x1FFF
         xori	R_PCCount, R_PCCount, SNCPU_BANK_MASK
 
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+        /* The newly mapped page contains this byte by construction. */
+        addu    R_PC,t1,R_PC
+        j       _SNCPU_Fetch8Mapped
+        addiu   R_PCCount,R_PCCount,-1
+#else
 		j		_SNCPU_Fetch8Fast        					// refetch byte
         addu	R_PC,t1,R_PC  								// R_PC -> bank read addr +  R_PC
+#endif
 
 _SNCPU_Fetch8Trap:
 		lui		R_PCCount,0xC000							// invalidate PCCount

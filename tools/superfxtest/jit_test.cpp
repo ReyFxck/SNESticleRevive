@@ -61,12 +61,96 @@ static void warmAndModify()
         g.m_CBR=0xbe00;g.m_CacheValid=trial==79?0:~0u;g.m_R[15]=0xbe01;
         g.m_Pipeline=0xf0;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
         memset(g.m_Cache,1,sizeof(g.m_Cache));
-        const Uint8 body[]={0x34,0x12,0xd0,0xf1,(Uint8)(trial<40?0x11:0x77),0x33,0xd1,0xd2,0x00};
+        // Keep the modified immediate beyond the hint signature and
+        // make the trace long enough for normal JIT admission.
+        const Uint8 body[]={0x34,0x12,0xd0,0xf1,(Uint8)(trial<40?0x11:0x77),0x33,
+                            0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0x00};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
     }
     assert(runs>=20 && ops>=100);
     printf("JIT cache warm/reuse/modification: %u native blocks, %u retired; PASS\n",runs,ops);
+}
+
+static void repeatDivision()
+{
+    unsigned cases=0;
+    for(Uint32 cost=3;cost<=128;++cost) {
+        const Uint32 reciprocal=GsuJit::RepeatReciprocal(cost);
+        for(Uint32 n=0;n<=4096;++n) {
+            assert(GsuJit::RepeatQuotient(n,cost,reciprocal)==n/cost);
+            ++cases;
+        }
+        // Exercise both signed cycle-budget extremes and the full unsigned
+        // arithmetic range, including values just around multiples.
+        for(Uint32 n : {0x7fffffffu,0x80000000u,0xffffffffu}) {
+            const Uint32 multiple=(n/cost)*cost;
+            for(Uint32 value : {n,multiple,multiple-1})
+                assert(GsuJit::RepeatQuotient(value,cost,reciprocal)==value/cost);
+            cases+=3;
+        }
+    }
+    printf("JIT repeat division: %u exact quotient cases; PASS\n",cases);
+}
+
+// Exercise the actual scheduler dispatcher rather than calling one native
+// leaf directly. Switch between cold-sized and short slices, and change a
+// cached operand from the CPU side while the same loop is still running.
+static void slicedDispatch()
+{
+    unsigned hotHits=0, nativeRuns=0;
+    for(unsigned speed=0;speed<2;++speed) {
+        Uint8 rom[1024]={},ram[1024]={},rom2[1024]={},ram2[1024]={};
+        SNGSU g, ref;
+        g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));
+        ref.SetMemory(rom2,sizeof(rom2),ram2,sizeof(ram2));
+        const Uint8 body[]={0xd1,0xd2,0xd3,0xd4,0xf0,0x34,0x12,
+                            0xd5,0xd6,0xd7,0xd8,0xd9,0x05,0xf2,0x01};
+        for(SNGSU *chip : {&g,&ref}) {
+            chip->Reset();
+            chip->m_CLSR=speed;
+            chip->m_CBR=0xef00;
+            chip->m_CacheValid=~0u;
+            chip->m_R[15]=0xef01;
+            chip->m_Pipeline=1;
+            chip->m_PipelineFetchClocks=2-speed;
+            chip->m_bGo=TRUE;
+            memset(chip->m_Cache,1,sizeof(chip->m_Cache));
+            memcpy(chip->m_Cache+1,body,sizeof(body));
+        }
+        for(unsigned i=0;i<1200;++i) {
+            // R15 and the latched opcode are deliberately left alone:
+            // an external write may occur anywhere in the trace.
+            if(i==200 || i==700) {
+                const Uint8 value=i==200?0x78:0xab;
+                // CPU cache writes incorporate the low nine bits of CBR.
+                const Uint16 reg=0x3100+((6-(g.m_CBR&511))&511);
+                g.WriteReg(reg,value);
+                ref.WriteReg(reg,value);
+            }
+            const Int32 budgets[]={128,1,4,16,64,7,32,96};
+            const Int32 budget=budgets[i%8];
+            const Int32 nativeLeft=g.RunActiveCycles(budget);
+            Int32 refLeft=budget;
+            while(refLeft>0 && ref.IsRunning()) {
+                ref.Run(1);
+                refLeft-=ref.m_LastStepClocks;
+            }
+            assert(nativeLeft==refLeft && g.IsRunning() && ref.IsRunning());
+            hash=14695981039346656037ULL;state(g,ram,sizeof(ram));
+            const Uint64 actual=hash;
+            hash=14695981039346656037ULL;state(ref,ram2,sizeof(ram2));
+            if(actual!=hash) {
+                fprintf(stderr,"JIT slice mismatch speed=%u slice=%u budget=%d\n",speed,i,budget);
+                abort();
+            }
+        }
+        nativeRuns+=g.JitRuns();
+        hotHits+=g.JitHotHits();
+    }
+    assert(nativeRuns>0 && hotHits>0);
+    printf("JIT scheduled slices: 2400 state comparisons, %u native runs, %u hot hits; PASS\n",
+           nativeRuns,hotHits);
 }
 
 static void repeatLoop()
@@ -131,7 +215,8 @@ static void branchTrace()
         g.m_CBR=0xac00;g.m_CacheValid=~0u;g.m_R[15]=0xac01;
         g.m_Pipeline=1;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
         memset(g.m_Cache,0,sizeof(g.m_Cache));
-        const Uint8 body[]={0xd1,5,4,0xa2,0,0,0,0x7f,0xd3,0xd4,0xd5,0};
+        const Uint8 body[]={0xd1,5,4,0xa2,0,0,0,0x7f,0xd3,0xd4,0xd5,
+                            0xd6,0xd7,0xd8,0xd9,0};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),trial&1?8:64,runs,ops);
     }
@@ -159,7 +244,7 @@ static void plotInteriorCases()
         g.m_PixFlags[0]=variant==6?0xfe:0x20;
         memset(g.m_PixColor,0x5a,sizeof(g.m_PixColor));
         memset(g.m_Cache,0,sizeof(g.m_Cache));
-        const Uint8 body[]={0xd2,0xd3,0x01,0};
+        const Uint8 body[]={0xd2,0xd3,0x01,0xd4,0xd5,0xd6,0xd7,0};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
     }
@@ -227,7 +312,9 @@ static void randomized()
 }
 int main()
 {
+    repeatDivision();
     warmAndModify();
+    slicedDispatch();
     repeatLoop();
     repeatMemory();
     branchTrace();

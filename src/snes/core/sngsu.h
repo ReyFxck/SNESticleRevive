@@ -161,12 +161,13 @@ public:
             // next instruction can begin. No event advances during debt.
             const Int32 budget = m_nCycleBudget + clocks;
             if (budget <= 0) m_nCycleBudget = budget;
-            else if (!m_bGo && !(m_RomDelay | m_RamDelay)) {
+            else if (m_bGo) RunActiveBudget(budget);
+            else if (!(m_RomDelay | m_RamDelay)) {
                 // Idle, with no pending bus event: exactly the same accounting
                 // as AdvanceClocks(budget), without an out-of-line call.
                 m_LastStepClocks += budget;
                 m_nCycleBudget = 0;
-            } else RunPositiveBudget(budget);
+            } else RunIdleBudget(budget);
         }
     }
 
@@ -415,10 +416,10 @@ private:
 
     Uint32 RomOffset(Uint8 uBank, Uint16 uAddr) const;  // GSU addr -> offset linear
     Uint8  RawCodeRead(Uint16 uAddr) const;             // sem passar pelo code-cache
-    template <bool fused = false> Uint8 CodeRead(Uint16 uAddr, Int32 &nFetchClocks);  // le opcode/cache e informa custo
+    template <bool fused = false> Uint8 CodeRead(Uint16 uAddr, Int32 &nFetchClocks, Int32 cacheClocks);  // le opcode/cache e informa custo
     Uint8  CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks);
-    Uint16 PipeWord();                                  // two cached operand bytes
-    Uint8  Pipe();                                       // consome byte do pipeline
+    Uint16 PipeWord(Int32 cacheClocks);                                  // two cached operand bytes
+    Uint8  Pipe(Int32 cacheClocks);                                       // consome byte do pipeline
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
     void   AdvancePendingClocks(Int32 nClocks);
     void   AdvanceFetchEvents(Int32 nClocks);
@@ -461,11 +462,17 @@ private:
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
     Int32  RunActiveCycles(Int32 remaining);
-    void RunPositiveBudget(Int32 remaining);
+    void RunIdleBudget(Int32 remaining);
+    void RunActiveBudget(Int32 budget)
+    {
+        const Int32 remaining = RunActiveCycles(budget);
+        if (remaining > 0 && !m_bGo) RunIdleBudget(remaining);
+        else m_nCycleBudget = remaining;
+    }
     Int32  RunRegisterSpan(Int32 remaining);
 #if SNGSU_JIT_ACTIVE
     Int32 RunNativeBlock(Int32 remaining, Uint32 &retired);
-    Int32 TryNativeBlock(Int32 remaining, Uint32 &retired);
+    Int32 TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold);
     Int32 FindNativeBlock(Int32 remaining, Uint32 &retired);
     Int32 ExecuteNativeBlock(const void *entry,Int32 remaining,Uint32 &retired);
 #endif
@@ -477,11 +484,11 @@ private:
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
-    Bool   CanPairFetch(Int32 remaining, Uint32 retired) const;
+    Bool   CanPairFetch(Int32 remaining, Uint32 retired, Int32 firstClocks) const;
 #if SNDBG_LOG
     void ReportWatchdog();
 #endif
-    Bool   Step(Int32 &remaining, Uint32 &retired, Uint32 &fused);           // executes one or more clock-bounded opcodes; false only on STOP
+    Bool   Step(Int32 &remaining, Uint32 &retired, Uint32 &fused, Int32 cacheClocks);           // executes one or more clock-bounded opcodes; false only on STOP
 };
 
 #endif
