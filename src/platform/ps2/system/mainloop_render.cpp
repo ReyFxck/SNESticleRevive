@@ -251,9 +251,10 @@ void MainLoopSafeFrameskipAfterFlip()
 
 	const int hz = GSK_GetRefreshHz();
 	if (hz > 0) _SafeFrameskip.SetHostPeriod(PROFCTR_COUNT_HZ / (Uint32)hz);
-	Bool bSnesGameplay = (!_bMenu && _pSystem == _pSnes &&
+	Bool bSnesGameplay = (!_bMenu && _pSnes && _pSystem == _pSnes &&
 	                      !_MainLoop_BlackScreen) ? TRUE : FALSE;
-	_SafeFrameskip.AfterFlip(ProfCtrGetCycle(), bSnesGameplay);
+	_SafeFrameskip.AfterFlip(ProfCtrGetCycle(), bSnesGameplay,
+	                         bSnesGameplay ? _pSnes->GetFrame() : 0u);
 #endif
 }
 
