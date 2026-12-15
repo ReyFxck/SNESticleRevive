@@ -30,7 +30,6 @@ public:
 		m_bWasGameplay = FALSE;
 		m_uPendingCatchup = 0;
 		m_uLastFlip = 0;
-		m_uLastSourceFrame = 0;
 		m_uPeriod = 0;
 		m_uHostPeriod = 0;
 		m_uSampleCount = 0;
@@ -61,7 +60,7 @@ public:
 		return uFrames;
 	}
 
-	void AfterFlip(Uint32 uNow, Bool bGameplay, Uint32 uSourceFrame)
+	void AfterFlip(Uint32 uNow, Bool bGameplay)
 	{
 		if (m_uLastFlip != 0)
 		{
@@ -81,23 +80,23 @@ public:
 				{
 					Learn(uDelta, bGameplay);
 
-				const Uint32 uSourceFrames = uSourceFrame - m_uLastSourceFrame;
-				if (bGameplay && m_bWasGameplay && uSourceFrames != 0 &&
+					if (bGameplay && m_bWasGameplay &&
 					    m_uSampleCount >= 3u && m_uPeriod != 0 &&
 					    (Uint64)uDelta * 2u >
 					    (Uint64)m_uPeriod * 3u)
 					{
-					/* Count the frames already run between these flips,
-					   including hidden frames. Charging them again makes a
-					   sustained slow scene request larger and larger batches. */
+						/* Completed flips are phase-locked to VBlank, so the
+						   nearest period count tells us how many emulated frames
+						   must run before the next visible one. */
 						Uint32 uPeriods = (uDelta + m_uPeriod / 2u) / m_uPeriod;
-					Uint32 uCatchup = uPeriods > uSourceFrames ?
-					                  uPeriods - uSourceFrames : 0u;
+						Uint32 uCatchup = uPeriods > 1u ? uPeriods - 1u : 0u;
 						if (uCatchup > SNESTICLE_MAX_CATCHUP_FRAMES)
 							uCatchup = SNESTICLE_MAX_CATCHUP_FRAMES;
 						m_uPendingCatchup = uCatchup;
 					}
-				else if (bGameplay)
+					else if (bGameplay && m_uPeriod != 0 &&
+					         (Uint64)uDelta * 2u <=
+					         (Uint64)m_uPeriod * 3u)
 					{
 						m_uPendingCatchup = 0;
 					}
@@ -106,7 +105,6 @@ public:
 		}
 
 		m_uLastFlip = uNow;
-		m_uLastSourceFrame = uSourceFrame;
 		m_bWasGameplay = bGameplay;
 		if (!bGameplay)
 			CancelRecovery();
@@ -161,7 +159,6 @@ private:
 	Bool m_bWasGameplay;
 	Uint32 m_uPendingCatchup;
 	Uint32 m_uLastFlip;
-	Uint32 m_uLastSourceFrame;
 	Uint32 m_uPeriod;
 	Uint32 m_uHostPeriod;
 	Uint32 m_uSamples[3];
