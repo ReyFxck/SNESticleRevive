@@ -1181,9 +1181,9 @@ inline void SNGSU::ColorWrite(Uint8 src)
 // cached and uncached fetches use CodeRead and ordered pending events.
 // The eligibility check has no side effects. All fused paths then jump to
 // one fetch block inside Step, eliminating the per-successor EE stack frame.
-SNGSU_ALWAYS_INLINE Bool SNGSU::CanPairFetch(Int32 remaining, Uint32 retired) const
+SNGSU_ALWAYS_INLINE Bool SNGSU::CanPairFetch(Int32 remaining, Uint32 retired, Int32 firstClocks) const
 {
-    if (remaining <= m_LastStepClocks || m_LastStepClocks <= 0 ||
+    if (remaining <= firstClocks || firstClocks <= 0 ||
         m_PipelineFetchClocks <= 0) return FALSE;
 #if SNDBG_LOG
     if (retired == 2000000u) return FALSE;
@@ -1228,7 +1228,9 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
 fetch_normal:
 #endif
     const Int32 fetch = m_PipelineFetchClocks;
-    m_LastStepClocks = fetch > 0 ? fetch : 0;
+    // Simple opcodes keep their fetch cost in a host register. The timed
+    // helpers still update the member when an opcode can add bus clocks.
+    Int32 instructionClocks = fetch > 0 ? fetch : 0;
 #if SNDBG_DEEP
     m_Diag.Instructions++;
     m_Diag.CurrentJobInstructions++;
@@ -1367,8 +1369,10 @@ fetch_normal:
         break;
     case 0x4C: // PLOT / RPIX (ALT1)
     {
+        m_LastStepClocks = instructionClocks;
         if (m_bAlt1) { Uint16 px = Rpix(); SetZSfromWord(px); WriteRegister(m_Dreg, px); }
         else         { Plot(); }
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x4E: // COLOR / CMODE (ALT1)
@@ -1380,6 +1384,7 @@ fetch_normal:
         break;
     case 0xEF: // GETB / GETBH / GETBL / GETBS
     {
+        m_LastStepClocks = instructionClocks;
         const Uint16 sr = m_R[m_Sreg];
         Uint8 byte;
         if (!m_bRomRead && !m_RomBufValid) UpdateRomBuffer();
@@ -1393,6 +1398,7 @@ fetch_normal:
             WriteRegister(m_Dreg, (Uint16)((sr & 0xFF00) | byte));
         else                                  // GETB: zero-expand
             WriteRegister(m_Dreg, (Uint16)byte);
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x03: // LSR
@@ -1449,6 +1455,7 @@ fetch_normal:
         break;
     case 0x9F: // FMULT / LMULT (ALT1)
     {
+        m_LastStepClocks = instructionClocks;
         const Uint16 sr = m_R[m_Sreg];
         // Produto com sinal de Sreg x R6 (32 bits).  FMULT: 16 bits altos ->
         // destino, CY = bit15 do produto.  LMULT (ALT1): alem disso, 16 bits
@@ -1461,13 +1468,18 @@ fetch_normal:
         WriteRegister(m_Dreg, hi);
         SetZSfromWord(hi);
         m_bCY = ((up >> 15) & 1) != 0;                 // CY = bit15 do produto
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x80: case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
     case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8C: case 0x8D: case 0x8E: case 0x8F: // MULT / UMULT / +#imm (low 16)
     {
         const Uint16 sr = m_R[m_Sreg];
-        if (!(m_CFGR & 0x20)) AdvanceClocks(cacheClocks);
+        if (!(m_CFGR & 0x20))
+        {
+            instructionClocks += cacheClocks;
+            AdvanceFetchEvents(cacheClocks);
+        }
         Int32 r;
         if (m_bAlt1) {                        // UMULT (sem sinal)
             Uint32 b = m_bAlt2 ? (Uint32)n : (Uint32)(Uint8)m_R[n];
@@ -1505,6 +1517,7 @@ fetch_normal:
     case 0xA0: case 0xA1: case 0xA2: case 0xA3: case 0xA4: case 0xA5: case 0xA6: case 0xA7:
     case 0xA8: case 0xA9: case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF: // IBT Rn,#imm8 / LMS / SMS
     {
+        m_LastStepClocks = instructionClocks;
         if (m_bAlt1) {                        // LMS Rn,(yy): Rn = word[ramb:kk*2]
             Uint16 addr = (Uint16)(Pipe(cacheClocks) * 2);
             SyncRamBuffer();
@@ -1518,11 +1531,13 @@ fetch_normal:
             Uint8 imm = Pipe(cacheClocks);
             WriteRegister(n, (Uint16)(Int16)(Int8)imm);
         }
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5: case 0xF6: case 0xF7:
     case 0xF8: case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD: case 0xFE: case 0xFF: // IWT Rn,#imm16 / LM / SM
     {
+        m_LastStepClocks = instructionClocks;
         if (m_bAlt1) {                        // LM Rn,(hilo)
             Uint16 addr = PipeWord(cacheClocks);
             SyncRamBuffer();
@@ -1536,6 +1551,7 @@ fetch_normal:
             Uint16 value = PipeWord(cacheClocks);
             WriteRegister(n, value);
         }
+        instructionClocks = m_LastStepClocks;
     }
         break;
     // Dispatch each condition directly rather than using a second
@@ -1554,7 +1570,9 @@ fetch_normal:
     case 0x0F: take =  m_bOV;
     branch:
     {
+        m_LastStepClocks = instructionClocks;
         const Int8 disp = (Int8)Pipe(cacheClocks);
+        instructionClocks = m_LastStepClocks;
 #if SNDBG_DEEP
         m_Diag.Branches++;
         if (take) m_Diag.BranchesTaken++;
@@ -1575,7 +1593,7 @@ fetch_normal:
         // Execute INC in the delay slot, fetching from the resolved target
         // (or the fall-through address) before incrementing R1.
         if ((m_Pipeline == 0xd1 || m_Pipeline == 0x4c || m_Pipeline == 0x01) &&
-            CanPairFetch(remaining, retired))
+            CanPairFetch(remaining, retired, instructionClocks))
         {
             goto pair_fetch;
         }
@@ -1585,26 +1603,32 @@ fetch_normal:
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
     case 0x38: case 0x39: case 0x3A: case 0x3B: // STW (Rn) / STB (Rn) [ALT1]
     {
+        m_LastStepClocks = instructionClocks;
         Uint16 addr = m_R[n];
         if (m_bAlt1) RamBufferWrite(RamLinear(addr), (Uint8)(m_R[m_Sreg] & 0xFF)); // STB
         else RamWriteWord(addr, m_R[m_Sreg]); // STW
         m_LastRamAddr = addr;
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
     case 0x48: case 0x49: case 0x4A: case 0x4B: // LDW (Rn) / LDB (Rn) [ALT1]
     {
+        m_LastStepClocks = instructionClocks;
         Uint16 addr = m_R[n];
         SyncRamBuffer();
         const Int32 latency = cacheClocks + 4;
         if (m_bAlt1) { AdvanceClocks(latency); WriteRegister(m_Dreg, (Uint16)RamReadByte(RamLinear(addr))); } // LDB
         else { AdvanceClocks(2 * latency); WriteRegister(m_Dreg, RamReadWordReady(addr)); } // LDW
         m_LastRamAddr = addr;
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x90: // SBK (escreve no ultimo end. RAM)
     {
+        m_LastStepClocks = instructionClocks;
         RamWriteWord(m_LastRamAddr, m_R[m_Sreg]);
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x91: case 0x92: case 0x93: case 0x94: // LINK #n
@@ -1632,6 +1656,7 @@ fetch_normal:
     }
     case 0xDF: // GETC / RAMB / ROMB
     {
+        m_LastStepClocks = instructionClocks;
         if (m_bAlt1 && m_bAlt2)
         {
             SyncRomBuffer();
@@ -1647,6 +1672,7 @@ fetch_normal:
             SyncRomBuffer();
             ColorWrite(m_RomBuffer);                                    // GETC
         }
+        instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x02: // CACHE
@@ -1670,6 +1696,7 @@ fetch_normal:
         m_Pipeline = 0x01;                    // proxima partida inicia por NOP
         ResetPrefix();
         m_R[15]++;
+        m_LastStepClocks = instructionClocks;
         return FALSE; // STOP is the only opcode that clears GO
     }
     case 0x01: // NOP
@@ -1689,14 +1716,14 @@ pair_fetch:
     {
         // The prior instruction has retired logically but not incremented
         // R15. Its successor fetch sees the resolved PC, exactly as before.
-        remaining -= m_LastStepClocks;
+        remaining -= instructionClocks;
         const Uint16 pc = (Uint16)(m_R[15] + 1);
         op = m_Pipeline;
 #if SNDBG_LOG
         ++fused;
 #endif
         const Int32 clocks = m_PipelineFetchClocks;
-        m_LastStepClocks = clocks;
+        instructionClocks = clocks;
         AdvanceFetchEvents(clocks);
 #if SNDBG_DEEP
         ++m_Profile.opcode[op];
@@ -1721,7 +1748,9 @@ pair_fetch:
         else if (op == 0x4c)
         {
             ResetPrefix();
+            m_LastStepClocks = instructionClocks;
             Plot();
+            instructionClocks = m_LastStepClocks;
         }
         ResetPrefix(); // LOOP/delay-slot path does not chain another pair
         goto retire_flow;
@@ -1730,9 +1759,10 @@ retire_flow:
 #if SNGSU_JIT_ACTIVE
     // Only at control-flow boundaries, and only when a compiled entry is
     // known for this PC. Cold sites keep the existing interpreter loop.
-    if(remaining-m_LastStepClocks>=8 &&
-       JitHintMatches(jitHint[(Uint16)(m_R[15]+1)],m_Pipeline,remaining-m_LastStepClocks)) {
+    if(remaining-instructionClocks>=8 &&
+       JitHintMatches(jitHint[(Uint16)(m_R[15]+1)],m_Pipeline,remaining-instructionClocks)) {
         ++m_R[15];
+        m_LastStepClocks = instructionClocks;
         return TRUE;
     }
 #endif
@@ -1746,12 +1776,13 @@ retire_pc:
     // Keep the normal retirement path in the same decoder. A single
     // legacy Run(1) still has zero budget and cannot enter another opcode.
     // Deep mode retains its per-opcode profiling scope.
-    if (m_LastStepClocks > 0 && remaining > m_LastStepClocks)
+    if (instructionClocks > 0 && remaining > instructionClocks)
     {
-        remaining -= m_LastStepClocks;
+        remaining -= instructionClocks;
         goto fetch_normal;
     }
 #endif
+    m_LastStepClocks = instructionClocks;
     return TRUE;
 }
 
@@ -3343,18 +3374,14 @@ void SNGSU::RunCycles(Int32 nClocks)
     if (nClocks <= 0) return;
     const Int32 remaining = m_nCycleBudget + nClocks;
     if (remaining <= 0) { m_nCycleBudget = remaining; return; }
-    RunPositiveBudget(remaining);
+    if (m_bGo) RunActiveBudget(remaining);
+    else RunIdleBudget(remaining);
 }
 
-void SNGSU::RunPositiveBudget(Int32 remaining)
+void SNGSU::RunIdleBudget(Int32 remaining)
 {
-    if (m_bGo) remaining = RunActiveCycles(remaining);
-    if (remaining > 0 && !m_bGo)
-    {
-        AdvanceClocks(remaining);
-        remaining = 0;
-    }
-    m_nCycleBudget = remaining;
+    AdvanceClocks(remaining);
+    m_nCycleBudget = 0;
 }
 
 static inline Int32 GoPollPrefixClocks(Int32 ops, Int32 load, Int32 alu, Int32 period)

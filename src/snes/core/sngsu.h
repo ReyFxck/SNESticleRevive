@@ -161,12 +161,13 @@ public:
             // next instruction can begin. No event advances during debt.
             const Int32 budget = m_nCycleBudget + clocks;
             if (budget <= 0) m_nCycleBudget = budget;
-            else if (!m_bGo && !(m_RomDelay | m_RamDelay)) {
+            else if (m_bGo) RunActiveBudget(budget);
+            else if (!(m_RomDelay | m_RamDelay)) {
                 // Idle, with no pending bus event: exactly the same accounting
                 // as AdvanceClocks(budget), without an out-of-line call.
                 m_LastStepClocks += budget;
                 m_nCycleBudget = 0;
-            } else RunPositiveBudget(budget);
+            } else RunIdleBudget(budget);
         }
     }
 
@@ -461,7 +462,13 @@ private:
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
 
     Int32  RunActiveCycles(Int32 remaining);
-    void RunPositiveBudget(Int32 remaining);
+    void RunIdleBudget(Int32 remaining);
+    void RunActiveBudget(Int32 budget)
+    {
+        const Int32 remaining = RunActiveCycles(budget);
+        if (remaining > 0 && !m_bGo) RunIdleBudget(remaining);
+        else m_nCycleBudget = remaining;
+    }
     Int32  RunRegisterSpan(Int32 remaining);
 #if SNGSU_JIT_ACTIVE
     Int32 RunNativeBlock(Int32 remaining, Uint32 &retired);
@@ -477,7 +484,7 @@ private:
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
-    Bool   CanPairFetch(Int32 remaining, Uint32 retired) const;
+    Bool   CanPairFetch(Int32 remaining, Uint32 retired, Int32 firstClocks) const;
 #if SNDBG_LOG
     void ReportWatchdog();
 #endif

@@ -758,10 +758,13 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
 {
     if (!m_bSuperFX)
         return;
-    if (nClock < 0) nClock = 0;
     if (nClock > m_nGSULineLimit) nClock = m_nGSULineLimit;
+    // The line cursor starts at zero and only advances. Negative CPU
+    // timestamps cannot pass this gate.
     if (nClock <= m_nGSULineClock)
         return;
+    const Int32 elapsed = nClock - m_nGSULineClock;
+    m_nGSULineClock = nClock;
 #if SNDBG_LOG
     Uint32 uStart = ProfCtrGetCycle();
 #endif
@@ -770,7 +773,7 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
     const Int32 sampleGroup = wasRunning ? SampleGSUSlice(m_GSU) : -1;
     const Uint32 sampleBefore = sampleGroup >= 0 ? m_GSU.WindowInstructions() : 0;
 #endif
-    m_GSU.RunMasterCycles(nClock - m_nGSULineClock);
+    m_GSU.RunMasterCycles(elapsed);
 #if SNDBG_LOG
     const Uint32 ticks = ProfCtrGetCycle() - uStart;
     g_TmgCycGSU += ticks;
@@ -781,9 +784,6 @@ void SnesSystem::SyncGSUTo(Int32 nClock)
         g_GSUSliceSampleTicks[sampleGroup] += ticks;
         g_GSUSliceSampleInstructions[sampleGroup] += (Uint32)(m_GSU.WindowInstructions() - sampleBefore);
     }
-#endif
-    m_nGSULineClock = nClock;
-#if SNDBG_LOG
     if (wasRunning && !m_GSU.IsRunning()) TraceGSUJob("stop");
 #endif
     if (m_GSU.IrqPending()) RefreshSCPUIRQ();
