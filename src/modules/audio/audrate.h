@@ -15,6 +15,7 @@ typedef struct {
     uint32_t frame, blank, source_hz, host_hz;
     uint32_t frames[AUD_RATE_WINDOW], blanks[AUD_RATE_WINDOW];
     uint32_t total_frames, total_blanks, pos, count, rate;
+    uint32_t slow_streak;
     int valid;
 } AudRateClock;
 
@@ -40,6 +41,17 @@ static inline uint32_t AudRateClockObserve(AudRateClock *c, uint32_t frame,
         return c->rate;
     }
     if (!db) return c->rate;
+    /* A same-region guest that advances once per two (or more) host
+       blanks for consecutive observations has genuinely slowed down.
+       A six-interval average alone reacts too late and drains the PCM
+       reserve just as the heavy scene begins. Do not classify the
+       normal 50/60-Hz conversion holds or isolated missed blanks this
+       way. Saturate the streak; only the second observation matters. */
+    if (source_hz == host_hz && df == 1 && db >= 2) {
+        if (c->slow_streak < 2) ++c->slow_streak;
+    } else {
+        c->slow_streak = 0;
+    }
     c->frame = frame; c->blank = blank;
     c->total_frames -= c->frames[c->pos];
     c->total_blanks -= c->blanks[c->pos];
@@ -56,7 +68,15 @@ static inline uint32_t AudRateClockObserve(AudRateClock *c, uint32_t frame,
     if (target < AUD_RATE_MIN) target = AUD_RATE_MIN;
     /* A half-step low-pass smooths pitch changes; snap the final 0.8%
        back to exact unity instead of leaving a permanent resample phase. */
-    c->rate = (c->rate + target + 1u) >> 1;
+    if (c->slow_streak >= 2) {
+        // Two consecutive late intervals warrant a faster attack. Both
+        // intervals imply a rate at or below the supported 0.5 floor.
+        // Recovery remains filtered by the ordinary rolling clock.
+        target = AUD_RATE_MIN;
+        c->rate = (c->rate + 3u * target + 2u) >> 2;
+    } else {
+        c->rate = (c->rate + target + 1u) >> 1;
+    }
     if (target == AUD_RATE_ONE && c->rate >= AUD_RATE_ONE - 256u)
         c->rate = AUD_RATE_ONE;
     return c->rate;

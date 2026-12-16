@@ -70,7 +70,7 @@ static bool CheckCompose()
     return true;
 }
 
-template<bool Subtract, bool Half>
+template<bool Subtract, bool Half, bool Carrier16>
 static bool CheckMath8()
 {
     Uint32 colors[256], packed[256], actual[8] _ALIGN(16);
@@ -83,12 +83,12 @@ static bool CheckMath8()
         }
         Uint32 fixed=Next(), uniform=Next();
         bool flat=(n&1)!=0;
-        SnesPPUProbeMath8<Subtract,Half>(actual,main,sub,packed,SnesPPUProbePack(fixed),
+        SnesPPUProbeMath8Native<Subtract,Half,Carrier16>(actual,main,sub,colors,packed,SnesPPUProbePack(fixed),
                                          flat,SnesPPUProbePack(uniform));
         for (unsigned j=0;j<8;++j)
             if (actual[j]!=SnesPPUProbeCarrier(SnesPPUProbeBlendPixel(colors[main[j]],
                         flat ? uniform : sub[j] ? colors[sub[j]] : fixed,
-                        true,true,Half,Subtract,15),true)) return false;
+                        true,true,Half,Subtract,15),Carrier16)) return false;
     }
     return true;
 }
@@ -98,11 +98,13 @@ int main()
     if (!SnesPPUProbeCheckNativeMath()) {
         std::puts("FAIL packed four-lane math"); return 1;
     }
-    if (!CheckMath8<false,false>() || !CheckMath8<false,true>() ||
-        !CheckMath8<true,false>() || !CheckMath8<true,true>()) {
+    if (!CheckMath8<false,false,true>() || !CheckMath8<false,true,true>() ||
+        !CheckMath8<true,false,true>() || !CheckMath8<true,true,true>() ||
+        !CheckMath8<false,false,false>() || !CheckMath8<false,true,false>() ||
+        !CheckMath8<true,false,false>() || !CheckMath8<true,true,false>()) {
         std::puts("FAIL 8-pixel indexed math"); return 1;
     }
     if (!CheckCompose<false>() || !CheckCompose<true>()) return 1;
-    std::puts("PASS 2048 math vectors, 32768 indexed math pixels and 4194304 composed/direct pixels, exact RGBA and native carrier");
+    std::puts("PASS 4096 math vectors, 65536 indexed math pixels and 4194304 composed/direct pixels, exact RGBA and native carrier");
     return 0;
 }

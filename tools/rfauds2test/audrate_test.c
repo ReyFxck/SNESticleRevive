@@ -39,6 +39,45 @@ static void check_clock(void)
     assert(AudRateClockObserve(&c,2,99,60,60)==AUD_RATE_ONE);
 }
 
+static void check_attack(void)
+{
+    AudRateClock c;
+    AudRateClockReset(&c);
+    uint32_t f=0, v=0;
+    for (unsigned i=0;i<12;++i)
+        assert(AudRateClockObserve(&c,f++,v++,60,60)==AUD_RATE_ONE);
+    // One missed blank still uses the ordinary smoothed estimate.
+    v++;
+    uint32_t rate=AudRateClockObserve(&c,f++,v++,60,60);
+    assert(c.slow_streak==1 && rate>AUD_RATE_MIN+4096);
+    rate=AudRateClockObserve(&c,f++,v++,60,60);
+    assert(c.slow_streak==0 && rate>AUD_RATE_MIN+4096);
+    // A sustained 30 FPS transition now replenishes PCM quickly, not
+    // only after the six-entry estimator has forgotten the old scene.
+    AudRateClockReset(&c); f=v=0;
+    for (unsigned i=0;i<12;++i)
+        assert(AudRateClockObserve(&c,f++,v++,60,60)==AUD_RATE_ONE);
+    v++;
+    rate=AudRateClockObserve(&c,f++,v,60,60);
+    assert(c.slow_streak==1 && rate>AUD_RATE_MIN+4096);
+    v+=2;
+    rate=AudRateClockObserve(&c,f++,v,60,60);
+    assert(c.slow_streak==2 && rate<=AUD_RATE_MIN+4096);
+    v+=2;
+    rate=AudRateClockObserve(&c,f++,v,60,60);
+    assert(rate<=AUD_RATE_MIN+1024);
+    for (unsigned i=0;i<120;++i) {
+        v++;
+        rate=AudRateClockObserve(&c,f++,v,60,60);
+    }
+    assert(rate==AUD_RATE_ONE && !c.slow_streak);
+    // Region conversion cannot activate the same-region attack.
+    AudRateClockReset(&c);
+    for (unsigned i=0;i<25;++i) {
+        (void)AudRateClockObserve(&c,i,2*i,50,60);
+        assert(!c.slow_streak);
+    }
+}
 static void check_pcm(void)
 {
     enum {N=4096};
@@ -79,7 +118,7 @@ static void check_pcm(void)
 
 int main(void)
 {
-    check_clock();check_pcm();
-    puts("audrate: PASS (60/30/recovery, PAL cadence, wrap/reset, Q15 PCM bounds, chunk parity, unity identity)");
+    check_clock();check_attack();check_pcm();
+    puts("audrate: PASS (60/30/recovery, PAL cadence, fast sustained-lag attack, wrap/reset, Q15 PCM bounds, chunk parity, unity identity)");
     return 0;
 }

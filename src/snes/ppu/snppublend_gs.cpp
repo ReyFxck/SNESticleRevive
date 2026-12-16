@@ -405,7 +405,7 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uOutAddr)
     // retain the bit-exact scalar path if a native check fails.
     SnesPPUProbeMmiReady = SnesPPUProbeCheckNativeMath();
 #if SNDBG_LOG
-    DLog("[snes-gs-mmi-math] self-test=%s vectors=2048",
+    DLog("[snes-gs-mmi-math] self-test=%s vectors=4096",
          SnesPPUProbeMmiReady ? "pass" : "fallback");
 #endif
 #endif
