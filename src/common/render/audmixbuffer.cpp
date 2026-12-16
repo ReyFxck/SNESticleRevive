@@ -111,31 +111,37 @@ static void AudConvertPair(Int16 *pOut, Int32 hist, const Int16 *pIn)
     pOut[2] = (Int16)y;
 }
 
-Int32 AudMixBuffer::ConvertSamples2to3(Int16 *pOut, Int16 *pIn,
-    Int32 nSamples, Int32 *pPrevSample, Int16 *pPending, Int32 *pPendingCount)
+Int32 AudMixBuffer::ConvertSamplesStereo_32000(Int16 *pLeftSamples, Int16 *pRightSamples,
+    Int16 *pOutLeft, Int16 *pOutRight, Int32 nInSamples)
 {
-    Int16 *pOutStart = pOut;
-    Int32 hist = *pPrevSample;
-    Int32 pending = *pPendingCount;
+    PROF_ENTER("Aud_Convert");
+    Int16 *pOutStart = pOutLeft;
+    Int32 histL = m_iPrevSample[0], histR = m_iPrevSample[1];
+    Int32 pending = m_nResamplePending;
     Int32 consumed = 0;
 
-    /* Only boundary pairs use this staging path. As soon as the pending
-       pair comes entirely from pIn, process contiguous input directly. */
+    // Both channels consume the same source frames and share lookahead
+    // count. Keep independent histories, but run the boundary and pair
+    // scheduling once, including odd-sized inputs and mono aliasing.
     while (pending)
     {
-        while (pending < 4 && consumed < nSamples)
-            pPending[pending++] = pIn[consumed++];
-        if (pending < 4)
+        while (pending < 4 && consumed < nInSamples)
         {
-            *pPendingCount = pending;
-            *pPrevSample = hist;
-            return (Int32)(pOut - pOutStart);
+            m_ResamplePending[0][pending] = pLeftSamples[consumed];
+            m_ResamplePending[1][pending] = pRightSamples[consumed];
+            ++pending; ++consumed;
         }
-        AudConvertPair(pOut, hist, pPending);
-        pOut += 3;
-        hist = pPending[1];
-        pPending[0] = pPending[2];
-        pPending[1] = pPending[3];
+        if (pending < 4) break;
+        AudConvertPair(pOutLeft, histL, m_ResamplePending[0]);
+        AudConvertPair(pOutRight, histR, m_ResamplePending[1]);
+        pOutLeft += 3; pOutRight += 3;
+        histL = m_ResamplePending[0][1];
+        histR = m_ResamplePending[1][1];
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            m_ResamplePending[ch][0] = m_ResamplePending[ch][2];
+            m_ResamplePending[ch][1] = m_ResamplePending[ch][3];
+        }
         pending = 2;
         if (consumed >= 2)
         {
@@ -143,31 +149,29 @@ Int32 AudMixBuffer::ConvertSamples2to3(Int16 *pOut, Int16 *pIn,
             pending = 0;
         }
     }
-    for (; consumed + 3 < nSamples; consumed += 2)
-    {
-        AudConvertPair(pOut, hist, pIn + consumed);
-        hist = pIn[consumed + 1];
-        pOut += 3;
-    }
-    while (consumed < nSamples)
-        pPending[pending++] = pIn[consumed++];
-    *pPendingCount = pending;
-    *pPrevSample = hist;
-    return (Int32)(pOut - pOutStart);
-}
 
-Int32 AudMixBuffer::ConvertSamplesStereo_32000(Int16 *pLeftSamples, Int16 *pRightSamples, Int16 *pOutLeft, Int16 *pOutRight, Int32 nInSamples)
-{
-    Int32 leftPending = m_nResamplePending;
-    Int32 rightPending = m_nResamplePending;
-    PROF_ENTER("Aud_Convert");
-    ConvertSamples2to3(pOutLeft, pLeftSamples, nInSamples,
-        &m_iPrevSample[0], m_ResamplePending[0], &leftPending);
-    Int32 nOutSamples = ConvertSamples2to3(pOutRight, pRightSamples, nInSamples,
-        &m_iPrevSample[1], m_ResamplePending[1], &rightPending);
-    m_nResamplePending = rightPending;
+    if (!pending)
+    {
+        for (; consumed + 3 < nInSamples; consumed += 2)
+        {
+            AudConvertPair(pOutLeft, histL, pLeftSamples + consumed);
+            AudConvertPair(pOutRight, histR, pRightSamples + consumed);
+            histL = pLeftSamples[consumed + 1];
+            histR = pRightSamples[consumed + 1];
+            pOutLeft += 3; pOutRight += 3;
+        }
+    }
+    while (consumed < nInSamples)
+    {
+        m_ResamplePending[0][pending] = pLeftSamples[consumed];
+        m_ResamplePending[1][pending] = pRightSamples[consumed];
+        ++pending; ++consumed;
+    }
+    m_nResamplePending = pending;
+    m_iPrevSample[0] = histL;
+    m_iPrevSample[1] = histR;
     PROF_LEAVE("Aud_Convert");
-    return nOutSamples;
+    return (Int32)(pOutLeft - pOutStart);
 }
 
 void AudMixBuffer::OutputSamplesStereo(Int16 *pLeftSamples, Int16 *pRightSamples, Int32 nSamples)

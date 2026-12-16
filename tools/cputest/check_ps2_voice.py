@@ -275,6 +275,80 @@ def test_mmi(code):
     print('PS2 MMI voice instruction model: PASS (4096 cases; main/echo PCM, overflow, saturation, exact bounds)')
 
 
+def check_fir_mmi(code, rng):
+    """Execute the native FIR dot leaf. The oracle uses scalar products."""
+    history = [[rng.choice([-32768, 32767, rng.randrange(-32768,32768)])
+                for _ in range(8)] for _ in range(2)]
+    coeff = [rng.choice([-128,127,0,rng.randrange(-128,128)]) for _ in range(8)]
+    mem = {
+        0x1000: bytearray(struct.pack('<8h',*history[0])),
+        0x2000: bytearray(struct.pack('<8h',*history[1])),
+        0x3000: bytearray(struct.pack('<8h',*coeff)),
+        0x4000: bytearray(b'\xa5'*24),
+    }
+    # Poison all unused bits; the dot routine initializes every vector.
+    r = [rng.getrandbits(128) for _ in range(32)]
+    r[0] = 0
+    r[4:8] = [0x1000,0x2000,0x3000,0x4008]
+    r[31] = 0x8000
+
+    def access(addr,size):
+        assert addr % size == 0
+        for base,buf in mem.items():
+            if base <= addr and addr+size <= base+len(buf):
+                return buf,addr-base
+        raise AssertionError(('FIR address',hex(addr),size))
+
+    def execute(w):
+        op,rs,rt,rd,sh,fn = w>>26,(w>>21)&31,(w>>16)&31,(w>>11)&31,(w>>6)&31,w&63
+        if not w: return
+        if op==0x1e:
+            buf,off=access((r[rs]+signed(w,16))&0xffffffff,16)
+            r[rt]=int.from_bytes(buf[off:off+16],'little')
+        elif op==0x2b:
+            buf,off=access((r[rs]+signed(w,16))&0xffffffff,4)
+            buf[off:off+4]=(r[rt]&0xffffffff).to_bytes(4,'little')
+        elif op==0 and fn==0x3e:
+            r[rd]=(r[rd]&~MASK64)|((r[rt]&MASK64)>>(sh+32))
+        elif op==0 and fn==0x21:
+            r[rd]=(r[rd]&~MASK64)|(signed(r[rs]+r[rt],32)&MASK64)
+        elif op==0x1c:
+            a,b=r[rs],r[rt]
+            sub=w&0xfc0007ff
+            if sub==0x70000449:  # PHMADH, four adjacent halfword pair sums
+                p=[x*y for x,y in zip(lanes(a,16),lanes(b,16))]
+                r[rd]=pack([p[i]+p[i+1] for i in range(0,8,2)],32)
+            elif sub==0x700003a9:  # PCPYUD
+                r[rd]=(a>>64)|(b&(~MASK64&MASK128))
+            elif sub==0x70000008:
+                r[rd]=pack([x+y for x,y in zip(lanes(a,32),lanes(b,32))],32)
+            else: raise AssertionError(('FIR MMI',hex(w),hex(sub)))
+        else: raise AssertionError(('FIR opcode',hex(w)))
+        r[0]=0
+
+    pc=0
+    while pc != 0x8000//4:
+        assert 0<=pc<len(code)
+        w=code[pc]
+        if w>>26==0 and w&63==8:
+            execute(code[pc+1])
+            pc=(r[(w>>21)&31]&0xffffffff)//4
+        else:
+            execute(w); pc+=1
+    expected=[sum(a*b for a,b in zip(channel,coeff)) for channel in history]
+    assert mem[0x4000]==b'\xa5'*8+struct.pack('<ii',*expected)+b'\xa5'*8
+    assert mem[0x1000]==struct.pack('<8h',*history[0])
+    assert mem[0x2000]==struct.pack('<8h',*history[1])
+    assert mem[0x3000]==struct.pack('<8h',*coeff)
+
+
+def test_fir_mmi(code):
+    rng=random.Random(8300)
+    for _ in range(8192):
+        check_fir_mmi(code,rng)
+    print('PS2 MMI FIR instruction model: PASS (8192 stereo dot products; exact sums and guards)')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('elf', type=Path)
@@ -286,3 +360,4 @@ if __name__ == '__main__':
               rng.choice([-128,-1,0,1,127,rng.randrange(-128,128)]))
     print('PS2 voice instruction model: PASS (2048 cases; PCM, overflow, zero count, bounds)')
     test_mmi(read_code(parser.parse_args().elf, 'SNSpcMixVoiceMMIPS2'))
+    test_fir_mmi(read_code(parser.parse_args().elf, 'SNSpcFIRDotMMIPS2'))

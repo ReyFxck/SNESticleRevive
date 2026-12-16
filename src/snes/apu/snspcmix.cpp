@@ -38,6 +38,22 @@ extern "C" {
 #endif
 
 
+#ifndef SNSPCDSP_BRR_CACHE
+#define SNSPCDSP_BRR_CACHE 1
+#endif
+
+#ifndef SNSPCDSP_FIR_MMI
+#define SNSPCDSP_FIR_MMI 1
+#endif
+#if ((CODE_PLATFORM == CODE_PS2) && SNSPCDSP_FIR_MMI) || defined(SNSPCDSP_MMI_HOST_TEST)
+#define SNSPCDSP_MMI_FIR_ACTIVE 1
+#else
+#define SNSPCDSP_MMI_FIR_ACTIVE 0
+#endif
+
+extern "C" void SNSpcFIRDotMMIPS2(const Int16 *pHistoryLeft,
+	const Int16 *pHistoryRight, const Int16 *pCoeff, Int32 *pResult);
+
 /* PS2 EE hot path for the historical Revive voice-mix formula.
    PMON/OUTX remain on the separate hardware-even voice-output path. */
 #if CODE_PLATFORM == CODE_PS2
@@ -476,13 +492,18 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 			nEnvCount += nEnvRate;
 		}
 
-		// write envelope
-		*pOut = iEnvelope >> (SNSPCDSP_ENVELOPE_BITS - 7);
-		pOut++;
-
-		// next sample
-		nEnvCount-= 1 << 16;
-		nSamples--;
+		// A positive countdown holds this exact envelope until the next
+		// update. Emit the whole constant run, including the current sample.
+		// If the rate is <= one sample, retain one update per sample.
+		Int32 run = nEnvCount > 0 ?
+			(Int32)(((Uint32)nEnvCount + 0xFFFFu) >> 16) : 1;
+		if (run > nSamples) run = nSamples;
+		const Uint8 value = (Uint8)(iEnvelope >> (SNSPCDSP_ENVELOPE_BITS - 7));
+		if (run == 1) *pOut = value;
+		else memset(pOut, value, run);
+		pOut += run;
+		nEnvCount -= run * (1 << 16);
+		nSamples -= run;
 	}
 
 	// cleanup
@@ -506,6 +527,7 @@ void SNSpcDspMixFull::Reset()
 
 	memset(&m_Echo, 0, sizeof(m_Echo));
 	memset(m_EchoBuffer, 0, sizeof(m_EchoBuffer));
+	memset(&m_BRRCache, 0, sizeof(m_BRRCache));
 	m_iNoisePhase = 0;
 	m_uNoiseGen   = 1;
 }
@@ -566,7 +588,14 @@ void SNSpcDspMixFull::FetchBlock(Int32 iChannel)
 	{
 		PROF_ENTER("SNSpcBRRDecode");
 		Uint8 scratch[9];
-		uFlags = SNSpcBRRDecode(m_pDsp->GetSampleBlock(pChannel->uBlockAddr, scratch), pChannel->BlockData[1], pChannel->BlockData[0][15], pChannel->BlockData[0][14]);
+#if SNSPCDSP_BRR_CACHE
+		uFlags = SNSpcBRRDecodeCached(&m_BRRCache, pChannel->uBlockAddr,
+			m_pDsp->GetSampleBlock(pChannel->uBlockAddr, scratch),
+			pChannel->BlockData[1], pChannel->BlockData[0][15], pChannel->BlockData[0][14]);
+#else
+		uFlags = SNSpcBRRDecode(m_pDsp->GetSampleBlock(pChannel->uBlockAddr, scratch),
+			pChannel->BlockData[1], pChannel->BlockData[0][15], pChannel->BlockData[0][14]);
+#endif
 		PROF_LEAVE("SNSpcBRRDecode");
 		pChannel->SetBlockAddress((Uint16)(pChannel->uBlockAddr + 9));
 	}  else
@@ -654,10 +683,23 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Int32 nSamples,
     if (!pPitchMod && !(iPhaseInc & 0xffff))
     {
         const Uint32 frac = ((Uint32)iPhase >> 8) & 0xffu;
-        const Int32 c0 = _SNSpcDspGaussian[255 - frac];
-        const Int32 c1 = _SNSpcDspGaussian[511 - frac];
-        const Int32 c2 = _SNSpcDspGaussian[256 + frac];
-        const Int32 c3 = _SNSpcDspGaussian[frac];
+        const SNSpcDspGaussianQuartet &coeff = _SNSpcDspGaussianQuartets.Row[frac];
+        const Int32 c0 = coeff.C[0], c1 = coeff.C[1];
+        const Int32 c2 = coeff.C[2], c3 = coeff.C[3];
+        if (!iPhaseInc && nSamples > 0 && iPhase < (30 << 16))
+        {
+            // With zero pitch the same interpolated sample is repeated.
+            // Fetch once if the initial phase crosses the BRR boundary.
+            // A larger initial phase stays on the regular path.
+            if (iPhase >= (14 << 16))
+            {
+                FetchBlock(iChannel);
+                iPhase -= (16 << 16);
+            }
+            const Int16 value = SNSpcDspInterpolateGaussian(
+                &pBlockData[iPhase >> 16], (Uint16)iPhase);
+            while (nSamples > 0) { *pOut++ = value; --nSamples; }
+        }
         while (nSamples-- > 0)
         {
             if (iPhase >= (14 << 16))
@@ -975,11 +1017,24 @@ void _MixEcho(Int16 *pOut, Int32 *pMain, SNSpcEchoSampleT *pEcho, Int32 nSamples
 
  */
 
-template<bool FullFIR, bool WriteEcho>
+template<bool FullFIR, bool WriteEcho, bool FIRMMI = false>
 static Int32 _FilterEchoStereoImpl(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pEchoRight, Int32 nSamples, Int32 iEchoFeedback, Int16 *pEchoBuf, Uint32 uEchoAddr, Uint32 uEchoSize, const Int16 *pCoeff, SNSpcFIRFilterT *pFilter)
 {
 	Int32 iFilterPos;
 	iFilterPos = pFilter[0].iPos;
+	Int16 history[2][8] _ALIGN(16);
+	Int16 rotated[8][8] _ALIGN(16);
+	if (FIRMMI)
+	{
+		// Rotate coefficients once per block rather than loading an
+		// unaligned history window for every sample. Both histories
+		// stay aligned, with their physical ring order unchanged.
+		memcpy(history[0], pFilter[0].Line, sizeof(history[0]));
+		memcpy(history[1], pFilter[1].Line, sizeof(history[1]));
+		for (Uint32 pos = 0; pos < 8; ++pos)
+			for (Uint32 tap = 0; tap < 8; ++tap)
+				rotated[pos][tap] = pCoeff[(tap - pos) & 7u];
+	}
 
 	while (nSamples > 0)
 	{
@@ -994,6 +1049,19 @@ static Int32 _FilterEchoStereoImpl(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT
 		iEchoSampleL = pEchoBuf[uEchoAddr+0];             // (1.15.0)
 		iEchoSampleR = pEchoBuf[uEchoAddr+1];             // (1.15.0)
 
+		if (FIRMMI)
+		{
+			const Uint32 pos = (Uint32)iFilterPos & 7u;
+			--iFilterPos;
+			history[0][pos] = (Int16)iEchoSampleL;
+			history[1][pos] = (Int16)iEchoSampleR;
+			Int32 filtered[2];
+			SNSpcFIRDotMMIPS2(history[0], history[1], rotated[pos], filtered);
+			iEchoSampleL = filtered[0];
+			iEchoSampleR = filtered[1];
+		}
+		else
+		{
 		// get pointer to start of filter line
 		pFilterLineL = &pFilter[0].Line[iFilterPos&7];
 		pFilterLineR = &pFilter[1].Line[iFilterPos&7];
@@ -1024,6 +1092,7 @@ static Int32 _FilterEchoStereoImpl(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT
 			iEchoSampleR+= pFilterLineR[6] * pCoeff[6];
 			iEchoSampleL+= pFilterLineL[7] * pCoeff[7];
 			iEchoSampleR+= pFilterLineR[7] * pCoeff[7];
+		}
 		}
 		iEchoSampleL >>= 7;
 		iEchoSampleR >>= 7;
@@ -1059,6 +1128,16 @@ static Int32 _FilterEchoStereoImpl(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT
 		nSamples--;
 	}
 
+	if (FIRMMI)
+	{
+		// Restore the exact doubled history layout used by the scalar
+		// path, including later one-tap blocks and register changes.
+		for (int ch = 0; ch < 2; ++ch)
+		{
+			memcpy(pFilter[ch].Line, history[ch], sizeof(history[ch]));
+			memcpy(pFilter[ch].Line + 8, history[ch], sizeof(history[ch]));
+		}
+	}
 	pFilter[0].iPos = iFilterPos;
 	pFilter[1].iPos = iFilterPos;
 	return uEchoAddr;
@@ -1071,6 +1150,15 @@ static Int32 _FilterEchoStereo(SNSpcEchoSampleT *pEchoLeft, SNSpcEchoSampleT *pE
 {
 	if (!(pCoeff[1] | pCoeff[2] | pCoeff[3] | pCoeff[4] | pCoeff[5] | pCoeff[6] | pCoeff[7]))
 		return _FilterEchoStereoImpl<false, WriteEcho>(pEchoLeft, pEchoRight, nSamples, iEchoFeedback, pEchoBuf, uEchoAddr, uEchoSize, pCoeff, pFilter);
+#if SNSPCDSP_MMI_FIR_ACTIVE
+	// Avoid assuming a doubled history is consistent if an old state
+	// or malformed input did not maintain its invariant.
+	if (nSamples >= 16 &&
+	    memcmp(pFilter[0].Line, pFilter[0].Line + 8, 16) == 0 &&
+	    memcmp(pFilter[1].Line, pFilter[1].Line + 8, 16) == 0)
+		return _FilterEchoStereoImpl<true, WriteEcho, true>(pEchoLeft, pEchoRight,
+			nSamples, iEchoFeedback, pEchoBuf, uEchoAddr, uEchoSize, pCoeff, pFilter);
+#endif
 	return _FilterEchoStereoImpl<true, WriteEcho>(pEchoLeft, pEchoRight, nSamples, iEchoFeedback, pEchoBuf, uEchoAddr, uEchoSize, pCoeff, pFilter);
 }
 

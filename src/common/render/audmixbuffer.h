@@ -26,9 +26,6 @@ class AudMixBuffer : public CMixBuffer
 
 	Uint32	m_uLastOutput;
 
-    Int32   ConvertSamples2to3(Int16 *pOut, Int16 *pIn, Int32 nSamples,
-                              Int32 *pPrevSample, Int16 *pPending,
-                              Int32 *pPendingCount);
     Int32   ConvertSamplesStereo_32000(Int16 *pLeftSamples, Int16 *pRightSamples, Int16 *pOutLeft, Int16 *pOutRight, Int32 nInSamples);
 
 public:

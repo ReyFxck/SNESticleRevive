@@ -11,9 +11,20 @@ ${CC:-cc} "${flags[@]}" -c src/snes/apu/snspcbrr.c -o "$work/brr.o"
 ${CXX:-c++} "${flags[@]}" -Wl,--gc-sections tools/pputest/mixer_feedback_test.cpp \
     src/snes/apu/snspcmix.cpp src/snes/apu/snspcdsp.cpp "$work/brr.o" \
     src/common/render/mixbuffer.cpp -o "$work/test"
-"$work/test"
+"$work/test" > "$work/cached.txt"
+cat "$work/cached.txt"
+${CXX:-c++} "${flags[@]}" -DSNSPCDSP_BRR_CACHE=0 -Wl,--gc-sections tools/pputest/mixer_feedback_test.cpp \
+    src/snes/apu/snspcmix.cpp src/snes/apu/snspcdsp.cpp "$work/brr.o" \
+    src/common/render/mixbuffer.cpp -o "$work/test-no-cache"
+"$work/test-no-cache" > "$work/uncached.txt"
+diff -u "$work/uncached.txt" "$work/cached.txt"
 # Exercise the exact PS2 prefix/tail routing with a portable leaf model.
 ${CXX:-c++} "${flags[@]}" -DSNSPCDSP_MMI_HOST_TEST=1 -Wl,--gc-sections tools/pputest/mixer_feedback_test.cpp \
     src/snes/apu/snspcmix.cpp src/snes/apu/snspcdsp.cpp "$work/brr.o" \
     src/common/render/mixbuffer.cpp -o "$work/test-mmi-wrapper"
 "$work/test-mmi-wrapper"
+# Compare actual streaming PCM to an independent cubic resampling oracle.
+${CXX:-c++} "${flags[@]}" -I src/modules/audio -Wl,--gc-sections \
+    tools/pputest/audio_resampler_test.cpp src/common/render/audmixbuffer.cpp \
+    src/common/render/mixbuffer.cpp -o "$work/test-resampler"
+"$work/test-resampler"

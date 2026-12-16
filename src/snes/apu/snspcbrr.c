@@ -5,6 +5,7 @@
  */
 
 #include "types.h"
+#include <string.h>
 #include "snspcbrr.h"
 #include "prof.h"
 
@@ -91,6 +92,34 @@ Uint8 SNSpcBRRDecode(const Uint8 *pBRRBlock, Int16 *pOut, Int32 iPrev0, Int32 iP
 		}
 	}
 	return header & 3;
+}
+
+Uint8 SNSpcBRRDecodeCached(SNSpcBRRCacheT *cache, Uint16 address,
+	const Uint8 *pBRRBlock, Int16 *pOut, Int32 iPrev0, Int32 iPrev1)
+{
+	const Uint32 filter = (pBRRBlock[0] >> 2) & 3;
+	/* Filter 0 is already cheap and doesn't need predictor history. */
+	if (!filter)
+		return SNSpcBRRDecode(pBRRBlock, pOut, iPrev0, iPrev1);
+	/* Filter 1 ignores the second history tap. */
+	if (filter == 1) iPrev1 = 0;
+	SNSpcBRRCacheEntryT *entry = &cache->Entry[
+		(address ^ (address >> 6)) & (SNSPC_BRR_CACHE_ENTRIES - 1)];
+	if (entry->Valid && entry->Prev0 == iPrev0 && entry->Prev1 == iPrev1 &&
+	    memcmp(entry->Bytes, pBRRBlock, 9) == 0)
+	{
+		memcpy(pOut, entry->Samples, sizeof(entry->Samples));
+		return entry->Bytes[0] & 3;
+	}
+	/* Capture the full input before decoding, including when input and
+	   output overlap. The caller always reads fresh ARAM/shadow bytes. */
+	memcpy(entry->Bytes, pBRRBlock, 9);
+	entry->Prev0 = iPrev0;
+	entry->Prev1 = iPrev1;
+	const Uint8 flags = SNSpcBRRDecode(entry->Bytes, pOut, iPrev0, iPrev1);
+	memcpy(entry->Samples, pOut, sizeof(entry->Samples));
+	entry->Valid = TRUE;
+	return flags;
 }
 
 void SNSpcBRRClear(Int16 *pOut, Int16 iPrev)

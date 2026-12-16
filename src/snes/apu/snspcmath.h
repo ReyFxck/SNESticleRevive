@@ -35,7 +35,7 @@ static _INLINE Uint32 SNSpcDspApplyPitchMod(Uint32 uPitch, Int32 iPreviousOutput
  * Keeping this in read-only memory is deliberate: the PS2 scratchpad remains
  * reserved for the hot mixer buffers and SNES renderer lookup split.
  */
-static const Int16 _SNSpcDspGaussian[512] =
+static constexpr Int16 _SNSpcDspGaussian[512] =
 {
 	   0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
 	   1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    2,    2,    2,    2,    2,
@@ -71,6 +71,26 @@ static const Int16 _SNSpcDspGaussian[512] =
 	1299, 1300, 1300, 1301, 1302, 1302, 1303, 1303, 1303, 1304, 1304, 1304, 1304, 1304, 1305, 1305
 };
 
+struct SNSpcDspGaussianQuartet { Int16 C[4]; };
+struct SNSpcDspGaussianQuartetTable { SNSpcDspGaussianQuartet Row[256]; };
+
+/* One indexed row instead of two mirrored base addresses per sample.
+   Derived at compile time from the exact original coefficient table. */
+static constexpr SNSpcDspGaussianQuartetTable SNSpcDspBuildGaussianQuartets()
+{
+	SNSpcDspGaussianQuartetTable table = {};
+	for (Uint32 i = 0; i < 256; ++i)
+	{
+		table.Row[i].C[0] = _SNSpcDspGaussian[255-i];
+		table.Row[i].C[1] = _SNSpcDspGaussian[511-i];
+		table.Row[i].C[2] = _SNSpcDspGaussian[256+i];
+		table.Row[i].C[3] = _SNSpcDspGaussian[i];
+	}
+	return table;
+}
+static constexpr SNSpcDspGaussianQuartetTable _SNSpcDspGaussianQuartets =
+	SNSpcDspBuildGaussianQuartets();
+
 static _INLINE Int32 SNSpcDspClamp16(Int32 iValue)
 {
 	if (iValue > 0x7FFF) return 0x7FFF;
@@ -93,18 +113,17 @@ static _INLINE Int16 SNSpcDspInterpolateGaussian(
 	const Int16 *pSample, Uint16 uFrac)
 {
 	Uint32 uOffset = ((Uint32)uFrac >> 8) & 0xFFu;
-	const Int16 *pForward = _SNSpcDspGaussian + 255 - uOffset;
-	const Int16 *pReverse = _SNSpcDspGaussian + uOffset;
+	const Int16 *pCoeff = _SNSpcDspGaussianQuartets.Row[uOffset].C;
 	Int32 iOut;
 
-	iOut  = ((Int32)pForward[0]   * (Int32)pSample[-1]) >> 11;
-	iOut += ((Int32)pForward[256] * (Int32)pSample[0])  >> 11;
-	iOut += ((Int32)pReverse[256] * (Int32)pSample[1])  >> 11;
+	iOut  = ((Int32)pCoeff[0]   * (Int32)pSample[-1]) >> 11;
+	iOut += ((Int32)pCoeff[1] * (Int32)pSample[0])  >> 11;
+	iOut += ((Int32)pCoeff[2] * (Int32)pSample[1])  >> 11;
 
 	/* Exact S-DSP intermediate 16-bit wrap. */
 	iOut = (Int16)iOut;
 
-	iOut += ((Int32)pReverse[0] * (Int32)pSample[2]) >> 11;
+	iOut += ((Int32)pCoeff[3] * (Int32)pSample[2]) >> 11;
 	iOut = SNSpcDspClamp16(iOut);
 	return (Int16)(iOut & ~1);
 }

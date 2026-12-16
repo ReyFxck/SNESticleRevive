@@ -297,6 +297,10 @@ static Uint16 _SNSPCRead16(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
 	Uint32 uNext = (Addr + 1) & 0xFFFF;
 	Uint32 uData;
 	Addr &= 0xFFFFu;
+#if SNSPC_DEFER_RAM_CYCLES
+	if (!_SNSPCIsIO(Addr) && !_SNSPCIsIO(uNext))
+		return pCpu->Mem[Addr] | (pCpu->Mem[uNext] << 8);
+#endif
 	_SNSPCPublishCycles(pCpu, nCycles, Addr, uNext);
 	uData = __SNSPCRead8(pCpu, Addr);
 	uData |= (__SNSPCRead8(pCpu, uNext) << 8);
@@ -309,6 +313,10 @@ static Uint16 _SNSPCRead16DP(SNSpcT *pCpu, Uint32 Addr, Int32 nCycles)
 	Uint32 uNext = (Addr & 0xFF00) | ((Addr + 1) & 0xFF);
 	Uint32 uData;
 	Addr &= 0xFFFF;
+#if SNSPC_DEFER_RAM_CYCLES
+	if (!_SNSPCIsIO(Addr) && !_SNSPCIsIO(uNext))
+		return pCpu->Mem[Addr] | (pCpu->Mem[uNext] << 8);
+#endif
 	_SNSPCPublishCycles(pCpu, nCycles, Addr, uNext);
 	uData = __SNSPCRead8(pCpu, Addr);
 	uData |= (__SNSPCRead8(pCpu, uNext) << 8);
@@ -349,6 +357,15 @@ static __inline void _SNSPCWrite16(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32
 {
 	Uint32 uNext = (Addr + 1) & 0xFFFF;
 	Addr &= 0xFFFF;
+#if SNSPC_DEFER_RAM_CYCLES
+	if (!_SNSPCIsIO(Addr) && !_SNSPCIsIO(uNext) &&
+	    (!pCpu->bRomEnable || (Addr < SNSPC_ROM_ADDR && uNext < SNSPC_ROM_ADDR)))
+	{
+		pCpu->Mem[Addr] = (Uint8)Data;
+		pCpu->Mem[uNext] = (Uint8)(Data >> 8);
+		return;
+	}
+#endif
 	_SNSPCPublishCycles(pCpu, nCycles, Addr, uNext);
 	__SNSPCWrite8(pCpu, Addr, Data);
 	__SNSPCWrite8(pCpu, uNext, Data >> 8);
@@ -358,6 +375,15 @@ static void _SNSPCWrite16DP(SNSpcT *pCpu, Uint32 Addr, Uint16 Data, Int32 nCycle
 {
 	Uint32 uNext = (Addr & 0xFF00) | ((Addr + 1) & 0xFF);
 	Addr &= 0xFFFF;
+#if SNSPC_DEFER_RAM_CYCLES
+	if (!_SNSPCIsIO(Addr) && !_SNSPCIsIO(uNext) &&
+	    (!pCpu->bRomEnable || (Addr < SNSPC_ROM_ADDR && uNext < SNSPC_ROM_ADDR)))
+	{
+		pCpu->Mem[Addr] = (Uint8)Data;
+		pCpu->Mem[uNext] = (Uint8)(Data >> 8);
+		return;
+	}
+#endif
 	_SNSPCPublishCycles(pCpu, nCycles, Addr, uNext);
 	__SNSPCWrite8(pCpu, Addr, Data);
 	__SNSPCWrite8(pCpu, uNext, Data >> 8);

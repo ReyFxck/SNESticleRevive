@@ -148,3 +148,32 @@ SNSpcMixVoiceMMIPS2:
 	jr	$31
 	nop
 	.end SNSpcMixVoiceMMIPS2
+
+/*
+ * Stereo FIR dot product on three aligned arrays of eight signed halfwords.
+ * Coefficients are signed DSP bytes expanded to halfwords and rotated by
+ * the caller to match the ring index. The sum of eight products fits in
+ * signed 32 bits. No intermediate narrowing or saturation.
+ */
+	.p2align 4
+	.globl SNSpcFIRDotMMIPS2
+	.ent SNSpcFIRDotMMIPS2
+SNSpcFIRDotMMIPS2:
+	/* $4=historyL, $5=historyR, $6=coefficients, $7=two output words */
+	lq	$8, 0($4)
+	lq	$9, 0($5)
+	lq	$10, 0($6)
+	phmadh	$8, $8, $10
+	phmadh	$9, $9, $10
+	pcpyud	$10, $8, $8
+	pcpyud	$11, $9, $9
+	paddw	$8, $8, $10
+	paddw	$9, $9, $11
+	dsrl32	$10, $8, 0
+	dsrl32	$11, $9, 0
+	addu	$8, $8, $10
+	addu	$9, $9, $11
+	sw	$8, 0($7)
+	jr	$31
+	sw	$9, 4($7)
+	.end SNSpcFIRDotMMIPS2

@@ -16,7 +16,7 @@
 // Host-only leaf model: verify integration, alignment dispatch and tails.
 // The linked R5900 instructions are checked separately by check_ps2_voice.py.
 #include <cstdlib>
-static unsigned mmiMainCalls, mmiEchoCalls;
+static unsigned mmiMainCalls, mmiEchoCalls, mmiFirCalls;
 extern "C" void SNSpcMixVoiceMMIPS2(Int32 *left, Int32 *right,
 	const Int16 *pcm, const Uint8 *env, Int32 count,
 	Int32 volumeLeft, Int32 volumeRight, Int16 *const *echo)
@@ -42,6 +42,19 @@ extern "C" void SNSpcMixVoiceMMIPS2(Int32 *left, Int32 *right,
 				echo[ch][i] = e < -32768 ? -32768 : e > 32767 ? 32767 : e;
 			}
 		}
+	}
+}
+extern "C" void SNSpcFIRDotMMIPS2(const Int16 *left, const Int16 *right,
+	const Int16 *coeff, Int32 *result)
+{
+	if ((uintptr_t(left) | uintptr_t(right) | uintptr_t(coeff)) & 15u)
+		std::abort();
+	++mmiFirCalls;
+	result[0] = result[1] = 0;
+	for (int i = 0; i < 8; ++i)
+	{
+		result[0] += Int32(left[i]) * coeff[i];
+		result[1] += Int32(right[i]) * coeff[i];
 	}
 }
 #endif
@@ -467,8 +480,8 @@ int main()
             (unsigned)rates[i], (unsigned long long)result);
     }
 #ifdef SNSPCDSP_MMI_HOST_TEST
-	std::printf("MMI wrapper model: main=%u echo=%u\n", mmiMainCalls, mmiEchoCalls);
-	if (!mmiMainCalls || !mmiEchoCalls) ++failures;
+	std::printf("MMI wrapper model: main=%u echo=%u FIR=%u\n", mmiMainCalls, mmiEchoCalls, mmiFirCalls);
+	if (!mmiMainCalls || !mmiEchoCalls || !mmiFirCalls) ++failures;
 #endif
 	return failures ? 1 : 0;
 }

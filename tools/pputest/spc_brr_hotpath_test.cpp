@@ -6,6 +6,7 @@
 #include "types.h"
 #include "snspc.h"
 #include "snspc_c.h"
+#include "snspcmath.h"
 extern "C" {
 #include "snspcbrr.h"
 }
@@ -107,4 +108,54 @@ static unsigned BrrTest() {
     std::printf("BRR differential: %u blocks + %u overlapping blocks, PASS\n",count,count);
     return count;
 }
-int main() { SpcTest(); BrrTest(); }
+static void BrrCacheTest()
+{
+    SNSpcBRRCacheT cache{};
+    unsigned tested=0;
+    for (unsigned i=0; i<8192; ++i)
+    {
+        Uint8 data[9];
+        for (auto &v : data) v=(Uint8)Next();
+        Uint16 address=(Uint16)Next();
+        Int16 p0=(Int16)Next(), p1=(Int16)Next(), expected[16], found[16];
+        for (unsigned change=0; change<6; ++change)
+        {
+            if (change==2) data[i%9]^=0x81; // including changed header
+            if (change==3) p0^=0x2000;
+            if (change==4) p1^=0x0100;
+            if (change==5) address^=0x1000; // alias or collision, full key still checked
+            const Uint8 flags=ReferenceBRR(data,expected,p0,p1);
+            Require(SNSpcBRRDecodeCached(&cache,address,data,found,p0,p1)==flags &&
+                std::memcmp(found,expected,sizeof(found))==0,"BRR cache",tested);
+            Int16 alias[16];
+            std::memcpy(alias,data,sizeof(data));
+            Require(SNSpcBRRDecodeCached(&cache,address,(Uint8*)alias,alias,p0,p1)==flags &&
+                std::memcmp(alias,expected,sizeof(alias))==0,"BRR cache alias",tested);
+            ++tested;
+        }
+    }
+    std::printf("BRR cache: %u fresh/repeated/mutated keys and %u overlapping outputs, PASS\n",tested,tested);
+}
+
+static void GaussianTest()
+{
+    unsigned tested=0;
+    for (unsigned phase=0; phase<256; ++phase)
+        for (unsigned trial=0; trial<256; ++trial)
+        {
+            Int16 v[4];
+            for (auto &s : v) s=(Int16)Next();
+            if (trial<8)
+                for (unsigned j=0;j<4;++j) v[j]=(trial&(1u<<(j%3))) ? -32768 : 32767;
+            Int32 a=(v[0]*_SNSpcDspGaussian[255-phase])>>11;
+            a+=(v[1]*_SNSpcDspGaussian[511-phase])>>11;
+            a+=(v[2]*_SNSpcDspGaussian[256+phase])>>11;
+            a=Int16(a);
+            a+=(v[3]*_SNSpcDspGaussian[phase])>>11;
+            a=SNSpcDspClamp16(a)&~1;
+            Require(SNSpcDspInterpolateGaussian(v+1,(Uint16)(phase<<8))==(Int16)a,
+                "Gaussian quartet",tested++);
+        }
+    std::printf("Gaussian quartet: %u cases, all phases, PASS\n",tested);
+}
+int main() { SpcTest(); BrrTest(); BrrCacheTest(); GaussianTest(); }

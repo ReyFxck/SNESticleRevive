@@ -7,6 +7,10 @@
 #ifndef _SNSPCMIX_H
 #define _SNSPCMIX_H
 
+extern "C" {
+#include "snspcbrr.h"
+}
+
 #if CODE_PLATFORM == CODE_PS2
 //#define SNSPCDSP_MAXSAMPLES 400
 //#define SNSPCDSP_BUFFERSIZE 400
@@ -69,6 +73,8 @@ class    SNSpcDspMixFull : public SNSpcDspMix
 	/* PMON needs the previous voice's same-sample output. Keep this out of
 	   the PS2 scratchpad so SNSpcDspDataT stays below the 11 KiB lookup split. */
 	Int16			m_iVoiceOutput[SNSPCDSP_BUFFERSIZE];
+	// Pure cache; no guest state or save-state layout changes.
+	SNSpcBRRCacheT m_BRRCache;
 
 	void	FetchBlock(Int32 iChannel);
 	void	RefreshBlock(Int32 iChannel);

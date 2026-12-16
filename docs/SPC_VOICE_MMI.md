@@ -1,6 +1,6 @@
 # Experimental R5900 S-DSP voice accumulation
 
-The existing RF-AUDS2 transport remains unchanged. This optimizes the guest
+The existing RF-AUDS2 transport remains unchanged. This first voice-mixing change optimizes the guest
 mixer's main and echo voice accumulation, not the SPU2 transport, BRR decode,
 envelope generation, PMON/OUTX, echo FIR, or final DAC stage.
 
@@ -12,8 +12,7 @@ while each echo addition widens before clamping to signed 16 bits. The
 old scalar implementation handles unaligned inputs and all remaining samples.
 
 Build with `SNES_SPC_VOICE_MMI=0` for the scalar A/B reference (the existing
-final echo MMI is unchanged in both modes). Default on this experimental
-branch is 1. No RF-AUDS2, SuperFX, DSP4 or frameskip changes.
+final echo MMI is unchanged in both modes). Default is 1 on main. No RF-AUDS2, SuperFX, DSP4 or frameskip changes.
 
 Validation:
 - `tools/pputest/test_mixer_feedback.sh` compares existing PCM/feedback hashes
@@ -25,3 +24,6 @@ Validation:
   instructions for a 68-sample main-only leaf and 865 with echo. These are
   instruction counts, not cycle timings or measured FPS. Native hardware A/B
   and transport starvation logs remain necessary.
+
+See [the next audio hot-path round](SPC_AUDIO_HOTPATH_ROUND2.md) for FIR, BRR,
+interpolation, envelope, SPC700 and resampler changes.
