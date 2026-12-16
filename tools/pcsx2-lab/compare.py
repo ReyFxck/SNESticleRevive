@@ -76,7 +76,8 @@ def compare(base, candidate, first_frame=240, last_frame=None):
            "same_input_schedule": True, "wall_timed_input": bool(events(base)),
            "metrics_common": {}, "metrics_state_matched": {}}
     for key, field in (("core","core_ms"), ("cadence","guest_display_fps"),
-                       ("gs_stage","copy_cycles")):
+                       ("gs_stage","copy_cycles"), ("cpu_split","cpu_ms"),
+                       ("cpu_split","cpu_no_sync_ms")):
         left, right = by_frame(base,key), by_frame(candidate,key)
         for name, windows in (("metrics_common", common),("metrics_state_matched",matched)):
             out[name][field] = medians(left,right,windows,field)
@@ -85,6 +86,15 @@ def compare(base, candidate, first_frame=240, last_frame=None):
         frames = [f for f in common if f in left and f in right and field in left[f] and field in right[f]]
         out[field] = ({"windows":len(frames),"baseline":sum(left[f][field] for f in frames),
                        "candidate":sum(right[f][field] for f in frames)} if frames else None)
+    # Old logs need not have the new VBlank metric. Do not turn missing
+    # instrumentation into a fake zero. Report each side's sampled sum.
+    out["poll_iterations"] = {}
+    for name in ("wram_poll", "vblank_poll"):
+        out["poll_iterations"][name] = {}
+        for label, result in (("baseline",base),("candidate",candidate)):
+            rows = by_frame(result,name)
+            values = [rows[f]["iterations"] for f in common if f in rows]
+            out["poll_iterations"][name][label] = {"windows":len(values),"iterations":sum(values)} if values else None
     left, right = by_frame(base,"audio"), by_frame(candidate,"audio")
     ending = [f for f in common if f in left and f in right]
     out["audio_end"] = None

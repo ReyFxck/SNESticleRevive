@@ -2255,6 +2255,107 @@ static bool CheckWRAMPollDifferential()
     puts("WRAM polling differential: PASS"); return true;
 }
 
+static bool CheckLoadPollDifferential()
+{
+    // Live instruction decoding, 8/16-bit LDA, all four predicates,
+    // phase entry, FastROM, mapping boundaries, NMI and VBlank transitions.
+    struct Fixture {
+        const char *name;
+        Uint8 load, branch;
+        Uint16 addr, value;
+        bool wide, emulation, compare, branchEntry, pageCross, codeCross, nmi, fastRom, skip;
+        Uint8 joyEnable;
+    };
+    const Fixture fixtures[] = {
+        {"abs BEQ",       0xad,0xf0,0x00b8,0x0000,0,0,0,0,0,0,0,0,1,0},
+        {"abs BNE",       0xad,0xd0,0x00b8,0x0021,0,0,0,0,0,0,0,0,1,0},
+        {"DP BEQ",        0xa5,0xf0,0x00b8,0x0000,0,1,0,0,0,0,0,0,1,0},
+        {"word BNE",      0xad,0xd0,0x00b8,0x8000,1,0,0,0,0,0,0,0,1,0},
+        {"word DP BPL",   0xa5,0x10,0x00b8,0x0001,1,0,0,0,0,0,0,0,1,0},
+        {"word BMI",      0xad,0x30,0x00b8,0x8000,1,0,0,0,0,0,0,0,1,0},
+        {"byte BPL",      0xad,0x10,0x00b8,0x007f,0,0,0,0,0,0,0,0,1,0},
+        {"byte BMI",      0xad,0x30,0x00b8,0x0080,0,0,0,0,0,0,0,0,1,0},
+        {"branch phase",  0xad,0xd0,0x00b8,0x0021,0,0,0,1,0,0,0,0,1,0},
+        {"E page cross",  0xad,0xd0,0x00b8,0x0021,0,1,0,0,1,0,0,0,1,0},
+        {"word boundary", 0xad,0xd0,0x1fff,0x0001,1,0,0,0,0,0,0,0,0,0},
+        {"code boundary", 0xad,0xd0,0x00b8,0x0021,0,0,0,0,0,1,0,0,0,0},
+        {"VBlank BPL",    0xad,0x10,0x4212,0x0000,0,0,0,0,0,0,0,0,1,0},
+        {"VBlank BMI",    0xad,0x30,0x4212,0x0000,0,0,0,0,0,0,0,0,0,0},
+        {"auto joy BPL",  0xad,0x10,0x4212,0x0000,0,0,0,0,0,0,0,0,1,1},
+        {"VBlank BEQ",    0xad,0xf0,0x4212,0x0000,0,0,0,0,0,0,0,0,0,0},
+        {"VBlank word",   0xad,0x10,0x4212,0x0000,1,0,0,0,0,0,0,0,0,0},
+        {"flag NMI",      0xad,0xd0,0x00b8,0x0001,0,0,0,0,0,0,1,0,1,0},
+        {"FastROM",       0xad,0xf0,0x00b8,0x0000,0,0,0,0,0,0,0,1,1,0},
+        {"CMP wait",      0xad,0xf0,0x00b8,0x0021,0,0,1,0,0,0,0,0,1,0},
+        {"not taken",     0xad,0xd0,0x00b8,0x0000,0,0,0,0,0,0,0,0,0,0},
+    };
+    for (const auto &f : fixtures)
+    {
+        constexpr unsigned frames = 3;
+        std::unique_ptr<SnesStateT> states[2][frames];
+        Uint32 machine[2][frames]; Uint8 bus[2][frames];
+        const Uint32 prog = f.codeCross ? 0x1ffdu : f.pageCross ? 0x00fdu : 0;
+        for (unsigned fast = 0; fast < 2; ++fast)
+        {
+            auto image = BuildSelfTestRom();
+            std::vector<Uint8> code = {f.load, (Uint8)f.addr};
+            if (f.load == 0xad) code.push_back((Uint8)(f.addr >> 8));
+            if (f.compare) { code.push_back(0xc9); code.push_back((Uint8)f.value); }
+            const unsigned branch = code.size();
+            code.push_back(f.branch); code.push_back((Uint8)-(Int32)(branch + 2));
+            code.push_back(0x80); code.push_back(0xfe);
+            memcpy(image.data() + prog, code.data(), code.size());
+            const Uint8 nmi[] = {0x9c,0xb8,0x00,0x40};
+            memcpy(image.data()+0x200,nmi,sizeof(nmi));
+            image[0x7fea]=0; image[0x7feb]=0x82;
+            image[0x7ffa]=0; image[0x7ffb]=0x82;
+            if (f.fastRom) ((SNRomInfoT *)&image[0x7fc0])->RomMakeup = 0x30;
+            CMemFileIO file; file.Open(image.data(), (Uint32)image.size());
+            SnesRom rom;
+            if (rom.LoadRom(&file) != Emu::Rom::LOADERROR_NONE) return false;
+            SnesSystem system; system.SetSnesRom(&rom); system.Reset();
+            SNCpuT *cpu = system.GetCpu();
+            cpu->Regs.rPC = 0x808000 + prog + (f.branchEntry ? branch : 0);
+            cpu->Regs.rE = f.emulation;
+            cpu->Regs.rP = SNCPU_FLAG_X | SNCPU_FLAG_I | (f.wide ? 0 : SNCPU_FLAG_M);
+            cpu->Regs.rA.w = 0x5600; cpu->Regs.rDB = 0; cpu->Regs.rDP = 0; cpu->Regs.rS.w = 0x01ff;
+            cpu->uSignal = 0;
+            if (f.addr < 0x2000) {
+                SNCPUWrite8(cpu,0x7e0000 + f.addr,(Uint8)f.value);
+                if (f.wide) SNCPUWrite8(cpu,0x7e0001 + f.addr,(Uint8)(f.value >> 8));
+            }
+            if (f.nmi || f.joyEnable) SNCPUWrite8(cpu,0x004200,(f.nmi ? 0x80 : 0) | f.joyEnable);
+            if (f.fastRom) SNCPUWrite8(cpu,0x00420d,1);
+            Emu::SysInputT input = {};
+            for (size_t i=1; i<EMUSYS_DEVICE_NUM; ++i) input.uPad[i]=EMUSYS_DEVICE_DISCONNECTED;
+            g_RomLabWRAMPollFastPath = (Bool)fast; g_RomLabWRAMPollSkipped = 0;
+            for (unsigned frame=0; frame<frames; ++frame) {
+                system.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
+                states[fast][frame].reset(new SnesStateT); system.SaveState(states[fast][frame].get());
+                machine[fast][frame]=cpu->uCpuCycleCount; bus[fast][frame]=cpu->uOpenBus;
+            }
+            if (fast) {
+                if ((g_RomLabWRAMPollSkipped != 0) != f.skip) {
+                    fprintf(stderr,"load poll %s unexpected count %llu\n",f.name,(unsigned long long)g_RomLabWRAMPollSkipped);
+                    return false;
+                }
+                printf("load poll %s: %llu folded iterations\n",f.name,(unsigned long long)g_RomLabWRAMPollSkipped);
+            }
+        }
+        for (unsigned frame=0;frame<frames;++frame) {
+            if (memcmp(states[0][frame].get(),states[1][frame].get(),sizeof(SnesStateT)) ||
+                machine[0][frame]!=machine[1][frame] || bus[0][frame]!=bus[1][frame]) {
+                fprintf(stderr,"load poll mismatch %s f=%u machine=%u/%u bus=%02x/%02x\n",f.name,frame,
+                        machine[0][frame],machine[1][frame],bus[0][frame],bus[1][frame]);
+                return false;
+            }
+        }
+    }
+    g_RomLabWRAMPollFastPath=TRUE;
+    puts("Ordinary CPU load/VBlank poll differential: PASS (21 fixtures, 63 frame states)");
+    return true;
+}
+
 static bool CheckSCPUPollDifferential()
 {
     // Compare against the real portable interpreter, not a synthetic cycle formula.
@@ -2463,7 +2564,7 @@ static int SelfTestCommand()
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;
-    if (!CheckWRAMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
+    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
     if (!CheckMappedVRAMDMA()) return 1;

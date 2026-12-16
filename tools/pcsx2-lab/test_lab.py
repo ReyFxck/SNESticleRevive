@@ -51,11 +51,15 @@ class LabTests(unittest.TestCase):
         a = {"variant":"diag1", "rom_sha256":"private", "workload":"external", "status":"observed-frame-progress",
              "core":[{"frame":f,"core_ms":10,"video":"ntsc","budget":1,"host_target":60} for f in (120,240,360,480)],
              "core_states":[{"frame":f,"cpu_pc":"008000","wall_timestamp":1} for f in (120,240,360)],
+             "cpu_split":[{"frame":240,"cpu_ms":6,"cpu_no_sync_ms":5}],
+             "wram_poll":[{"frame":240,"iterations":3}],
              "gs_pixels":[{"frame":240,"mismatch":0,"samples":10}],
              "video_counts":[{"frame":240,"skipped":0}],
              "audio":[{"frame":240,"underruns":2}]}
         b=copy.deepcopy(a)
         b["core"][1]["core_ms"]=9
+        b["cpu_split"][0]["cpu_no_sync_ms"]=4
+        b["vblank_poll"]=[{"frame":240,"iterations":100}]
         b["core_states"][1]["wall_timestamp"]=2
         b["core_states"][2]["cpu_pc"]="008001"
         result=ab.compare(a,b)
@@ -65,6 +69,9 @@ class LabTests(unittest.TestCase):
         self.assertEqual(result["sampled_state_unavailable_frames"],[480])
         self.assertEqual(result["metrics_state_matched"]["core_ms"]["delta_pct"],-10)
         self.assertIsNone(result["metrics_common"]["copy_cycles"])
+        self.assertEqual(result["metrics_state_matched"]["cpu_no_sync_ms"]["delta_pct"],-20)
+        self.assertIsNone(result["poll_iterations"]["vblank_poll"]["baseline"])
+        self.assertEqual(result["poll_iterations"]["vblank_poll"]["candidate"]["iterations"],100)
         self.assertEqual(result["samples"]["candidate"],10)
         self.assertEqual(result["audio_end"]["frame"],240)
         self.assertNotIn("private",str(result))
@@ -79,6 +86,9 @@ class LabTests(unittest.TestCase):
 [    6.9990] [snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=6720/0/9/1/2 lut-repairs=0
 [    7.0000] [snes-frame] f=120 rom-video=ntsc host-target=60 budget=4915200 cycles min/avg/max=3000000/3678340/3800000 slow=0 threshold=105% capacity=80.1 fps
 [    7.0000] [snes-perf] diag=general f=120 avg=3678340 capacity=80.1 fps peak=101% cpu=60% ppu=16% sa1=0% gsu=0% apu=2% mix=16% mdma=0% hdma=0%
+[    7.0000] [snes-perf-split] f=120 avg-cpu/sync/no-sync=2000000/100000/1900000 avg-hdma/sync/no-sync=10000/100/9900 cgram-fast/total=0/0
+[    7.0000] [snes-cpu-wram-poll] iterations=15000
+[    7.0000] [snes-cpu-vblank-poll] iterations=25000
 [    7.0000] [ps2-frame] session=1 input=120 host-hz=60 display-frames=120 count avg loop/prep/submit/flip=4915200/200/300/2949120 work min/avg/max=100/1966080/2100000
 [    7.0001] [ps2-audio] session=1 ee/io=8/1024 underruns=3 silent=512 backpressure=1 missed-refills=2
 [    7.0002] [ps2-audio-queue] capacity/min/max=4096/24/2000
@@ -102,6 +112,10 @@ class LabTests(unittest.TestCase):
         self.assertEqual(p["core"][0]["frame"], 120)
         self.assertAlmostEqual(p["core"][0]["core_ms"], 12.472669813)
         self.assertEqual(p["perf"][0]["mix"], 16)
+        self.assertEqual(p["cpu_split"][0]["cpu_no_sync_cycles"],1900000)
+        self.assertAlmostEqual(p["cpu_split"][0]["cpu_ms"],2000000*1000/lab.CLOCK_HZ)
+        self.assertEqual(p["wram_poll"][0]["iterations"],15000)
+        self.assertEqual(p["vblank_poll"][0]["frame"],120)
         self.assertEqual(p["core_states"][0]["frame"], 120)
         self.assertEqual(p["core_states"][0]["spc_pc"], "0003")
         self.assertEqual(p["cpu_detail"][0]["dp"], "2100")

@@ -155,3 +155,9 @@ sem medições ficam nulos, não zero. Os contadores de áudio são cumulativos
 até a última janela comum; GS e skips são somados por janela. Os contadores
 GS são emitidos antes de `snes-frame`, portanto pertencem ao próximo
 checkpoint, não ao anterior.
+
+For CPU-focused comparisons, the parser captures `[snes-perf-split]` and
+calculates `cpu_ms` and `cpu_no_sync_ms` from actual average EE cycles. The
+second excludes nested PPU synchronization, not other nested device work.
+The comparator also sums the WRAM/VBlank folded iteration counts over the
+same common windows, keeping an absent legacy metric distinct from zero.

@@ -104,7 +104,7 @@ static Uint64 g_TmgWinSumSA1  = 0;
 // Sample 1/64 of advancing SA-1 syncs; avoid 3 extra Count reads per slice.
 static Uint32 g_SA1SyncCalls = 0, g_SA1SyncNoAdvance = 0, g_SA1SyncSamples = 0;
 static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
-static Uint32 g_WRAMPollSkipped = 0;
+static Uint32 g_WRAMPollSkipped = 0, g_HVBJOYPollSkipped = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
@@ -444,7 +444,7 @@ static void SnesDbgResetWindow(void)
 	g_TmgWinSumSA1 = 0;
 	g_SA1SyncCalls = g_SA1SyncNoAdvance = g_SA1SyncSamples = 0;
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
-	g_WRAMPollSkipped = 0;
+	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = 0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
@@ -2688,10 +2688,14 @@ Bool SnesSystem::TryFastForwardWRAMPoll()
     if (pc > 0xFFFFFFu) return FALSE;
     const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
     if (!bank.pMem || bank.bRAM) return FALSE;
-    if (m_bSuperFX) return TryFastForwardLoadPoll(pc, bank);
     const Uint8 *code = bank.pMem + pc;
     const Uint32 offset = pc & SNCPU_BANK_MASK;
     const Bool branchPhase = (*code == 0xD0 || *code == 0xF0);
+    // Preserve the original BIT path; other read-only waits use the load
+    // decoder for ordinary carts as well as an idle SuperFX cartridge.
+    if (m_bSuperFX || (*code != 0x2C &&
+        !(branchPhase && offset >= 3u && code[-3] == 0x2C)))
+        return TryFastForwardLoadPoll(pc, bank);
     if (branchPhase)
     {
         if (offset < 3u || offset > SNCPU_BANK_SIZE - 2u) return FALSE;
@@ -2759,13 +2763,13 @@ Bool SnesSystem::TryFastForwardWRAMPoll()
     return TRUE;
 }
 
-// Entry is an idle-GSU CPU slice. Recognize read-only 8-bit WRAM waits
-// from their live instructions, independent of cartridge or ROM address.
+// Only enter from a signal-free ordinary/idle-GSU slice. Decode live ROM
+// instructions, not title or PC signatures. A private WRAM flag cannot
+// change until the next scheduler event. HVBJOY's VBlank bit is constant
+// over the scanline; only skip sign tests when auto joypad is quiescent.
 Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
 {
-    if (!m_Cpu.Regs.rE && !(m_Cpu.Regs.rP & SNCPU_FLAG_M))
-        return FALSE;
-
+    const bool wide = !m_Cpu.Regs.rE && !(m_Cpu.Regs.rP & SNCPU_FLAG_M);
     const Uint8 *code = bank.pMem + pc;
     const Uint32 offset = pc & SNCPU_BANK_MASK;
     Uint32 phase = 0;
@@ -2775,10 +2779,13 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
     case 0xad: // LDA absolute
         break;
     case 0xc9: // CMP immediate after the load
+        if (wide) return FALSE;
         phase = 3;
         break;
-    case 0xd0:
-    case 0xf0:
+    case 0x10: // BPL
+    case 0x30: // BMI
+    case 0xd0: // BNE
+    case 0xf0: // BEQ
         if (offset == SNCPU_BANK_MASK) return FALSE;
         switch (code[1])
         {
@@ -2788,8 +2795,7 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
         default: return FALSE;
         }
         break;
-    default:
-        return FALSE;
+    default: return FALSE;
     }
     if (offset < phase) return FALSE;
     pc -= phase;
@@ -2800,27 +2806,53 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
         return FALSE;
     const Uint32 loadBytes = direct ? 2 : 3;
     if (available < loadBytes + 2) return FALSE;
-    const bool compare = !direct && code[loadBytes] == 0xc9;
+    const bool compare = !direct && !wide && code[loadBytes] == 0xc9;
     const Uint32 branch = loadBytes + (compare ? 2 : 0);
     const Uint32 width = branch + 2;
     if (available < width || (pc & 0xffffu) > 0xffffu - width ||
         (phase && phase != branch && !(compare && phase == loadBytes)) ||
-        (code[branch] != 0xd0 && code[branch] != 0xf0) ||
         (Int8)code[branch + 1] != -(Int32)width)
+        return FALSE;
+    const Uint8 op = code[branch];
+    const bool sign = op == 0x10 || op == 0x30;
+    if ((!sign && op != 0xd0 && op != 0xf0) || (compare && sign))
         return FALSE;
 
     const Uint32 addr = direct ? (Uint16)(m_Cpu.Regs.rDP + code[1])
         : m_Cpu.Regs.rDB | code[1] | ((Uint32)code[2] << 8);
-    if (addr > 0xffffffu) return FALSE;
-    const SNCpuBankT &data = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
-    if (!data.pMem || !data.bRAM ||
-        (uintptr_t)data.pMem + addr - (uintptr_t)m_Ram >= sizeof(m_Ram))
+    if (addr > 0xffffffu || (wide && (addr & SNCPU_BANK_MASK) == SNCPU_BANK_MASK))
         return FALSE;
-
-    const bool wantZero = code[branch] == 0xf0;
-    const Uint8 value = data.pMem[addr];
-    if ((value == (compare ? code[loadBytes + 1] : 0)) != wantZero ||
-        (phase == branch && ((m_Cpu.Regs.rP & SNCPU_FLAG_Z) != 0) != wantZero) ||
+    const SNCpuBankT &data = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
+    const Uint32 reads = wide ? 2u : 1u;
+    Uint32 value;
+#if SNDBG_LOG
+    bool vblankPoll = false;
+#endif
+    if (data.pMem && data.bRAM &&
+        (uintptr_t)data.pMem + addr - (uintptr_t)m_Ram < sizeof(m_Ram) - (reads - 1u))
+    {
+        value = data.pMem[addr];
+        if (wide) value |= (Uint32)data.pMem[addr + 1u] << 8;
+    }
+    else if (!wide && !direct && sign && !compare && (addr & 0x40ffffu) == 0x004212u &&
+             !data.pMem && data.pReadTrapFunc == Read4000 &&
+             m_IO.IsAutoJoypadSettled() && m_IO.m_Regs.joydata == 0)
+    {
+        // No side effects from ProcessAutoJoypad in this settled state.
+        // HBlank/open-bus bits may change, but BPL/BMI use only bit 7.
+        // The final actual read restores the complete A/open-bus value.
+#if SNDBG_LOG
+        vblankPoll = true;
+#endif
+        value = m_uLine >= m_PPU.GetFrameVisibleLines() + 1u ? 0x80u : 0u;
+    }
+    else return FALSE;
+    const Uint8 flag = sign ? SNCPU_FLAG_N : SNCPU_FLAG_Z;
+    const bool wantFlag = op == 0x30 || op == 0xf0;
+    const bool flagValue = sign ? (value & (wide ? 0x8000u : 0x80u)) != 0
+                               : value == (compare ? code[loadBytes + 1] : 0u);
+    if (flagValue != wantFlag ||
+        (phase == branch && ((m_Cpu.Regs.rP & flag) != 0) != wantFlag) ||
         (compare && phase == loadBytes && m_Cpu.Regs.rA.b.l != value))
         return FALSE;
 
@@ -2828,14 +2860,14 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
     if (clock < 0 || clock + m_Cpu.Cycles > SNES_CYCLESPERLINE)
         return FALSE;
     const Uint32 internal = 1u + (m_Cpu.Regs.rE && ((pc ^ (pc + width)) & 0xff00u));
-    const Int32 cost = width * bank.uBankCycle + data.uBankCycle + internal * SNCPU_CYCLE_FAST;
+    const Int32 cost = width * bank.uBankCycle + reads * data.uBankCycle + internal * SNCPU_CYCLE_FAST;
     const Int32 repeat = (m_Cpu.Cycles - 1) / cost - 1;
     if (repeat <= 0) return FALSE;
 
     // Leave a complete real iteration to materialize A, flags and open
-    // bus before the scheduler can expose them to an interrupt.
+    // bus before the scheduler can expose them to an interrupt/event.
     SNCPUConsumeCycles(&m_Cpu, repeat * cost);
-    m_Cpu.uCpuCycleCount += (Uint32)repeat * (width + 1u + internal);
+    m_Cpu.uCpuCycleCount += (Uint32)repeat * (width + reads + internal);
 #if SNESTICLE_ROMLAB
     g_RomLabWRAMPollSkipped += (Uint32)repeat;
     for (Int32 i = 0; i < repeat; ++i)
@@ -2849,7 +2881,8 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
     }
 #endif
 #if SNDBG_LOG
-    g_WRAMPollSkipped += (Uint32)repeat;
+    if (vblankPoll) g_HVBJOYPollSkipped += (Uint32)repeat;
+    else g_WRAMPollSkipped += (Uint32)repeat;
 #endif
     return TRUE;
 }
@@ -4217,6 +4250,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
             DLog("[snes-cpu-word-trap] reads=%u writes=%u",
                 (unsigned)g_SNCPUPlainWordReads, (unsigned)g_SNCPUPlainWordWrites);
             DLog("[snes-cpu-wram-poll] iterations=%u", (unsigned)g_WRAMPollSkipped);
+            DLog("[snes-cpu-vblank-poll] iterations=%u", (unsigned)g_HVBJOYPollSkipped);
             DLog("[snes-perf-exclusive] cpu-no-ppu=%u%% hdma-no-ppu=%u%% cpu-ppu-sync=%u%% hdma-ppu-sync=%u%%",
                 (unsigned)(cpuNoSync * 100u / sum),
                 (unsigned)(hdmaNoSync * 100u / sum),

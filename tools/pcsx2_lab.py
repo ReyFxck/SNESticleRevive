@@ -43,6 +43,9 @@ QUEUE = re.compile(r"\[ps2-audio-queue\] capacity/min/max=(\d+)/(\d+)/(\d+)")
 RPC = re.compile(r"\[ps2-audio-rpc\] session=(\d+) submitted/accepted=(\d+)/(\d+) zero/partial=(\d+)/(\d+) stats/service=(\d+)/(\d+) flight/pending=(\d+)/(\d+) rebuffer/count-active=(\d+)/(\d+)")
 CORE = re.compile(r"\[snes-frame\] f=(\d+) rom-video=(\w+) host-target=(\d+) budget=(\d+) cycles min/avg/max=(\d+)/(\d+)/(\d+) slow=(\d+) threshold=105% capacity=([\d.]+) fps")
 PERF = re.compile(r"\[snes-perf\] diag=(\w+) f=(\d+) avg=(\d+) capacity=([\d.]+) fps peak=(\d+)% cpu=(\d+)% ppu=(\d+)% sa1=(\d+)% gsu=(\d+)% apu=(\d+)% mix=(\d+)% mdma=(\d+)% hdma=(\d+)%")
+CPU_SPLIT = re.compile(r"\[snes-perf-split\] f=(\d+) avg-cpu/sync/no-sync=(\d+)/(\d+)/(\d+) avg-hdma/sync/no-sync=(\d+)/(\d+)/(\d+)")
+WRAM_POLL = re.compile(r"\[snes-cpu-wram-poll\] iterations=(\d+)")
+VBLANK_POLL = re.compile(r"\[snes-cpu-vblank-poll\] iterations=(\d+)")
 CADENCE = re.compile(r"\[ps2-cadence\] session=(\d+) host-hz=(\d+) intervals=(\d+) avg/max/tail=(\d+)/(\d+)/(\d+) over105/150=(\d+)/(\d+)")
 
 def sha(path):
@@ -54,6 +57,7 @@ def parse_log(log):
     audio_rate, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], []
     gs_stage, gs_pixels, gs_mmi = [], [], []
     gs_pending = []
+    cpu_split, wram_poll, vblank_poll = [], [], []
     for line in log.splitlines():
         stamp = STAMP.match(line)
         t = float(stamp[1]) if stamp else None
@@ -76,6 +80,12 @@ def parse_log(log):
             perf.append({"diag": name, "frame": int(f), "avg_cycles": int(avg),
                          "capacity_fps": float(cap),
                          **dict(zip("peak cpu ppu sa1 gsu apu mix mdma hdma".split(), map(int,pct)))})
+        m = CPU_SPLIT.search(line)
+        if m:
+            record = dict(zip("frame cpu_cycles cpu_sync_cycles cpu_no_sync_cycles hdma_cycles hdma_sync_cycles hdma_no_sync_cycles".split(), map(int,m.groups())))
+            record["cpu_no_sync_ms"] = record["cpu_no_sync_cycles"] * 1000 / CLOCK_HZ
+            record["cpu_ms"] = record["cpu_cycles"] * 1000 / CLOCK_HZ
+            cpu_split.append(record)
         m = STATE.search(line)
         if m:
             pc,p,e,signal,spc,psw = m.groups()
@@ -116,7 +126,9 @@ def parse_log(log):
             (BG_LINE_CACHE, bg_line_cache, "hits misses bypasses scroll early_hits"),
             (BG_DEPTH, bg_depth, "rows_2bpp rows_4bpp rows_8bpp"),
             (PPU_STAGE, ppu_stage, "sync info off map chr main sub cmath"),
-            (VIDEO_COUNTS, video_counts, "rendered skipped")):
+            (VIDEO_COUNTS, video_counts, "rendered skipped"),
+            (WRAM_POLL, wram_poll, "iterations"),
+            (VBLANK_POLL, vblank_poll, "iterations")):
             match = pattern.search(line)
             if match:
                 record = dict(zip(keys.split(), map(int, match.groups())))
@@ -140,7 +152,8 @@ def parse_log(log):
             "core_states": states, "cpu_detail": cpu_detail, "apu_detail": apu_detail,
             "apu_ports": apu_ports, "audio_rate": audio_rate, "bg_line_cache": bg_line_cache,
             "bg_depth": bg_depth, "ppu_stage": ppu_stage, "video_counts": video_counts,
-            "gs_stage": gs_stage, "gs_pixels": gs_pixels, "gs_mmi": gs_mmi}
+            "gs_stage": gs_stage, "gs_pixels": gs_pixels, "gs_mmi": gs_mmi,
+            "cpu_split": cpu_split, "wram_poll": wram_poll, "vblank_poll": vblank_poll}
 
 def dominant(rgb):
     """Return a color only for a large, strongly saturated uniform field."""

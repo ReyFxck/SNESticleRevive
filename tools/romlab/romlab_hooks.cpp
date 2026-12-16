@@ -1,6 +1,8 @@
 #include "romlab_hooks.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstdio>
 #include <map>
 #include <sstream>
 #include <string.h>
@@ -43,6 +45,29 @@ static std::map<uint32_t, uint64_t> gUnhandled;
 static TraceEvent gRing[kRingSize];
 static size_t gRingNext = 0;
 static size_t gRingCount = 0;
+// Optional research-only opcode census. No production guest instrumentation.
+static uint64_t *gPCCounts = nullptr;
+static uint64_t gOpCounts[256] = {};
+static uint8_t *gPCOps = nullptr;
+
+static void ReportCPUProfile()
+{
+    if (!gPCCounts) return;
+    std::vector<std::pair<uint64_t, uint32_t>> rows;
+    for (uint32_t pc = 0; pc < 0x1000000; ++pc)
+        if (gPCCounts[pc]) rows.emplace_back(gPCCounts[pc], pc);
+    const size_t top = std::min<size_t>(rows.size(), 100);
+    std::partial_sort(rows.begin(), rows.begin() + top, rows.end(),
+                      [](const auto &a, const auto &b) { return a > b; });
+    for (unsigned i = 0; i < 256; ++i)
+        if (gOpCounts[i]) fprintf(stderr, "cpu-profile op=%02X count=%llu\n", i,
+                                  (unsigned long long)gOpCounts[i]);
+    for (size_t i = 0; i < top; ++i)
+        fprintf(stderr, "cpu-profile pc=%06X op=%02X count=%llu\n", rows[i].second,
+                (unsigned)gPCOps[rows[i].second], (unsigned long long)rows[i].first);
+    free(gPCCounts); free(gPCOps);
+    gPCCounts = nullptr; gPCOps = nullptr;
+}
 
 static void Push(uint32_t pc, uint8_t value, EventKind kind, bool sa1 = false)
 {
@@ -63,6 +88,12 @@ extern "C" void SnesRomLabTraceCpuOpcode(SNCpu_t *cpu, Uint32 pc,
     if (cpu == gMainCpu)
     {
         ++gFrame.CpuInstructions;
+        if (gPCCounts) {
+            const uint32_t address = pc & 0xffffffu;
+            ++gPCCounts[address];
+            gPCOps[address] = opcode; // last observed opcode at this PC
+            ++gOpCounts[opcode];
+        }
         Push(pc & 0xFFFFFFu, opcode, EVENT_CPU);
     }
     else
@@ -150,6 +181,13 @@ void Reset()
 void SetMainCpu(SNCpu_t *cpu)
 {
     gMainCpu = cpu;
+    const char *profile = getenv("ROMLAB_CPU_PROFILE");
+    if (!gPCCounts && profile && strcmp(profile, "1") == 0) {
+        gPCCounts = (uint64_t *)calloc(0x1000000, sizeof(uint64_t));
+        gPCOps = (uint8_t *)calloc(0x1000000, 1);
+        if (!gPCCounts || !gPCOps) abort();
+        atexit(ReportCPUProfile);
+    }
 }
 
 void BeginFrame()
