@@ -58,6 +58,8 @@ extern "C" void DLog(const char *format, ...)
 extern Bool g_RomLabSCPUPollFastPath;
 extern Bool g_RomLabWRAMPollFastPath;
 extern Uint64 g_RomLabWRAMPollSkipped;
+extern Uint64 g_RomLabBlockMoveBytes;
+extern Uint64 g_RomLabAPUPollReads;
 extern Uint64 g_RomLabSCPUPollSkipped;
 extern Uint64 g_RomLabSCPUPollExecuted;
 
@@ -2356,6 +2358,105 @@ static bool CheckLoadPollDifferential()
     return true;
 }
 
+static bool CheckCpuSpanDifferential()
+{
+    // Long moves include overlapping ranges (where memmove would be wrong),
+    // page/16-bit wraps, both directions, completion and in-progress state.
+    struct Move {
+        Uint8 opcode, srcBank, dstBank;
+        Uint16 x, y, count;
+        bool index8, active, ramCode;
+    };
+    const Move moves[] = {
+        {0x54,0x80,0x7e,0x9000,0x0200,0x0fff,0,1,0},
+        {0x54,0x7e,0x7e,0x0200,0x0201,0x0fff,0,1,0},
+        {0x44,0x7e,0x7e,0x1800,0x17ff,0x0fff,0,1,0},
+        {0x54,0x7e,0x7e,0x1ff0,0x3ff8,0x3fff,0,1,0},
+        {0x44,0x7e,0x7f,0x0008,0x0004,0x1fff,0,1,0},
+        {0x54,0x7e,0x7e,0xfff0,0xfff0,0x2fff,0,1,0},
+        {0x54,0x7e,0x7f,0x0700,0x0900,0xffff,0,1,0},
+        {0x54,0x7e,0x7f,0x0020,0x0021,0x0fff,1,0,0},
+        {0x54,0x7e,0x7f,0x0400,0x0800,0x0fff,0,0,1},
+    };
+    constexpr unsigned frames = 3;
+    for (unsigned fixture = 0; fixture < sizeof(moves)/sizeof(moves[0]) + 5; ++fixture)
+    {
+        std::unique_ptr<SnesStateT> states[2][frames];
+        Uint8 bus[2][frames]; Uint32 machine[2][frames];
+        const bool move = fixture < sizeof(moves)/sizeof(moves[0]);
+        const unsigned apu = fixture - (unsigned)(sizeof(moves)/sizeof(moves[0]));
+        for (unsigned fast = 0; fast < 2; ++fast)
+        {
+            auto image = BuildSelfTestRom();
+            Uint8 code[] = {0xcd,0x40,0x21,0xd0,0xfb,0x80,0xfe};
+            if (move) {
+                code[0]=moves[fixture].opcode; code[1]=moves[fixture].dstBank;
+                code[2]=moves[fixture].srcBank; code[3]=0x80; code[4]=0xfe;
+            } else {
+                if (apu == 1) code[1]=0x7c; // mirrored port zero
+                if (apu == 2) code[3]=0xf0; // initially equal, later exits
+                if (apu == 3) code[1]=0x41;
+            }
+            const Uint32 program = !move && apu == 3 ? 0xfdu : 0u;
+            memcpy(image.data()+program, code, sizeof(code));
+            for (unsigned i=0x1000; i<0x7000; ++i) image[i]=(Uint8)(i*37u+(i>>8));
+            CMemFileIO file; file.Open(image.data(), (Uint32)image.size());
+            SnesRom rom;
+            if (rom.LoadRom(&file) != Emu::Rom::LOADERROR_NONE) return false;
+            SnesSystem system; system.SetSnesRom(&rom); system.Reset();
+            SNCpuT *cpu = system.GetCpu();
+            for (unsigned i=0; i<0x20000; ++i)
+                SNCPUWrite8(cpu,0x7e0000u+i,(Uint8)(i*13u+(i>>8)));
+            cpu->Regs.rPC=0x808000u+program;
+            cpu->Regs.rE=!move && apu==3; cpu->Regs.rP=SNCPU_FLAG_I | SNCPU_FLAG_M;
+            cpu->Regs.rDB=0; cpu->Regs.rDP=0; cpu->Regs.rS.w=0x01ff; cpu->uSignal=0;
+            if (move) {
+                const Move &m=moves[fixture];
+                cpu->Regs.rA.w=m.count; cpu->Regs.rX.w=m.x; cpu->Regs.rY.w=m.y;
+                if (m.index8) cpu->Regs.rP|=SNCPU_FLAG_X;
+                if (m.ramCode) {
+                    cpu->Regs.rPC=0x7e0100;
+                    for (unsigned j=0;j<sizeof(code);++j) SNCPUWrite8(cpu,0x7e0100+j,code[j]);
+                }
+            } else {
+                cpu->Regs.rA.w=apu==2 ? 0 : 0x5a7b;
+                if (apu==4) { // wide CMP stays on ordinary backend
+                    cpu->Regs.rP &= ~SNCPU_FLAG_M;
+                }
+            }
+            Emu::SysInputT input={};
+            for (size_t i=1;i<EMUSYS_DEVICE_NUM;++i) input.uPad[i]=EMUSYS_DEVICE_DISCONNECTED;
+            g_RomLabWRAMPollFastPath=(Bool)fast;
+            g_RomLabBlockMoveBytes=g_RomLabAPUPollReads=0;
+            for (unsigned frame=0;frame<frames;++frame) {
+                system.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
+                states[fast][frame].reset(new SnesStateT); system.SaveState(states[fast][frame].get());
+                machine[fast][frame]=cpu->uCpuCycleCount; bus[fast][frame]=cpu->uOpenBus;
+            }
+            if (fast) {
+                if (move && ((g_RomLabBlockMoveBytes!=0)!=moves[fixture].active))
+                    return fprintf(stderr,"block move span admission %u: %llu\n",fixture,
+                        (unsigned long long)g_RomLabBlockMoveBytes), false;
+                if (!move && apu!=2 && ((g_RomLabAPUPollReads!=0)!=(apu!=4)))
+                    return fprintf(stderr,"APU poll span admission %u: %llu\n",apu,
+                        (unsigned long long)g_RomLabAPUPollReads), false;
+                printf("CPU span fixture %u: move=%llu reads=%llu\n",fixture,
+                    (unsigned long long)g_RomLabBlockMoveBytes,(unsigned long long)g_RomLabAPUPollReads);
+            }
+        }
+        for (unsigned frame=0;frame<frames;++frame)
+            if (memcmp(states[0][frame].get(),states[1][frame].get(),sizeof(SnesStateT)) ||
+                machine[0][frame]!=machine[1][frame] || bus[0][frame]!=bus[1][frame]) {
+                fprintf(stderr,"CPU span mismatch fixture %u frame %u machine=%u/%u bus=%02x/%02x\n",
+                    fixture,frame,machine[0][frame],machine[1][frame],bus[0][frame],bus[1][frame]);
+                return false;
+            }
+    }
+    g_RomLabWRAMPollFastPath=TRUE;
+    puts("CPU block move/APU poll differential: PASS (14 fixtures, 42 frame states)");
+    return true;
+}
+
 static bool CheckSCPUPollDifferential()
 {
     // Compare against the real portable interpreter, not a synthetic cycle formula.
@@ -2564,7 +2665,7 @@ static int SelfTestCommand()
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;
-    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
+    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
     if (!CheckMappedVRAMDMA()) return 1;

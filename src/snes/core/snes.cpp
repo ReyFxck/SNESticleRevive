@@ -68,9 +68,11 @@ Bool g_SnesTargetProfileEnabled = FALSE;
 Bool g_RomLabSCPUPollFastPath = FALSE;
 Bool g_RomLabWRAMPollFastPath = TRUE;
 Uint64 g_RomLabWRAMPollSkipped = 0;
+Uint64 g_RomLabBlockMoveBytes = 0;
+Uint64 g_RomLabAPUPollReads = 0;
 Uint64 g_RomLabSCPUPollSkipped = 0;
 Uint64 g_RomLabSCPUPollExecuted = 0;
-extern "C" void SnesRomLabTraceCpuOpcode(SNCpuT *pCpu, Uint32 uPC, Uint8 uOpcode);
+extern "C" void SnesRomLabTraceCpuHandledOpcode(SNCpuT *pCpu, Uint32 uPC, Uint8 uOpcode);
 extern "C" void SnesRomLabTraceUnhandledAccess(SNCpuT *pCpu,
     Uint32 uAddr, Uint8 uValue, Uint8 uFlags);
 #define ROMLAB_UNHANDLED(_cpu, _addr, _value, _flags) \
@@ -105,6 +107,7 @@ static Uint64 g_TmgWinSumSA1  = 0;
 static Uint32 g_SA1SyncCalls = 0, g_SA1SyncNoAdvance = 0, g_SA1SyncSamples = 0;
 static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
 static Uint32 g_WRAMPollSkipped = 0, g_HVBJOYPollSkipped = 0;
+static Uint32 g_CPUBlockMoveBytes = 0, g_CPUAPUPollReads = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
@@ -216,9 +219,9 @@ static Uint64 g_TmgWinSumObjDraw = 0;
 static Uint64 g_TmgWinSumHDMAData = 0;
 static Uint64 g_TmgWinSumHDMATable = 0;
 // Nested SyncPPU cycles, attributed to the caller without extra Count reads.
-static Uint64 g_TmgWinSumCPUSync = 0;
+static Uint64 g_TmgWinSumCPUSync = 0, g_TmgWinSumCPUAPU = 0;
 static Uint64 g_TmgWinSumHDMASync = 0;
-static Uint32 g_TmgCycCPUSync = 0;
+static Uint32 g_TmgCycCPUSync = 0, g_TmgCycCPUAPU = 0;
 static Uint32 g_TmgCycHDMASync = 0;
 static Int32  g_TmgIrqLineMin = 9999;
 static Int32  g_TmgIrqLineMax = -1;
@@ -445,6 +448,7 @@ static void SnesDbgResetWindow(void)
 	g_SA1SyncCalls = g_SA1SyncNoAdvance = g_SA1SyncSamples = 0;
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
 	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
+	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = 0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
@@ -488,7 +492,7 @@ static void SnesDbgResetWindow(void)
 	g_TmgWinSumObjDraw = 0;
 	g_TmgWinSumHDMAData = 0;
 	g_TmgWinSumHDMATable = 0;
-	g_TmgWinSumCPUSync = g_TmgWinSumHDMASync = 0;
+	g_TmgWinSumCPUSync = g_TmgWinSumHDMASync = g_TmgWinSumCPUAPU = 0;
 	g_TmgDspRd = 0;
 	g_TmgDspWr = 0;
     memset(g_ST010Ops,0,sizeof(g_ST010Ops));
@@ -2669,6 +2673,166 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 	return TRUE;
 }
 
+// MVN/MVP in immutable ROM, with directly mapped source and private
+// WRAM destination. Retire exactly one logical seven-clock instruction
+// per byte, stopping at the original scheduler or mapping boundary.
+Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
+{
+    if (m_Cpu.Regs.rE || (m_Cpu.Regs.rP & SNCPU_FLAG_X) ||
+        (pc & SNCPU_BANK_MASK) > SNCPU_BANK_SIZE - 3 ||
+        (pc & 0xffffu) > 0xfffcu)
+        return FALSE;
+    const Uint8 *code = bank.pMem + pc;
+    const bool forward = code[0] == 0x54;
+    const Uint32 src = ((Uint32)code[2] << 16) | m_Cpu.Regs.rX.w;
+    const Uint32 dst = ((Uint32)code[1] << 16) | m_Cpu.Regs.rY.w;
+    const SNCpuBankT &sb = m_Cpu.Bank[src >> SNCPU_BANK_SHIFT];
+    const SNCpuBankT &db = m_Cpu.Bank[dst >> SNCPU_BANK_SHIFT];
+    if (!sb.pMem || !db.pMem || !db.bRAM) return FALSE;
+    const Uint8 *from = sb.pMem + src;
+    Uint8 *to = db.pMem + dst;
+    // Neither the mapper nor a coprocessor can observe the private WRAM
+    // writes between scheduled hardware events. Refuse all shared/cart RAM.
+    const Uint32 so = src & SNCPU_BANK_MASK, d = dst & SNCPU_BANK_MASK;
+    const Uint32 cost = 3u * bank.uBankCycle + sb.uBankCycle + db.uBankCycle +
+                        2u * SNCPU_CYCLE_FAST;
+    Uint32 count = (Uint32)(m_Cpu.Cycles - 1) / cost + 1;
+    const Uint32 remain = (Uint32)m_Cpu.Regs.rA.w + 1u;
+    if (count > remain) count = remain;
+    const Uint32 sourceRoom = forward ? SNCPU_BANK_SIZE - so : so + 1;
+    const Uint32 destRoom = forward ? SNCPU_BANK_SIZE - d : d + 1;
+    if (count > sourceRoom) count = sourceRoom;
+    if (count > destRoom) count = destRoom;
+    if (count < 2) return FALSE;
+    const Uint8 *sourceStart = forward ? from : from - (count - 1);
+    Uint8 *destStart = forward ? to : to - (count - 1);
+    const uintptr_t ram = (uintptr_t)m_Ram;
+    if ((uintptr_t)destStart - ram > sizeof(m_Ram) - count)
+        return FALSE;
+    const uintptr_t sourceOffset = (uintptr_t)sourceStart - ram;
+    if (sourceOffset > sizeof(m_Ram) - count)
+    {
+        if (sb.bRAM || !m_pRom || count > m_pRom->GetBytes() ||
+            (uintptr_t)sourceStart - (uintptr_t)m_pRom->GetData() > m_pRom->GetBytes() - count)
+            return FALSE;
+    }
+    // Guard code immutability independently of the bRAM flag.
+    if ((uintptr_t)code - ram < sizeof(m_Ram)) return FALSE;
+    const uintptr_t sp = (uintptr_t)sourceStart, dp = (uintptr_t)destStart;
+    Uint8 last;
+    if (sp + count <= dp || dp + count <= sp)
+    {
+        // Unaliased copies can use the EE libc's wide copy; the last
+        // destination byte is the same value as the final bus write.
+        memcpy(destStart, sourceStart, count);
+        last = forward ? destStart[count - 1] : destStart[0];
+    }
+    else
+    {
+        // Hardware overlap is NOT memmove: a later source read can observe
+        // an earlier write. Preserve direction and byte order.
+        const Int32 step = forward ? 1 : -1;
+        last = 0;
+        for (Uint32 i = 0; i < count; ++i)
+        {
+            const Int32 offset = (Int32)i * step;
+            last = from[offset];
+            to[offset] = last;
+        }
+    }
+    const Int32 delta = forward ? (Int32)count : -(Int32)count;
+    m_Cpu.Regs.rX.w = (Uint16)(m_Cpu.Regs.rX.w + delta);
+    m_Cpu.Regs.rY.w = (Uint16)(m_Cpu.Regs.rY.w + delta);
+    m_Cpu.Regs.rA.w = (Uint16)(m_Cpu.Regs.rA.w - count);
+    m_Cpu.Regs.rDB = (Uint32)code[1] << 16;
+    m_Cpu.Regs.rPC = pc + (count == remain ? 3u : 0u);
+    m_Cpu.uOpenBus = last;
+    SNCPUConsumeCycles(&m_Cpu, (Int32)(count * cost));
+    m_Cpu.uCpuCycleCount += count * 7u;
+#if SNDBG_LOG
+    g_CPUBlockMoveBytes += count;
+#endif
+#if SNESTICLE_ROMLAB
+    g_RomLabBlockMoveBytes += count;
+    for (Uint32 i = 0; i < count; ++i)
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc, code[0]);
+#endif
+    return TRUE;
+}
+
+// The port may change on ANY SPC instruction: do not fold time or cache
+// its value. Fuse just the CPU's CMP abs/BEQ or BNE dispatch, preserving
+// every original port read and SPC synchronization timestamp.
+Bool SnesSystem::TryExecuteAPUPoll(Uint32 pc, const SNCpuBankT &bank)
+{
+    if (!m_Cpu.Regs.rE && !(m_Cpu.Regs.rP & SNCPU_FLAG_M)) return FALSE;
+    const Uint8 *code = bank.pMem + pc;
+    Uint32 phase = (*code == 0xcd) ? 0u : 3u;
+    if ((pc & SNCPU_BANK_MASK) < phase ||
+        (pc & SNCPU_BANK_MASK) - phase > SNCPU_BANK_SIZE - 5 ||
+        (pc & 0xffffu) < phase || (pc & 0xffffu) - phase > 0xfffau)
+        return FALSE;
+    pc -= phase; code -= phase;
+    if (code[0] != 0xcd || (code[3] != 0xd0 && code[3] != 0xf0) || code[4] != 0xfb)
+        return FALSE;
+    const Uint32 addr = m_Cpu.Regs.rDB | code[1] | ((Uint32)code[2] << 8);
+    if (addr > 0xffffffu || (addr & 0x40ffc0u) != 0x002140u)
+        return FALSE;
+    const SNCpuBankT &io = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
+    if (io.pMem || io.pReadTrapFunc != Read2000) return FALSE;
+    const Int32 clock = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
+    if (clock < 0 || clock + m_Cpu.Cycles > SNES_CYCLESPERLINE) return FALSE;
+    const bool wantZero = code[3] == 0xf0;
+    const Int32 readCost = 3 * bank.uBankCycle + io.uBankCycle;
+    const Int32 branchCost = 2 * bank.uBankCycle;
+    const Uint32 internal = 1u + (m_Cpu.Regs.rE && ((pc ^ (pc + 5u)) & 0xff00u));
+    // No architectural state change is hidden from the SPC: SyncSPC uses
+    // the master counter at the data read, and the final read drives the bus.
+#if SNDBG_LOG
+    Uint32 reads = 0;
+#endif
+    while (m_Cpu.Cycles > 0 && !m_Cpu.uSignal)
+    {
+#if SNESTICLE_ROMLAB
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc + phase, code[phase]);
+#endif
+        if (phase == 0)
+        {
+            SNCPUConsumeCycles(&m_Cpu, readCost);
+            m_Cpu.uCpuCycleCount += 4;
+            m_Cpu.uOpenBus = code[2];
+            SyncSPC();
+            const Uint8 value = m_SpcIO.m_Regs.apu_r[addr & 3];
+            const Uint8 a = m_Cpu.Regs.rA.b.l, result = (Uint8)(a - value);
+            m_Cpu.uOpenBus = value;
+            m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~(SNCPU_FLAG_N | SNCPU_FLAG_Z | SNCPU_FLAG_C)) |
+                            (result & SNCPU_FLAG_N) | (result ? 0 : SNCPU_FLAG_Z) |
+                            (a >= value ? SNCPU_FLAG_C : 0);
+            phase = 3;
+#if SNDBG_LOG
+            ++reads;
+#endif
+#if SNESTICLE_ROMLAB
+            ++g_RomLabAPUPollReads;
+#endif
+        }
+        else
+        {
+            const bool taken = ((m_Cpu.Regs.rP & SNCPU_FLAG_Z) != 0) == wantZero;
+            SNCPUConsumeCycles(&m_Cpu, branchCost + (taken ? (Int32)internal * SNCPU_CYCLE_FAST : 0));
+            m_Cpu.uCpuCycleCount += 2u + (taken ? internal : 0u);
+            m_Cpu.uOpenBus = code[4];
+            phase = taken ? 0 : 5;
+            if (!taken) break;
+        }
+    }
+    m_Cpu.Regs.rPC = pc + phase;
+#if SNDBG_LOG
+    g_CPUAPUPollReads += reads;
+#endif
+    return TRUE;
+}
+
 // A ROM BIT abs / BEQ or BNE back to BIT can
 // wait on a stable WRAM flag until the next scheduled hardware event.
 // No I/O, SRAM, shared coprocessor RAM, or writable instruction stream.
@@ -2691,6 +2855,10 @@ Bool SnesSystem::TryFastForwardWRAMPoll()
     const Uint8 *code = bank.pMem + pc;
     const Uint32 offset = pc & SNCPU_BANK_MASK;
     const Bool branchPhase = (*code == 0xD0 || *code == 0xF0);
+    if (*code == 0x54 || *code == 0x44)
+        return TryExecuteBlockMove(pc, bank);
+    if (*code == 0xcd || (branchPhase && offset >= 3u && code[-3] == 0xcd))
+        return TryExecuteAPUPoll(pc, bank);
     // Preserve the original BIT path; other read-only waits use the load
     // decoder for ordinary carts as well as an idle SuperFX cartridge.
     if (m_bSuperFX || (*code != 0x2C &&
@@ -2752,9 +2920,9 @@ Bool SnesSystem::TryFastForwardWRAMPoll()
     g_RomLabWRAMPollSkipped += (Uint32)repeat;
     for (Int32 i = 0; i < repeat; ++i)
     {
-        if (branchPhase) SnesRomLabTraceCpuOpcode(&m_Cpu, pc + 3u, code[3]);
-        SnesRomLabTraceCpuOpcode(&m_Cpu, pc, 0x2C);
-        if (!branchPhase) SnesRomLabTraceCpuOpcode(&m_Cpu, pc + 3u, code[3]);
+        if (branchPhase) SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc + 3u, code[3]);
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc, 0x2C);
+        if (!branchPhase) SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc + 3u, code[3]);
     }
 #endif
 #if SNDBG_LOG
@@ -2825,9 +2993,7 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
     const SNCpuBankT &data = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
     const Uint32 reads = wide ? 2u : 1u;
     Uint32 value;
-#if SNDBG_LOG
     bool vblankPoll = false;
-#endif
     if (data.pMem && data.bRAM &&
         (uintptr_t)data.pMem + addr - (uintptr_t)m_Ram < sizeof(m_Ram) - (reads - 1u))
     {
@@ -2841,9 +3007,7 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
         // No side effects from ProcessAutoJoypad in this settled state.
         // HBlank/open-bus bits may change, but BPL/BMI use only bit 7.
         // The final actual read restores the complete A/open-bus value.
-#if SNDBG_LOG
         vblankPoll = true;
-#endif
         value = m_uLine >= m_PPU.GetFrameVisibleLines() + 1u ? 0x80u : 0u;
     }
     else return FALSE;
@@ -2860,14 +3024,53 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
     if (clock < 0 || clock + m_Cpu.Cycles > SNES_CYCLESPERLINE)
         return FALSE;
     const Uint32 internal = 1u + (m_Cpu.Regs.rE && ((pc ^ (pc + width)) & 0xff00u));
-    const Int32 cost = width * bank.uBankCycle + reads * data.uBankCycle + internal * SNCPU_CYCLE_FAST;
-    const Int32 repeat = (m_Cpu.Cycles - 1) / cost - 1;
+    const Int32 loadCost = loadBytes * bank.uBankCycle + reads * data.uBankCycle;
+    const Int32 cmpCost = 2 * bank.uBankCycle;
+    const Int32 branchCost = cmpCost + internal * SNCPU_CYCLE_FAST;
+    const Int32 cost = loadCost + (compare ? cmpCost : 0) + branchCost;
+    // Retire complete iterations AND the final partial iteration. The
+    // interpreter starts another instruction whenever the budget is positive;
+    // it can end slightly past the event, but never starts another one then.
+    // For WRAM there are no bus side effects. For settled HVBJOY the final
+    // read's H clock determines HBlank and the high operand byte drives the
+    // open-bus bits. The VBlank predicate is constant throughout this slice.
+    const Int32 repeat = (m_Cpu.Cycles - 1) / cost;
     if (repeat <= 0) return FALSE;
+    auto loadValue = [&](Int32 endClock) -> Uint32 {
+        if (!vblankPoll) return value;
+        return value | (code[2] & 0x3e) |
+               ((endClock < 4 || endClock > 1096) ? 0x40u : 0u);
+    };
+    auto setNZ = [&](Uint32 v) {
+        m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~(SNCPU_FLAG_N | SNCPU_FLAG_Z)) |
+                        ((v & (wide ? 0x8000u : 0x80u)) ? SNCPU_FLAG_N : 0) |
+                        (v ? 0 : SNCPU_FLAG_Z);
+    };
+    auto load = [&](Uint32 v) {
+        if (wide) m_Cpu.Regs.rA.w = (Uint16)v;
+        else m_Cpu.Regs.rA.b.l = (Uint8)v;
+        setNZ(v);
+        m_Cpu.uOpenBus = (Uint8)(wide ? v >> 8 : v);
+    };
+    auto cmp = [&]() {
+        const Uint8 a = m_Cpu.Regs.rA.b.l, operand = code[loadBytes + 1];
+        setNZ((Uint8)(a - operand));
+        m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~SNCPU_FLAG_C) |
+                       (a >= operand ? SNCPU_FLAG_C : 0);
+        m_Cpu.uOpenBus = operand;
+    };
 
-    // Leave a complete real iteration to materialize A, flags and open
-    // bus before the scheduler can expose them to an interrupt/event.
     SNCPUConsumeCycles(&m_Cpu, repeat * cost);
     m_Cpu.uCpuCycleCount += (Uint32)repeat * (width + reads + internal);
+    // Last LDA in the rotated loop: if the entry is at LDA, the branch
+    // follows the read; if at CMP, LDA is last; otherwise only CMP follows.
+    const Int32 endClock = clock + repeat * cost;
+    const Int32 afterLoad = phase == 0 ? branchCost + (compare ? cmpCost : 0) :
+                            phase == branch && compare ? cmpCost : 0;
+    load(loadValue(endClock - afterLoad));
+    if (compare && phase != loadBytes) cmp();
+    if (phase == 0) m_Cpu.uOpenBus = code[branch + 1];
+
 #if SNESTICLE_ROMLAB
     g_RomLabWRAMPollSkipped += (Uint32)repeat;
     for (Int32 i = 0; i < repeat; ++i)
@@ -2875,7 +3078,7 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
         Uint32 at = phase;
         do
         {
-            SnesRomLabTraceCpuOpcode(&m_Cpu, pc + at, code[at]);
+            SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc + at, code[at]);
             at = at == branch ? 0 : at == 0 ? loadBytes : branch;
         } while (at != phase);
     }
@@ -2884,6 +3087,36 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
     if (vblankPoll) g_HVBJOYPollSkipped += (Uint32)repeat;
     else g_WRAMPollSkipped += (Uint32)repeat;
 #endif
+    // At most one iteration remains (possibly ending halfway through it).
+    // The admitted branch is known taken, even for the initial branch phase.
+    while (m_Cpu.Cycles > 0)
+    {
+#if SNESTICLE_ROMLAB
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc + phase, code[phase]);
+#endif
+        if (phase == 0)
+        {
+            SNCPUConsumeCycles(&m_Cpu, loadCost);
+            m_Cpu.uCpuCycleCount += loadBytes + reads;
+            load(loadValue(SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE)));
+            phase = loadBytes;
+        }
+        else if (phase == branch)
+        {
+            SNCPUConsumeCycles(&m_Cpu, branchCost);
+            m_Cpu.uCpuCycleCount += 2u + internal;
+            m_Cpu.uOpenBus = code[branch + 1];
+            phase = 0;
+        }
+        else
+        {
+            SNCPUConsumeCycles(&m_Cpu, cmpCost);
+            m_Cpu.uCpuCycleCount += 2;
+            cmp();
+            phase = branch;
+        }
+    }
+    m_Cpu.Regs.rPC = pc + phase;
     return TRUE;
 }
 
@@ -3020,7 +3253,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
                     for (Int32 i = first; i < end; ++i)
                     {
                         const Uint32 at = i % 3 == 0 ? 0 : i % 3 == 1 ? 3 : 5;
-                        SnesRomLabTraceCpuOpcode(&m_Cpu, base + at, pattern[at]);
+                        SnesRomLabTraceCpuHandledOpcode(&m_Cpu, base + at, pattern[at]);
                     }
 #endif
 #if SNDBG_LOG
@@ -3063,7 +3296,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
         Uint8 value;
         const Bool readPhase = phase == 0;
 #if SNESTICLE_ROMLAB
-        SnesRomLabTraceCpuOpcode(&m_Cpu, base + phase, pattern[phase]);
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu, base + phase, pattern[phase]);
 #endif
         if (phase == 0)
         {
@@ -3151,7 +3384,8 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
             {
                 if (m_Cpu.Cycles >= 160)
                     TryFastForwardWRAMPoll();
-                SNCPUExecute(&m_Cpu);
+                if (m_Cpu.Cycles > 0 && !m_Cpu.uSignal)
+                    SNCPUExecute(&m_Cpu);
             }
             if (m_bLineIRQActive && m_bLineIRQReschedule)
                 break;
@@ -3562,6 +3796,7 @@ void SnesSystem::ExecuteLine()
 	Uint32 _tCPU = ProfCtrGetCycle();
 	Uint32 _syncBeforeCPU = g_TmgCycPPUSync;
 	Uint32 _gsuBeforeCPU = g_TmgCycGSU;
+	Uint32 _apuBeforeCPU = g_TmgCycAPU;
 #endif
     /* The software pixel width (1024 clocks) is not a CPU-visible event.
        For plain carts without dynamic IRQ rescheduling, execute the continuous
@@ -3589,6 +3824,7 @@ void SnesSystem::ExecuteLine()
 #if SNDBG_LOG
 	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU - (g_TmgCycGSU - _gsuBeforeCPU);
 	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
+	g_TmgCycCPUAPU += g_TmgCycAPU - _apuBeforeCPU;
 #endif
 
 	// A free-running SA-1 can raise an interrupt without an S-CPU access.
@@ -3605,6 +3841,7 @@ void SnesSystem::ExecuteLine()
 	_tCPU = ProfCtrGetCycle();
 	_syncBeforeCPU = g_TmgCycPPUSync;
 	_gsuBeforeCPU = g_TmgCycGSU;
+	_apuBeforeCPU = g_TmgCycAPU;
 #endif
 	/* Mesen2 schedules HDMA at H=276 (1104 master clocks), eight clocks
 	   after HBlank begins. This matters for timed PPU/CGRAM/OAM ports. */
@@ -3612,6 +3849,7 @@ void SnesSystem::ExecuteLine()
 #if SNDBG_LOG
 	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU - (g_TmgCycGSU - _gsuBeforeCPU);
 	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
+	g_TmgCycCPUAPU += g_TmgCycAPU - _apuBeforeCPU;
 #endif
 
     if (m_bSuperFX) SyncGSUTo(nLineClock);
@@ -3639,11 +3877,13 @@ void SnesSystem::ExecuteLine()
 	_tCPU = ProfCtrGetCycle();
 	_syncBeforeCPU = g_TmgCycPPUSync;
 	_gsuBeforeCPU = g_TmgCycGSU;
+	_apuBeforeCPU = g_TmgCycAPU;
 #endif
     ExecuteTimedSlice(nAfterHDMA, nHIRQCycles, nLineClock);
 #if SNDBG_LOG
 	g_TmgCycCPU += ProfCtrGetCycle() - _tCPU - (g_TmgCycGSU - _gsuBeforeCPU);
 	g_TmgCycCPUSync += g_TmgCycPPUSync - _syncBeforeCPU;
+	g_TmgCycCPUAPU += g_TmgCycAPU - _apuBeforeCPU;
 #endif
 
 	// Bring the SA-1 to the exact end of the scanline. Shared register,
@@ -3746,7 +3986,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	g_TmgCycObjDraw = 0;
 	g_TmgCycHDMAData = 0;
 	g_TmgCycHDMATable = 0;
-	g_TmgCycCPUSync = g_TmgCycHDMASync = 0;
+	g_TmgCycCPUSync = g_TmgCycHDMASync = g_TmgCycCPUAPU = 0;
 	#if SNDBG_DEEP
 	g_DbgFrameBaseOAM = g_DbgOAMWrites;
 	g_DbgFrameBaseVRAM = g_DbgVRAMWrites;
@@ -3990,6 +4230,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 		g_TmgWinSumHDMAData += g_TmgCycHDMAData;
 		g_TmgWinSumHDMATable += g_TmgCycHDMATable;
 		g_TmgWinSumCPUSync += g_TmgCycCPUSync;
+		g_TmgWinSumCPUAPU += g_TmgCycCPUAPU;
 		g_TmgWinSumHDMASync += g_TmgCycHDMASync;
 		if (cyc < g_TmgWinMinCyc) g_TmgWinMinCyc = cyc;
 		if (cyc > g_TmgWinMaxCyc) g_TmgWinMaxCyc = cyc;
@@ -4251,6 +4492,14 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_SNCPUPlainWordReads, (unsigned)g_SNCPUPlainWordWrites);
             DLog("[snes-cpu-wram-poll] iterations=%u", (unsigned)g_WRAMPollSkipped);
             DLog("[snes-cpu-vblank-poll] iterations=%u", (unsigned)g_HVBJOYPollSkipped);
+            DLog("[snes-cpu-spans] move-bytes=%u apu-reads=%u",
+                (unsigned)g_CPUBlockMoveBytes, (unsigned)g_CPUAPUPollReads);
+            const Uint64 cpuNoPPUAPU = cpuNoSync >= g_TmgWinSumCPUAPU ?
+                cpuNoSync - g_TmgWinSumCPUAPU : 0;
+            DLog("[snes-cpu-apu] f=%u avg-nested-spc=%u avg-no-ppu-spc=%u",
+                (unsigned)g_TmgFrameNo,
+                (unsigned)(g_TmgWinSumCPUAPU / g_TmgWinFrames),
+                (unsigned)(cpuNoPPUAPU / g_TmgWinFrames));
             DLog("[snes-perf-exclusive] cpu-no-ppu=%u%% hdma-no-ppu=%u%% cpu-ppu-sync=%u%% hdma-ppu-sync=%u%%",
                 (unsigned)(cpuNoSync * 100u / sum),
                 (unsigned)(hdmaNoSync * 100u / sum),

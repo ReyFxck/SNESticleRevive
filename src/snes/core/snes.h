@@ -263,6 +263,8 @@ private:
     Bool    TryExecuteGSUPoll();
     Bool    TryFastForwardSCPUPoll();
     Bool    TryFastForwardWRAMPoll();
+    Bool    TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank);
+    Bool    TryExecuteAPUPoll(Uint32 pc, const SNCpuBankT &bank);
     Bool    TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank);
     Bool    TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank);
     void    ExecuteCPU(Int32 nExecCycles);

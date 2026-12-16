@@ -89,6 +89,8 @@ class LabTests(unittest.TestCase):
 [    7.0000] [snes-perf-split] f=120 avg-cpu/sync/no-sync=2000000/100000/1900000 avg-hdma/sync/no-sync=10000/100/9900 cgram-fast/total=0/0
 [    7.0000] [snes-cpu-wram-poll] iterations=15000
 [    7.0000] [snes-cpu-vblank-poll] iterations=25000
+[    7.0000] [snes-cpu-spans] move-bytes=8000 apu-reads=2000
+[    7.0000] [snes-cpu-apu] f=120 avg-nested-spc=400000 avg-no-ppu-spc=1500000
 [    7.0000] [ps2-frame] session=1 input=120 host-hz=60 display-frames=120 count avg loop/prep/submit/flip=4915200/200/300/2949120 work min/avg/max=100/1966080/2100000
 [    7.0001] [ps2-audio] session=1 ee/io=8/1024 underruns=3 silent=512 backpressure=1 missed-refills=2
 [    7.0002] [ps2-audio-queue] capacity/min/max=4096/24/2000
@@ -116,6 +118,8 @@ class LabTests(unittest.TestCase):
         self.assertAlmostEqual(p["cpu_split"][0]["cpu_ms"],2000000*1000/lab.CLOCK_HZ)
         self.assertEqual(p["wram_poll"][0]["iterations"],15000)
         self.assertEqual(p["vblank_poll"][0]["frame"],120)
+        self.assertEqual(p["cpu_spans"][0]["move_bytes"],8000)
+        self.assertAlmostEqual(p["cpu_apu"][0]["cpu_no_ppu_spc_ms"],1500000*1000/lab.CLOCK_HZ)
         self.assertEqual(p["core_states"][0]["frame"], 120)
         self.assertEqual(p["core_states"][0]["spc_pc"], "0003")
         self.assertEqual(p["cpu_detail"][0]["dp"], "2100")

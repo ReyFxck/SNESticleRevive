@@ -45,7 +45,8 @@ static std::map<uint32_t, uint64_t> gUnhandled;
 static TraceEvent gRing[kRingSize];
 static size_t gRingNext = 0;
 static size_t gRingCount = 0;
-// Optional research-only opcode census. No production guest instrumentation.
+// Optional research-only interpreter-dispatch census. Folded/handled spans
+// still contribute to logical frame counts, but not these hot-PC counters.
 static uint64_t *gPCCounts = nullptr;
 static uint64_t gOpCounts[256] = {};
 static uint8_t *gPCOps = nullptr;
@@ -82,13 +83,12 @@ static void Push(uint32_t pc, uint8_t value, EventKind kind, bool sa1 = false)
 
 } // namespace
 
-extern "C" void SnesRomLabTraceCpuOpcode(SNCpu_t *cpu, Uint32 pc,
-                                           Uint8 opcode)
+static void TraceCpuOpcode(SNCpu_t *cpu, Uint32 pc, Uint8 opcode, bool dispatched)
 {
     if (cpu == gMainCpu)
     {
         ++gFrame.CpuInstructions;
-        if (gPCCounts) {
+        if (gPCCounts && dispatched) {
             const uint32_t address = pc & 0xffffffu;
             ++gPCCounts[address];
             gPCOps[address] = opcode; // last observed opcode at this PC
@@ -101,6 +101,16 @@ extern "C" void SnesRomLabTraceCpuOpcode(SNCpu_t *cpu, Uint32 pc,
         ++gFrame.Sa1Instructions;
         Push(pc & 0xFFFFFFu, opcode, EVENT_SA1);
     }
+}
+
+extern "C" void SnesRomLabTraceCpuOpcode(SNCpu_t *cpu, Uint32 pc, Uint8 opcode)
+{
+    TraceCpuOpcode(cpu, pc, opcode, true);
+}
+
+extern "C" void SnesRomLabTraceCpuHandledOpcode(SNCpu_t *cpu, Uint32 pc, Uint8 opcode)
+{
+    TraceCpuOpcode(cpu, pc, opcode, false);
 }
 
 extern "C" void SnesRomLabTraceSpcOpcode(Uint32 pc, Uint8 opcode)

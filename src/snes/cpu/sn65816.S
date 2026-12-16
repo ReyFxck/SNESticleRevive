@@ -2564,24 +2564,27 @@ _SNCPUExecute_Loop:
 
         // Only count the opcode when it will execute. The terminal probe
         // above rewinds PC at Done and must not advance the 5A22 math clock.
-        addiu	R_CpuCycle,R_CpuCycle,1
-        /* The mapped opcode fetch drives the bus just like Fetch8Update.
-           The budget-exhausted terminal probe must not change open bus. */
-        sb		R_Data,SNCPU_uOpenBus
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
-        subu	R_Cycles,R_Cycles,R_PCCycles
-		SNCPU_SA1_ROM_PENALTY(R_PCCycles)
-		SNCPU_SA1_TRACK_PC(R_Addr,R_PCCycles,1)
-#endif
-
-		sll		t0, R_Data, 2							// R_Data = opcode * 4
-        addu	t0, t0, R_pOpTable  					// t0 = OpTable + opcode * 4
-        lw		t0, 0x00(t0)							// t0 -> opcode function
-
-        jr		t0
 #if defined(SNCPU_ASM_VARIANT_PLAIN)
-        subu	R_Cycles,R_Cycles,R_PCCycles
+        // Schedule independent clock/open-bus work around the dispatch-table
+        // load instead of a dependent LW/JR pair (EE Core manual 2.3.2).
+        sll     t0,R_Data,2
+        addiu   R_CpuCycle,R_CpuCycle,1
+        addu    t0,t0,R_pOpTable
+        lw      t0,0(t0)
+        subu    R_Cycles,R_Cycles,R_PCCycles
+        jr      t0
+        sb      R_Data,SNCPU_uOpenBus
 #else
+        addiu   R_CpuCycle,R_CpuCycle,1
+        sb      R_Data,SNCPU_uOpenBus
+        subu    R_Cycles,R_Cycles,R_PCCycles
+        SNCPU_SA1_ROM_PENALTY(R_PCCycles)
+        SNCPU_SA1_TRACK_PC(R_Addr,R_PCCycles,1)
+
+        sll     t0,R_Data,2
+        addu    t0,t0,R_pOpTable
+        lw      t0,0(t0)
+        jr      t0
         nop
 #endif
 

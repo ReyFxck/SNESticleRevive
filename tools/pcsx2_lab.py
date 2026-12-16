@@ -46,6 +46,8 @@ PERF = re.compile(r"\[snes-perf\] diag=(\w+) f=(\d+) avg=(\d+) capacity=([\d.]+)
 CPU_SPLIT = re.compile(r"\[snes-perf-split\] f=(\d+) avg-cpu/sync/no-sync=(\d+)/(\d+)/(\d+) avg-hdma/sync/no-sync=(\d+)/(\d+)/(\d+)")
 WRAM_POLL = re.compile(r"\[snes-cpu-wram-poll\] iterations=(\d+)")
 VBLANK_POLL = re.compile(r"\[snes-cpu-vblank-poll\] iterations=(\d+)")
+CPU_SPANS = re.compile(r"\[snes-cpu-spans\] move-bytes=(\d+) apu-reads=(\d+)")
+CPU_APU = re.compile(r"\[snes-cpu-apu\] f=(\d+) avg-nested-spc=(\d+) avg-no-ppu-spc=(\d+)")
 CADENCE = re.compile(r"\[ps2-cadence\] session=(\d+) host-hz=(\d+) intervals=(\d+) avg/max/tail=(\d+)/(\d+)/(\d+) over105/150=(\d+)/(\d+)")
 
 def sha(path):
@@ -57,7 +59,7 @@ def parse_log(log):
     audio_rate, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], []
     gs_stage, gs_pixels, gs_mmi = [], [], []
     gs_pending = []
-    cpu_split, wram_poll, vblank_poll = [], [], []
+    cpu_split, wram_poll, vblank_poll, cpu_spans, cpu_apu = [], [], [], [], []
     for line in log.splitlines():
         stamp = STAMP.match(line)
         t = float(stamp[1]) if stamp else None
@@ -86,6 +88,12 @@ def parse_log(log):
             record["cpu_no_sync_ms"] = record["cpu_no_sync_cycles"] * 1000 / CLOCK_HZ
             record["cpu_ms"] = record["cpu_cycles"] * 1000 / CLOCK_HZ
             cpu_split.append(record)
+        m = CPU_APU.search(line)
+        if m:
+            record = dict(zip("frame nested_spc_cycles cpu_no_ppu_spc_cycles".split(), map(int,m.groups())))
+            record["nested_spc_ms"] = record["nested_spc_cycles"] * 1000 / CLOCK_HZ
+            record["cpu_no_ppu_spc_ms"] = record["cpu_no_ppu_spc_cycles"] * 1000 / CLOCK_HZ
+            cpu_apu.append(record)
         m = STATE.search(line)
         if m:
             pc,p,e,signal,spc,psw = m.groups()
@@ -128,7 +136,8 @@ def parse_log(log):
             (PPU_STAGE, ppu_stage, "sync info off map chr main sub cmath"),
             (VIDEO_COUNTS, video_counts, "rendered skipped"),
             (WRAM_POLL, wram_poll, "iterations"),
-            (VBLANK_POLL, vblank_poll, "iterations")):
+            (VBLANK_POLL, vblank_poll, "iterations"),
+            (CPU_SPANS, cpu_spans, "move_bytes apu_reads")):
             match = pattern.search(line)
             if match:
                 record = dict(zip(keys.split(), map(int, match.groups())))
@@ -153,7 +162,8 @@ def parse_log(log):
             "apu_ports": apu_ports, "audio_rate": audio_rate, "bg_line_cache": bg_line_cache,
             "bg_depth": bg_depth, "ppu_stage": ppu_stage, "video_counts": video_counts,
             "gs_stage": gs_stage, "gs_pixels": gs_pixels, "gs_mmi": gs_mmi,
-            "cpu_split": cpu_split, "wram_poll": wram_poll, "vblank_poll": vblank_poll}
+            "cpu_split": cpu_split, "wram_poll": wram_poll, "vblank_poll": vblank_poll,
+            "cpu_spans": cpu_spans, "cpu_apu": cpu_apu}
 
 def dominant(rgb):
     """Return a color only for a large, strongly saturated uniform field."""
