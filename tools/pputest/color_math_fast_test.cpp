@@ -70,6 +70,40 @@ static bool CheckCompose()
     return true;
 }
 
+// Exercise every partial math byte with a fully visible main. No half
+// math; sub palette zero is deliberately different from the fixed color.
+template<bool Carrier16>
+static bool CheckPartialMath()
+{
+    Uint8 main[256] _ALIGN(16), sub[256] _ALIGN(16), m[32], b[32], h[32];
+    Uint32 palette[256], expected[256] _ALIGN(16), actual[256] _ALIGN(16);
+    SnesPPUProbePaletteTables tables;
+    SnesPPUProbeFixedCache cache;
+    cache.Reset();
+    for (unsigned i=0;i<256;++i) palette[i]=Next() | (i ? 0x80000000u : 0);
+    tables.Rebuild(palette,Carrier16,cache);
+    memset(m,255,sizeof(m)); memset(h,0,sizeof(h));
+    for (unsigned mask=1;mask<255;++mask)
+    for (unsigned subtract=0;subtract<2;++subtract)
+    for (unsigned intensity=0;intensity<16;++intensity)
+    {
+        memset(b,mask,sizeof(b));
+        for (unsigned x=0;x<256;++x) {
+            main[x]=x%7 ? Next()&255 : 0;
+            sub[x]=x%3 ? Next()&255 : 0;
+        }
+        const Uint32 fc=Next();
+        SnesPPUProbeCompose(expected,main,sub,palette,m,b,h,fc,false,subtract,intensity,Carrier16);
+        SnesPPUProbeComposeFast<Carrier16,true>(actual,main,sub,tables.lut,tables.packed,
+            m,b,h,fc,false,subtract,intensity,&cache);
+        if (memcmp(actual,expected,sizeof(actual))) {
+            printf("FAIL partial sub mask=%02x carrier=%d intensity=%u subtract=%u\n",
+                mask,Carrier16,intensity,subtract); return false;
+        }
+    }
+    return true;
+}
+
 template<bool Subtract, bool Half, bool Carrier16>
 static bool CheckMath8()
 {
@@ -105,6 +139,8 @@ int main()
         std::puts("FAIL 8-pixel indexed math"); return 1;
     }
     if (!CheckCompose<false>() || !CheckCompose<true>()) return 1;
+    if (!CheckPartialMath<false>() || !CheckPartialMath<true>()) return 1;
+    puts("PASS 4161536 partial math pixels (all 254 mask patterns, all brightness levels)");
     std::puts("PASS 4096 math vectors, 65536 indexed math pixels and 4194304 composed/direct pixels, exact RGBA and native carrier");
     return 0;
 }

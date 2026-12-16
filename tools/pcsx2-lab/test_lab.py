@@ -60,6 +60,9 @@ class LabTests(unittest.TestCase):
 [    7.0004] [snes-bg-depth] chrrows 2bpp/4bpp/8bpp=13200/0/0
 [    7.0004] [snes-ppu-stage] schema=snesdiag-v1 pct sync/info/off/map/chr/main/sub/cmath=30/0/0/2/8/2/0/0
 [    7.0004] [snes-video] rendered/skipped=120/0
+[    7.0004] [snes-gs] frames/lines=120/26880 avgcyc sync/copy/kick=16/7311/6 avg-copy-bytes=1024
+[    7.0004] [snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=6720/0/9/1/2 lut-repairs=0
+[    7.0004] [snes-gs-mmi-math] self-test=pass vectors=4096
 [    7.0004] [ps2-cadence] session=1 host-hz=60 intervals=120 avg/max/tail=4915200/5300000/100 over105/150=1/0
 [    7.0005] [snes-core-state] cpu pc/p/e/signal=C0063F/25/0/04 spc pc/psw=0003/0C
 [    7.0006] [snes-cpu-state] f=120 pc=C0063F a/x/y/s/dp=1234/0000/0001/01ff/2100 db=00 p/e=25/0 signal=04 irq-delay=0 nmi-delay=0
@@ -90,6 +93,13 @@ class LabTests(unittest.TestCase):
         self.assertEqual(p["bg_depth"][0]["rows_2bpp"], 13200)
         self.assertEqual(p["ppu_stage"][0]["chr"], 8)
         self.assertEqual(p["video_counts"][0]["skipped"], 0)
+        self.assertEqual(p["gs_stage"][0]["copy_cycles"], 7311)
+        self.assertEqual(p["gs_stage"][0]["frame"], 120)
+        self.assertEqual(p["gs_pixels"][0]["samples"], 6720)
+        self.assertEqual(p["gs_pixels"][0]["mismatch"], 0)
+        self.assertEqual(p["gs_mmi"][0]["status"], "pass")
+        self.assertEqual(p["gs_mmi"][0]["vectors"], 4096)
+        self.assertEqual(lab.parse_log("")["gs_pixels"], [])
         self.assertEqual(lab.parse_log("[snes-bg-line-cache] hit/miss/bypass=1/2/3 scroll=4 early-mode1=5")["bg_line_cache"][0]["early_hits"], 5)
         self.assertFalse(lab.parse_log("")["boot"])
 

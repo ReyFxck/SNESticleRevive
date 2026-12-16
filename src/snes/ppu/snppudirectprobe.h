@@ -815,6 +815,27 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             }
             continue;
         }
+        // An unclipped main screen with no half math is common around
+        // transparent layer/window edges. Only the sub-enable bit varies.
+        // Keep the same alpha and fixed-color fallback for sub index zero.
+        if (!FixedSub && m == 255 && h == 0)
+        {
+            for (unsigned j = 0; j < 8; ++j)
+            {
+                const unsigned mi = main[x+j];
+                if (b & (1u << j))
+                {
+                    const unsigned si = sub[x+j];
+                    out[x+j] = SnesPPUProbeFinishPacked<FullIntensity, Carrier16>(
+                        SnesPPUProbePackedMath<Subtract>(packed[mi],
+                            si ? packed[si] : fixedColor, false), brightness);
+                }
+                else if (FullIntensity) out[x+j] = lut[mi] | alpha;
+                else out[x+j] = SnesPPUProbeDimPixel<Carrier16>(
+                    cache,mi,packed[mi],brightness);
+            }
+            continue;
+        }
         for (unsigned j = 0; j < 8; ++j, ++x)
         {
             unsigned bit = 1u << j;

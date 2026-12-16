@@ -35,6 +35,9 @@ AUDIO_RATE = re.compile(r"\[ps2-audio-rate\] step-q15=(\d+) input/expanded=(\d+)
 BG_LINE_CACHE = re.compile(r"\[snes-bg-line-cache\] hit/miss/bypass=(\d+)/(\d+)/(\d+) scroll=(\d+) early-(?:mode1|normal)=(\d+)")
 BG_DEPTH = re.compile(r"\[snes-bg-depth\] chrrows 2bpp/4bpp/8bpp=(\d+)/(\d+)/(\d+)")
 PPU_STAGE = re.compile(r"\[snes-ppu-stage\] schema=snesdiag-v1 pct sync/info/off/map/chr/main/sub/cmath=(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)")
+GS_STAGE = re.compile(r"\[snes-gs\] frames/lines=(\d+)/(\d+) avgcyc sync/copy/kick=(\d+)/(\d+)/(\d+)")
+GS_PIXEL = re.compile(r"\[snes-gs-pixels\] samples/mismatch/backdrop/backdrop-blue/blue=(\d+)/(\d+)/(\d+)/(\d+)/(\d+) lut-repairs=(\d+)")
+GS_MMI = re.compile(r"\[snes-gs-mmi-math\] self-test=(\w+) vectors=(\d+)")
 VIDEO_COUNTS = re.compile(r"\[snes-video\] rendered/skipped=(\d+)/(\d+)")
 QUEUE = re.compile(r"\[ps2-audio-queue\] capacity/min/max=(\d+)/(\d+)/(\d+)")
 RPC = re.compile(r"\[ps2-audio-rpc\] session=(\d+) submitted/accepted=(\d+)/(\d+) zero/partial=(\d+)/(\d+) stats/service=(\d+)/(\d+) flight/pending=(\d+)/(\d+) rebuffer/count-active=(\d+)/(\d+)")
@@ -49,6 +52,7 @@ def parse_log(log):
     frames, audio, queue, rpc, cadence, core, perf = [], [], [], [], [], [], []
     states, cpu_detail, apu_detail, apu_ports = [], [], [], []
     audio_rate, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], []
+    gs_stage, gs_pixels, gs_mmi = [], [], []
     for line in log.splitlines():
         stamp = STAMP.match(line)
         t = float(stamp[1]) if stamp else None
@@ -91,7 +95,12 @@ def parse_log(log):
             f,*ports = m.groups()
             apu_ports.append({"frame": int(f), "cpu_to_spc": ports[:4],
                               "spc_to_cpu": ports[4:], "wall_timestamp": t})
+        match = GS_MMI.search(line)
+        if match:
+            gs_mmi.append({"status": match[1], "vectors": int(match[2]), "wall_timestamp": t})
         for pattern, bucket, keys in (
+            (GS_STAGE, gs_stage, "frames lines sync_cycles copy_cycles kick_cycles"),
+            (GS_PIXEL, gs_pixels, "samples mismatch backdrop backdrop_blue blue lut_repairs"),
             (FRAME, frames, "session input host_hz display_frames loop prep submit flip min_work avg_work max_work"),
             (AUDIO, audio, "session ee_frames iop_frames underruns silent backpressure missed_refills"),
             (QUEUE, queue, "capacity min max"),
@@ -120,7 +129,8 @@ def parse_log(log):
             "frames": frames, "core": core, "perf": perf, "audio": audio, "queue": queue, "rpc": rpc, "cadence": cadence,
             "core_states": states, "cpu_detail": cpu_detail, "apu_detail": apu_detail,
             "apu_ports": apu_ports, "audio_rate": audio_rate, "bg_line_cache": bg_line_cache,
-            "bg_depth": bg_depth, "ppu_stage": ppu_stage, "video_counts": video_counts}
+            "bg_depth": bg_depth, "ppu_stage": ppu_stage, "video_counts": video_counts,
+            "gs_stage": gs_stage, "gs_pixels": gs_pixels, "gs_mmi": gs_mmi}
 
 def dominant(rgb):
     """Return a color only for a large, strongly saturated uniform field."""

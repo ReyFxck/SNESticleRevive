@@ -3151,7 +3151,8 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	   color-math operand. Dropping TS here throws away half of the 512-dot
 	   picture and is exactly why hires text loses vertical strokes. */
 	if (!bPseudoHires && !bNativeHires &&
-	    (!(pRegs->cgwsel & 0x02) || cgadsub == 0))
+	    (!(pRegs->cgwsel & 0x02) || cgadsub == 0 ||
+         (pRegs->cgwsel & 0x30u) == 0x30u))
 		ts = 0;
     if (uBGMode == 7)
     {

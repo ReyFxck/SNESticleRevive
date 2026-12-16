@@ -82,50 +82,30 @@ static Uint16 _SNPPUOffsetNextRow(Uint16 uAddr)
 
 static Uint32 _FetchOffset(Uint16 uAddr, Uint16 *pOffset, Int32 nTiles, SnesPPUScreenT **ppScreen)
 {
-	Uint16 *pScrData;
-	Uint32 uOffsetOR = 0;
-
-	PROF_ENTER("_FetchOffset");
-
-	// get pointer to screen data
-	pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-
-	/* The leftmost target tile is exempt.  Horizontal and vertical offset
-	   streams call this helper separately, so clear only the current stream. */
-	pOffset[0] = 0;
-	pOffset +=2;
-	nTiles--;
-
-	while (nTiles > 0)
-	{
-		Uint16 uScrData;
-
-		// fetch screen data
-		uScrData = pScrData[uAddr & 0x03FF];
-		uAddr++;
-
-		// have we wrapped horizontally?
-		if (!(uAddr&0x1F))
-		{
-			// wrap address
-			uAddr-=(1<< 5);	// move back up
-			uAddr^=(1<<10); // switch screens
-
-			// get pointer to screen data
-			pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-		}
-
-		uOffsetOR |= uScrData;
-
-		// store offset
-		pOffset[0] = uScrData;
-		pOffset+=2;
-		nTiles--;
-	}
-
-	PROF_LEAVE("_FetchOffset");
-
-	return uOffsetOR;
+    Uint32 uOffsetOR = 0;
+    PROF_ENTER("_FetchOffset");
+    // The first target tile is exempt; preserve the interleaved other stream.
+    if (nTiles > 0) {
+        *pOffset = 0;
+        pOffset += 2;
+        --nTiles;
+    }
+    while (nTiles > 0)
+    {
+        const Uint16 *src = (const Uint16 *)ppScreen[(uAddr >> 10) & 3] + (uAddr & 0x3ffu);
+        const Int32 rowRemaining = 32 - (uAddr & 31u);
+        const Int32 run = nTiles < rowRemaining ? nTiles : rowRemaining;
+        for (Int32 i = 0; i < run; ++i) {
+            const Uint16 word = src[i];
+            pOffset[i * 2] = word;
+            uOffsetOR |= word;
+        }
+        pOffset += run * 2;
+        nTiles -= run;
+        if (nTiles > 0) uAddr = (Uint16)(((uAddr + run) - 32u) ^ 0x400u);
+    }
+    PROF_LEAVE("_FetchOffset");
+    return uOffsetOR;
 }
 
 static void _FetchBG8x8(Uint32 uAddr, SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen)
@@ -155,74 +135,56 @@ static void _FetchBG8x8(Uint32 uAddr, SnesRenderTileT *pTile, Int32 nTiles, Snes
 
 static void _FetchBG16x16(Uint32 uAddr, SnesRenderTileT *pTile, Int32 nTiles, SnesPPUScreenT **ppScreen, Uint32 uFlipXOR)
 {
-	//  each screen is 32x32
-	// vram address is: ssyyyyyxxxxx
-	//   ss = screen # 00,01,10,11
-	//   yyyyy is tile vert row
-	//   xxxxx is tile horiz column
-
-	Uint16 *pScrData;
-
-	PROF_ENTER("_FetchBG16x16");
-
-	// get pointer to screen data
-	pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-
-	while (nTiles > 0)
-	{
-		Uint16 uScrData;
-		Uint32 uTile16;
-		Uint32 uFlip;
-		Uint32 uPal;
-		Uint8 *pOffset;
-
-		// fetch screen data
-		uScrData = pScrData[uAddr & 0x03FF];
-		uAddr++;
-
-		// have we wrapped horizontally?
-		if (!(uAddr&0x1F))
-		{
-			// wrap address
-			uAddr-=(1<< 5);	// move back up
-			uAddr^=(1<<10); // switch screens
-
-			// get pointer to screen data
-			pScrData  =  (Uint16 *)ppScreen[(uAddr >> 10) & 3];
-		}
-
-		// extract tile
-		// screen data is of format: YX?cccNNNNNNNNNN
-		uTile16 = ((uScrData >>  0) & 0x3FF);
-		uFlip	= (uScrData >> 14) & 3;
-		uPal	= (uScrData >> 10) & 0xF;
-
-		pOffset = _SNPPUBg_Tile16Pos[uFlip ^ uFlipXOR];
-
-		// write first 8x8 tile
-		pTile->uTile = uTile16 + pOffset[0];
-		pTile->uFlip = uFlip;
-		pTile->uPal  = uPal;
-		pTile->uOffsetY = 0;
-		pTile++;
-		nTiles--;
-
-		if (!(uFlipXOR&1))
-		{
-			// write second 8x8 tile
-			pTile->uTile = uTile16 + pOffset[1];
-			pTile->uFlip = uFlip;
-			pTile->uPal  = uPal;
-			pTile->uOffsetY = 0;
-			pTile++;
-			nTiles--;
-		}
-
-		// remove x-flip
-		uFlipXOR&=~1;
-	}
-
-	PROF_LEAVE("_FetchBG16x16");
+    PROF_ENTER("_FetchBG16x16");
+    // Split the initial odd 8px half once. Every following map cell emits
+    // two descriptors, apart from a possible one-descriptor final cell.
+    if (nTiles > 0 && (uFlipXOR & 1u))
+    {
+        const Uint16 word = ((const Uint16 *)ppScreen[(uAddr >> 10) & 3])[uAddr & 0x3ffu];
+        const Uint32 flip = word >> 14;
+        pTile->uTile = (word & 0x3ffu) + _SNPPUBg_Tile16Pos[flip ^ uFlipXOR][0];
+        pTile->uPal = (word >> 10) & 15u;
+        pTile->uFlip = flip;
+        pTile->uOffsetY = 0;
+        ++pTile;
+        --nTiles;
+        ++uAddr;
+        if (!(uAddr & 31u)) uAddr = (uAddr - 32u) ^ 0x400u;
+        uFlipXOR &= ~1u;
+    }
+    while (nTiles > 0)
+    {
+        const Uint16 *src = (const Uint16 *)ppScreen[(uAddr >> 10) & 3] + (uAddr & 0x3ffu);
+        const Int32 rowRemaining = 32 - (uAddr & 31u);
+        const Int32 pairs = nTiles / 2 < rowRemaining ? nTiles / 2 : rowRemaining;
+        for (Int32 i = 0; i < pairs; ++i)
+        {
+            const Uint16 word = src[i];
+            const Uint32 flip = word >> 14, pal = (word >> 10) & 15u, tile = word & 0x3ffu;
+            const Uint8 *offset = _SNPPUBg_Tile16Pos[flip ^ uFlipXOR];
+            pTile[0].uTile = tile + offset[0];
+            pTile[1].uTile = tile + offset[1];
+            pTile[0].uPal = pTile[1].uPal = pal;
+            pTile[0].uFlip = pTile[1].uFlip = flip;
+            pTile[0].uOffsetY = pTile[1].uOffsetY = 0;
+            pTile += 2;
+        }
+        nTiles -= pairs * 2;
+        if (!nTiles) break;
+        if (pairs < rowRemaining)
+        {
+            // Final odd descriptor must not write past the requested count.
+            const Uint16 word = src[pairs];
+            const Uint32 flip = word >> 14;
+            pTile->uTile = (word & 0x3ffu) + _SNPPUBg_Tile16Pos[flip ^ uFlipXOR][0];
+            pTile->uPal = (word >> 10) & 15u;
+            pTile->uFlip = flip;
+            pTile->uOffsetY = 0;
+            break;
+        }
+        uAddr = ((uAddr + pairs) - 32u) ^ 0x400u;
+    }
+    PROF_LEAVE("_FetchBG16x16");
 }
 
 // The 8x8 map needs coarse X only. OPT replaces coarse scroll while

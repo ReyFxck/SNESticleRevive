@@ -250,6 +250,55 @@ static void TestMap()
     }
     std::printf("Tilemap: %u cases PASS\n",cases);
 }
+static void TestLargeMapAndOffset()
+{
+    static Uint16 map[4][1024]; SnesPPUScreenT *screens[4];
+    for (unsigned s=0; s<4; ++s) {
+        screens[s]=(SnesPPUScreenT*)map[s];
+        for (auto &word:map[s]) word=(Uint16)Next();
+    }
+    unsigned largeCases=0, offsetCases=0;
+    for (unsigned start=0; start<4096; ++start)
+    for (unsigned count: {1u,2u,3u,17u,32u,33u,34u})
+    {
+        for (unsigned phase=0; phase<4; ++phase)
+        {
+            SnesRenderTileT out[35], expected[35];
+            memset(out,0xa5,sizeof(out)); memset(expected,0xa5,sizeof(expected));
+            for (unsigned i=0; i<count; ++i)
+            {
+                const unsigned half=(phase&1)+i;
+                const unsigned column=(start&31)+(half>>1);
+                const unsigned addr=(start&~31u) ^ ((column>>5)&1u)*1024u;
+                const unsigned word=map[(addr>>10)&3][(addr&1023)|(column&31)];
+                const unsigned flip=word>>14;
+                const unsigned x=(half&1)^(flip&1), y=((phase>>1)^(flip>>1))&1;
+                expected[i].uTile=(word&1023)+x+16*y;
+                expected[i].uPal=(word>>10)&15;
+                expected[i].uFlip=flip;
+                expected[i].uOffsetY=0;
+            }
+            _FetchBG16x16(start,out,count,screens,phase);
+            Check(!memcmp(out,expected,sizeof(out)),"16x16 map/half/guards"); ++largeCases;
+        }
+        for (unsigned stream=0; stream<2; ++stream)
+        {
+            Uint16 out[72], expected[72];
+            memset(out,0xa5,sizeof(out)); memset(expected,0xa5,sizeof(expected));
+            expected[stream]=0;
+            unsigned total=0;
+            for (unsigned i=1; i<count; ++i) {
+                const unsigned column=(start&31)+i-1;
+                const unsigned addr=(start&~31u) ^ ((column>>5)&1u)*1024u;
+                const unsigned word=map[(addr>>10)&3][(addr&1023)|(column&31)];
+                expected[stream+2*i]=(Uint16)word; total|=word;
+            }
+            Check(_FetchOffset(start,out+stream,count,screens)==total,"OPT combined flags");
+            Check(!memcmp(out,expected,sizeof(out)),"OPT stream wrap / other stream / guards"); ++offsetCases;
+        }
+    }
+    printf("16x16 map: %u cases; OPT stream: %u cases PASS\n",largeCases,offsetCases);
+}
 static void TestMasks()
 {
     for(unsigned i=0;i<65536;++i) {
@@ -467,4 +516,4 @@ static void TestRound12()
 int main() {
     TestOptDependencies();
     TestMode2DependencyMemo();
-    TestOffset8(); InitLookup(); TestCHR(); TestMap(); TestMasks(); TestMosaicAndKey(); TestUniformCachedMasks(); TestPaletteGroups(); TestMode7Compose(); TestRound12(); }
+    TestOffset8(); InitLookup(); TestCHR(); TestMap(); TestLargeMapAndOffset(); TestMasks(); TestMosaicAndKey(); TestUniformCachedMasks(); TestPaletteGroups(); TestMode7Compose(); TestRound12(); }
