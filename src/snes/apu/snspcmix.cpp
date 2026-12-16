@@ -6,6 +6,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
 #include "types.h"
 #include "prof.h"
 #include "snspcdsp.h"
@@ -27,6 +28,15 @@ extern "C" {
 #define SNSPCDSP_MIXSILENCE (FALSE)
 
 #define SNSPCDSP_MIXASM ((CODE_PLATFORM == CODE_PS2) && 1)
+#ifndef SNSPCDSP_VOICE_MMI
+#define SNSPCDSP_VOICE_MMI 1
+#endif
+#if ((CODE_PLATFORM == CODE_PS2) && SNSPCDSP_VOICE_MMI) || defined(SNSPCDSP_MMI_HOST_TEST)
+#define SNSPCDSP_MMI_VOICE_ACTIVE 1
+#else
+#define SNSPCDSP_MMI_VOICE_ACTIVE 0
+#endif
+
 
 /* PS2 EE hot path for the historical Revive voice-mix formula.
    PMON/OUTX remain on the separate hardware-even voice-output path. */
@@ -34,6 +44,12 @@ extern "C" {
 extern "C" void SNSpcMixVoicePS2(Int32 *pOutLeft, Int32 *pOutRight,
 	const Int16 *pIn, const Uint8 *pEnvelope, Int32 nSamples,
 	Int32 iVolLeft, Int32 iVolRight);
+#endif
+
+#if SNSPCDSP_MMI_VOICE_ACTIVE
+extern "C" void SNSpcMixVoiceMMIPS2(Int32 *pOutLeft, Int32 *pOutRight,
+	const Int16 *pIn, const Uint8 *pEnvelope, Int32 nSamples,
+	Int32 iVolLeft, Int32 iVolRight, Int16 *const *pEcho);
 #endif
 
 Uint32 _ChMask=0xFF;
@@ -709,11 +725,43 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Int32 nSamples,
  * decoded PCM * envelope >> 7, then per-channel volume. PMON/OUTX use the
  * separately clamped/even S-DSP voice latch and must not be substituted here.
  */
+#if SNSPCDSP_MMI_VOICE_ACTIVE
+/* Return the number of samples consumed by the MMI leaf. LQ/SQ require
+   16-byte-aligned accumulators; LD/SD require 8-byte-aligned PCM/echo.
+   Do not round up or read beyond the valid samples. */
+static inline Int32 _MixVoiceMMIPrefix(
+	Int32 *pOutLeft, Int32 *pOutRight,
+	const Int16 *pIn, const Uint8 *pEnvelope,
+	Int32 nSamples, Int32 iVolLeft, Int32 iVolRight,
+	Int16 *pEchoLeft = NULL, Int16 *pEchoRight = NULL)
+{
+	if (nSamples < 4 ||
+	    ((reinterpret_cast<uintptr_t>(pOutLeft) | reinterpret_cast<uintptr_t>(pOutRight)) & 15u) ||
+	    ((reinterpret_cast<uintptr_t>(pIn) | reinterpret_cast<uintptr_t>(pEchoLeft) |
+	      reinterpret_cast<uintptr_t>(pEchoRight)) & 7u) ||
+	    (reinterpret_cast<uintptr_t>(pEnvelope) & 3u))
+		return 0;
+	const Int32 nVector = nSamples & ~3;
+	Int16 *echo[2] = { pEchoLeft, pEchoRight };
+	SNSpcMixVoiceMMIPS2(pOutLeft, pOutRight, pIn, pEnvelope, nVector,
+		iVolLeft, iVolRight, pEchoLeft ? echo : NULL);
+	return nVector;
+}
+#endif
+
 static void _MixChannel(
 	Int32 *pOutLeft, Int32 *pOutRight,
 	const Int16 *pIn, const Uint8 *pEnvelope,
 	Int32 nSamples, Int32 iVolLeft, Int32 iVolRight)
 {
+#if SNSPCDSP_MMI_VOICE_ACTIVE
+	const Int32 done = _MixVoiceMMIPrefix(pOutLeft, pOutRight, pIn, pEnvelope,
+		nSamples, iVolLeft, iVolRight);
+	nSamples -= done;
+	if (!nSamples) return;
+	pOutLeft += done; pOutRight += done;
+	pIn += done; pEnvelope += done;
+#endif
 #if CODE_PLATFORM == CODE_PS2
 	SNSpcMixVoicePS2(pOutLeft, pOutRight, pIn, pEnvelope, nSamples,
 		iVolLeft, iVolRight);
@@ -733,6 +781,14 @@ static void _MixChannelEcho(
 	const Int16 *pIn, const Uint8 *pEnvelope,
 	Int32 nSamples, Int32 iVolLeft, Int32 iVolRight)
 {
+#if SNSPCDSP_MMI_VOICE_ACTIVE
+	const Int32 done = _MixVoiceMMIPrefix(pOutLeft, pOutRight, pIn, pEnvelope,
+		nSamples, iVolLeft, iVolRight, pEchoLeft, pEchoRight);
+	nSamples -= done;
+	pOutLeft += done; pOutRight += done;
+	pEchoLeft += done; pEchoRight += done;
+	pIn += done; pEnvelope += done;
+#endif
 	while (nSamples-- > 0)
 	{
 		Int32 iSample = SNSpcDspEnvelopeMixSample(*pIn++, *pEnvelope++);

@@ -57,3 +57,94 @@ SNSpcMixVoicePS2:
 	jr	$31
 	nop
 	.end SNSpcMixVoicePS2
+
+/*
+ * Four-sample R5900 MMI voice mixer. The wrapper proves the alignment
+ * and passes a count divisible by four. The optional eighth argument
+ * points to two 32-bit echo-plane pointers, or is NULL (main only).
+ * No callee-saved GPR or stack use. HI/LO are caller-saved.
+ *
+ * Keep the intermediate sample in 32-bit lanes: an unsigned 8-bit
+ * envelope can produce [-65280,65278], so a halfword multiply after
+ * the >>7 would silently corrupt loud samples. PMULTW handles this.
+ */
+	.p2align 4
+	.globl SNSpcMixVoiceMMIPS2
+	.ent SNSpcMixVoiceMMIPS2
+SNSpcMixVoiceMMIPS2:
+	/* $4=L, $5=R, $6=PCM, $7=ENV, $8=count, $9=VL, $10=VR, $11=echo pair */
+	blez	$8, 5f
+	andi	$12, $8, 3
+	bne	$12, $0, 5f
+	nop
+	pcpyld	$9, $9, $9
+	beq	$11, $0, 3f
+	pcpyld	$10, $10, $10
+	lw	$2, 0($11)
+	lw	$3, 4($11)
+	pnor	$24, $0, $0
+	psrlw	$24, $24, 17	/* 32767 in each word */
+	pnor	$25, $0, $0
+	psllw	$25, $25, 15	/* -32768 in each word */
+3:
+	ld	$12, 0($6)	/* exactly four signed PCM halfwords */
+	lw	$13, 0($7)	/* exactly four unsigned ENV bytes */
+	pextlb	$13, $0, $13
+	pmulth	$0, $12, $13
+	addiu	$6, $6, 8
+	addiu	$7, $7, 4
+	pmflo	$12
+	pmfhi	$13
+	pcpyld	$12, $13, $12	/* products 0,1,2,3 */
+	psraw	$12, $12, 7
+	pextlw	$13, $0, $12	/* mix0,0,mix1,0 */
+	pextuw	$12, $0, $12	/* mix2,0,mix3,0 */
+	pmultw	$14, $13, $9
+	pmultw	$15, $12, $9
+	ppacw	$14, $15, $14	/* four signed left products */
+	pmultw	$15, $13, $10
+	pmultw	$13, $12, $10
+	ppacw	$15, $13, $15	/* four signed right products */
+	lq	$12, 0($4)
+	lq	$13, 0($5)
+	paddw	$12, $12, $14	/* wrap 32-bit accumulation */
+	paddw	$13, $13, $15
+	sq	$12, 0($4)
+	sq	$13, 0($5)
+	beq	$11, $0, 4f
+	addiu	$4, $4, 16
+
+	/* Echo accumulates product >>7, then clamps to signed 16-bit.
+	   Widen the existing echo values before adding; saturation must
+	   not happen before the addition. */
+	ld	$12, 0($2)
+	ld	$13, 0($3)
+	psraw	$14, $14, 7
+	psraw	$15, $15, 7
+	/* Echo pair was loaded on entry; reuse its register for sign extension. */
+	psrah	$11, $12, 15
+	pextlh	$12, $11, $12
+	psrah	$11, $13, 15
+	pextlh	$13, $11, $13
+	paddw	$14, $14, $12
+	paddw	$15, $15, $13
+	pminw	$14, $14, $24
+	pminw	$15, $15, $24
+	pmaxw	$14, $14, $25
+	pmaxw	$15, $15, $25
+	ppach	$14, $0, $14
+	ppach	$15, $0, $15
+	sd	$14, 0($2)
+	sd	$15, 0($3)
+	addiu	$2, $2, 8
+	addiu	$3, $3, 8
+	/* Echo pointer pair was consumed on entry; restore nonzero flag. */
+	addiu	$11, $0, 1
+4:
+	addiu	$8, $8, -4
+	bgtz	$8, 3b
+	addiu	$5, $5, 16
+5:
+	jr	$31
+	nop
+	.end SNSpcMixVoiceMMIPS2

@@ -12,3 +12,8 @@ ${CXX:-c++} "${flags[@]}" -Wl,--gc-sections tools/pputest/mixer_feedback_test.cp
     src/snes/apu/snspcmix.cpp src/snes/apu/snspcdsp.cpp "$work/brr.o" \
     src/common/render/mixbuffer.cpp -o "$work/test"
 "$work/test"
+# Exercise the exact PS2 prefix/tail routing with a portable leaf model.
+${CXX:-c++} "${flags[@]}" -DSNSPCDSP_MMI_HOST_TEST=1 -Wl,--gc-sections tools/pputest/mixer_feedback_test.cpp \
+    src/snes/apu/snspcmix.cpp src/snes/apu/snspcdsp.cpp "$work/brr.o" \
+    src/common/render/mixbuffer.cpp -o "$work/test-mmi-wrapper"
+"$work/test-mmi-wrapper"

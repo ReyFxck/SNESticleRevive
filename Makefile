@@ -232,6 +232,15 @@ CHARSET_FLAGS := -finput-charset=UTF-8 -fexec-charset=UTF-8
 include src/third_party/mesence/mesence_sources.mk
 NES_SOURCES := $(MESENCE_CORE_SOURCES) src/nes/mesence/mesence_bridge.cpp src/nes/frontend/nessystem.cpp
 
+# Experimental MMI voice mixer; keep the scalar path available for A/B.
+SNES_SPC_VOICE_MMI ?= 1
+ifneq ($(words $(SNES_SPC_VOICE_MMI)),1)
+$(error SNES_SPC_VOICE_MMI must be one value: 0 or 1)
+endif
+ifneq ($(filter 0 1,$(SNES_SPC_VOICE_MMI)),$(SNES_SPC_VOICE_MMI))
+$(error SNES_SPC_VOICE_MMI must be 0 or 1)
+endif
+
 # Experimental output comparison. The SNES mixer/resampler is shared.
 AUDIO_BACKEND ?= rfauds2
 ifeq ($(AUDIO_BACKEND),rfauds2)
@@ -253,7 +262,7 @@ endif
 CFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) $(CHARSET_FLAGS) \
 	-D_EE -DPS2 -DLSB_FIRST -DALIGN_DWORD -DCODE_PLATFORM=3 \
 	-DSNGSU_CACHED_BLOCKS=$(SNGSU_CACHED_BLOCKS) -DSNGSU_REGISTER_SPAN=$(SNGSU_REGISTER_SPAN) -DSNGSU_JIT=$(SNGSU_JIT) -DSNGSU_MMI_STORE=$(SNGSU_MMI_STORE) -DSNDBG_LOG=$(SNES_DIAG_ENABLED) -DSNDBG_DEEP=$(SNES_DIAG_DEEP) -DSNES_VU0_SHADOW=$(SNES_VU0_SHADOW) \
-	-DSNES_TARGET_PROFILE=$(SNES_TARGET_PROFILE) -DAUDIO_RFAUDS2=$(AUDIO_RFAUDS2) -DPS2_BOOT_RECOVERY=$(PS2_BOOT_RECOVERY) \
+	-DSNES_TARGET_PROFILE=$(SNES_TARGET_PROFILE) -DAUDIO_RFAUDS2=$(AUDIO_RFAUDS2) -DSNSPCDSP_VOICE_MMI=$(SNES_SPC_VOICE_MMI) -DPS2_BOOT_RECOVERY=$(PS2_BOOT_RECOVERY) \
 	-DSNPPU_OBJ_CACHE=$(SNES_OBJ_CACHE) \
 	-DSNPPU_OBJ_SKIP_EMPTY=$(SNES_OBJ_SKIP_EMPTY) \
 	-DSNPPU_OBJ_DENSE_COPY=$(SNES_OBJ_DENSE_COPY) \
@@ -275,7 +284,7 @@ CFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) $(CHARSET_FLAGS) \
 CXXFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) -Wno-narrowing -Wno-overflow -fno-exceptions -fno-rtti -fpermissive $(CHARSET_FLAGS) \
 	-D_EE -DPS2 -DLSB_FIRST -DALIGN_DWORD -DCODE_PLATFORM=3 \
 	-DSNGSU_CACHED_BLOCKS=$(SNGSU_CACHED_BLOCKS) -DSNGSU_REGISTER_SPAN=$(SNGSU_REGISTER_SPAN) -DSNGSU_JIT=$(SNGSU_JIT) -DSNGSU_MMI_STORE=$(SNGSU_MMI_STORE) -DSNDBG_LOG=$(SNES_DIAG_ENABLED) -DSNDBG_DEEP=$(SNES_DIAG_DEEP) -DSNES_VU0_SHADOW=$(SNES_VU0_SHADOW) \
-	-DSNES_TARGET_PROFILE=$(SNES_TARGET_PROFILE) -DAUDIO_RFAUDS2=$(AUDIO_RFAUDS2) -DPS2_BOOT_RECOVERY=$(PS2_BOOT_RECOVERY) \
+	-DSNES_TARGET_PROFILE=$(SNES_TARGET_PROFILE) -DAUDIO_RFAUDS2=$(AUDIO_RFAUDS2) -DSNSPCDSP_VOICE_MMI=$(SNES_SPC_VOICE_MMI) -DPS2_BOOT_RECOVERY=$(PS2_BOOT_RECOVERY) \
 	-DSNPPU_OBJ_CACHE=$(SNES_OBJ_CACHE) \
 	-DSNPPU_OBJ_SKIP_EMPTY=$(SNES_OBJ_SKIP_EMPTY) \
 	-DSNPPU_OBJ_DENSE_COPY=$(SNES_OBJ_DENSE_COPY) \
@@ -1488,6 +1497,7 @@ help:
 	printf "  SNES_DIAGNOSTICS=1           Universal low-overhead SNES diagnostic report\n"; \
 	printf "  SNES_DIAGNOSTICS=2           Automatic deep PPU/DMA/chip capture\n"; \
 	printf "  SNES_TARGET_PROFILE=1        Coarse target timing HUD (diagnostics=0)\n"; \
+	printf "  SNES_SPC_VOICE_MMI=0         Use the scalar S-DSP voice mixer for A/B\n"; \
 	printf "  SNES_OBJ_CACHE=0             Disable OBJ 4bpp CHR cache for A/B tests\n"; \
 	printf "  SNES_OBJ_SKIP_EMPTY=0        Disable transparent OBJ compaction for A/B tests\n"; \
 	printf "  SNES_OBJ_DENSE_COPY=0        Disable full-row OBJ memcpy fast path for A/B tests\n"; \
