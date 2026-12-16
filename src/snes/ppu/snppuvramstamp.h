@@ -38,7 +38,7 @@ struct SnesPPUVramStampT
 		Uint32 uState;
 		Uint32 uConfig;
 		Uint32 uStamp;
-		Uint32 uRegionStamp; // conservative whole-BG generation at last exact walk
+		Uint32 uDependencyPages; // physical map/CHR pages used by the exact walk
 		Uint32 nTiles;
 	};
 #endif
@@ -192,6 +192,21 @@ struct SnesPPUVramStampT
         return 0;
 #endif
     }
+    /* A page write after the memo epoch invalidates its proof. Writes in
+       other pages (even inside the BG's nominal CHR range) cannot change
+       either the tile descriptors or the physical CHR rows used here.
+       Keep this uncommon, per-epoch page walk out of the scanline path. */
+    __attribute__((noinline)) Bool MemoPagesUnchanged(Uint32 pages, Uint32 epoch) const
+    {
+        if (!pages) return FALSE;
+        do
+        {
+            const Uint32 page = 31u - (Uint32)__builtin_clz(pages);
+            if (uPages[page] > epoch) return FALSE;
+            pages ^= 1u << page;
+        } while (pages);
+        return TRUE;
+    }
     inline __attribute__((always_inline)) Bool TryMemo(Uint32 iBG,
         Uint32 memoState, Uint32 config, Uint32 mode, const SnesBGInfoT *info,
         Uint32 nTiles, Uint32 memoIndex, Uint32 &stamp)
@@ -202,8 +217,7 @@ struct SnesPPUVramStampT
             return FALSE;
         if (memo.uEpoch != uEpoch)
         {
-            if (!CanReuseRegion(mode, info, nTiles) ||
-                memo.uRegionStamp != GetBGGeneration(iBG & 3u, mode, info))
+            if (!MemoPagesUnchanged(memo.uDependencyPages, memo.uEpoch))
                 return FALSE;
             memo.uEpoch = uEpoch;
         }
@@ -217,8 +231,9 @@ struct SnesPPUVramStampT
     {
 #if SNPPU_BG_CACHE_ROWMEMO
         const Uint32 memoState = MemoState(state);
-        return TryMemo(iBG, memoState, config, mode, info, nTiles,
-                       MemoIndex(memoState, config), stamp);
+        const Uint32 index = MemoIndex(memoState, config);
+        if (!LineMemo[iBG & 3u][index].uDependencyPages) return FALSE;
+        return TryMemo(iBG, memoState, config, mode, info, nTiles, index, stamp);
 #else
         (void)iBG; (void)state; (void)config; (void)mode;
         (void)info; (void)nTiles; (void)stamp;
@@ -259,6 +274,9 @@ struct SnesPPUVramStampT
 			{0x0000, 0x0400, 0x0800, 0x0C00}
 		};
 		Uint32 uStamp = 0;
+#if SNPPU_BG_CACHE_ROWMEMO
+        Uint32 dependencyPages = 0;
+#endif
 
 		Uint32 uAddr = uVramState & 0x0FFFu;
 		Uint32 nMapWords = ((uMode == 0u || uMode == 1u || uMode == 3u) && pInfo->uChrSize)
@@ -271,6 +289,9 @@ struct SnesPPUVramStampT
 				(uAddr & 0x03FFu)) & 0x7FFFu;
 			Uint32 uChunkStamp = uChunks32[uPhysical >> 5];
 			if (uChunkStamp > uStamp) uStamp = uChunkStamp;
+#if SNPPU_BG_CACHE_ROWMEMO
+            dependencyPages |= 1u << (uPhysical >> 10);
+#endif
 
 			Uint32 nStep = 32u - (uAddr & 0x1Fu);
 			if (nStep > nMapWords) nStep = nMapWords;
@@ -305,6 +326,9 @@ struct SnesPPUVramStampT
 				{
 					const Uint32 uChunkStamp = uChunks32[uChunk];
 					if (uChunkStamp > uStamp) uStamp = uChunkStamp;
+#if SNPPU_BG_CACHE_ROWMEMO
+                    dependencyPages |= 1u << (uChunk >> 5);
+#endif
 					uLastChunk = uChunk;
 				}
 			}
@@ -325,6 +349,9 @@ struct SnesPPUVramStampT
 				{
 					const Uint32 uChunkStamp = uChunks32[uChunk];
 					if (uChunkStamp > uStamp) uStamp = uChunkStamp;
+#if SNPPU_BG_CACHE_ROWMEMO
+                    dependencyPages |= 1u << (uChunk >> 5);
+#endif
 					uLastChunk = uChunk;
 				}
 			}
@@ -337,8 +364,8 @@ struct SnesPPUVramStampT
 		pMemo->uConfig = uConfigKey;
 		pMemo->uStamp = uStamp;
 		pMemo->nTiles = nTiles;
-		pMemo->uRegionStamp = CanReuseRegion(uMode, pInfo, nTiles) ?
-			GetBGGeneration(iBG & 3u, uMode, pInfo) : 0u;
+        pMemo->uDependencyPages = CanReuseRegion(uMode, pInfo, nTiles) ?
+            dependencyPages : 0u;
 #else
 		(void)iBG;
 		(void)uConfigKey;

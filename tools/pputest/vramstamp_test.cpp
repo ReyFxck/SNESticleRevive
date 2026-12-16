@@ -231,6 +231,45 @@ static void CheckEarlyMemo()
     puts("Early row memo: empty/key/count/region/epoch guards PASS");
 }
 
+/* The nominal CHR area of an 8bpp BG covers all VRAM, but a decoded
+   line depends on just the tiles that its map actually references. */
+static void CheckReferencedPages()
+{
+    unsigned checks=0;
+    for (Uint32 mode : {0u,1u,3u})
+    for (Uint32 depth : {2u,4u,8u})
+    for (Uint32 large : {0u,1u})
+    {
+        if (depth==8 && mode!=3) continue;
+        SnesPPUVramStampT stamp;
+        SnesBGInfoT info={}; info.uBitDepth=depth; info.uScrAddr=0x5000;
+        info.uScrSize=3; info.uChrAddr=0x7000; info.uChrSize=large;
+        SnesRenderTileT tiles[33]={};
+        // Ensure the high tile number and +17 path wrap to physical VRAM,
+        // and a 33-cell row crosses both screen pages.
+        for (unsigned i=0;i<33;++i)
+            tiles[i].uTile=(i&1)?0:(large?1040:1023);
+        const Uint32 cfg=mode | (large<<7), state=0x1fu;
+        Uint32 old=stamp.GetBGLineGeneration(0,state,cfg,mode,&info,tiles,33);
+        Uint32 observed=0;
+        stamp.Invalidate(0x4000,1); // nominal range can include this page
+        Check(stamp.TryBGLineGeneration(0,state,cfg,mode,&info,33,observed) &&
+              observed==old,"unused physical page keeps exact row memo");
+        stamp.Invalidate(0x5400,1); // second actual tilemap screen
+        Check(!stamp.TryBGLineGeneration(0,state,cfg,mode,&info,33,observed),
+              "second screen page rejects pre-map proof");
+        old=stamp.GetBGLineGeneration(0,state,cfg,mode,&info,tiles,33);
+        const Uint32 address=(info.uChrAddr + (Uint32)tiles[1].uTile*depth*4)&0x7fffu;
+        stamp.Invalidate(address,1);
+        Check(!stamp.TryBGLineGeneration(0,state,cfg,mode,&info,33,observed),
+              "wrapped referenced CHR page rejects memo");
+        Check(stamp.GetBGLineGeneration(0,state,cfg,mode,&info,tiles,33)>old,
+              "wrapped CHR mutation advances exact stamp");
+        checks+=4;
+    }
+    std::printf("Referenced page memo: %u exact guards (Mode 0/1/3, 2/4/8bpp, large and wrapped tiles)\n",checks);
+}
+
 static void CheckBulkInvalidation()
 {
     SnesPPUVramStampT actual, expected;
@@ -289,6 +328,7 @@ int main()
 	Check(stamps.GetBGGeneration(0, 5, &info) == 1, "changed dependency region is re-evaluated");
 	CheckBulkInvalidation();
     CheckEarlyMemo();
+    CheckReferencedPages();
 	CheckFetchCoverage();
 	CheckFineBGLineDependencies();
 	CheckFastStampEquivalence();
