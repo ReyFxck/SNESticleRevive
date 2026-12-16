@@ -15,7 +15,7 @@ typedef struct {
     uint32_t frame, blank, source_hz, host_hz;
     uint32_t frames[AUD_RATE_WINDOW], blanks[AUD_RATE_WINDOW];
     uint32_t total_frames, total_blanks, pos, count, rate;
-    uint32_t slow_streak;
+    uint32_t slow_streak, attack_budget;
     int valid;
 } AudRateClock;
 
@@ -23,6 +23,7 @@ static inline void AudRateClockReset(AudRateClock *c)
 {
     memset(c, 0, sizeof(*c));
     c->rate = AUD_RATE_ONE;
+    c->attack_budget = 3;
 }
 
 /* Sample prior source-frame progress against actual host VBlank intervals.
@@ -50,6 +51,14 @@ static inline uint32_t AudRateClockObserve(AudRateClock *c, uint32_t frame,
     if (source_hz == host_hz && df == 1 && db >= 2) {
         if (c->slow_streak < 2) ++c->slow_streak;
     } else {
+        // Once used, do not rearm on the next pair of late intervals.
+        // Mixed 1/2-blank pacing must follow its average, not repeatedly
+        // target half speed (which would fill the EE queue and stall EE).
+        if (source_hz != host_hz || c->slow_streak >= 2)
+            c->attack_budget = 0;
+        if (source_hz == host_hz && df == 1 && db == 1 &&
+            c->rate == AUD_RATE_ONE)
+            c->attack_budget = 3;
         c->slow_streak = 0;
     }
     c->frame = frame; c->blank = blank;
@@ -68,10 +77,11 @@ static inline uint32_t AudRateClockObserve(AudRateClock *c, uint32_t frame,
     if (target < AUD_RATE_MIN) target = AUD_RATE_MIN;
     /* A half-step low-pass smooths pitch changes; snap the final 0.8%
        back to exact unity instead of leaving a permanent resample phase. */
-    if (c->slow_streak >= 2) {
-        // Two consecutive late intervals warrant a faster attack. Both
-        // intervals imply a rate at or below the supported 0.5 floor.
-        // Recovery remains filtered by the ordinary rolling clock.
+    if (c->slow_streak >= 2 && c->attack_budget) {
+        // Bounded onset burst only: this covers up to three observations
+        // while the rolling clock catches up with a newly slow scene.
+        // Do not bias a sustained mixed cadence toward 30 FPS.
+        --c->attack_budget;
         target = AUD_RATE_MIN;
         c->rate = (c->rate + 3u * target + 2u) >> 2;
     } else {

@@ -40,3 +40,12 @@ normal-speed PCM identity path are unchanged. No new buffer latency
 or RF-AUDS2 protocol change. Host audio-clock tests cover onset,
 recovery, wrap/reset, PAL and same-region stable 60/30 cadence.
 The measured native underrun effect must be tested separately.
+
+Native A/B correction: repeated attacks during mixed 1/2-blank cadence
+could pin the step to half speed, fill the EE FIFO, and cause blocking
+backpressure (observed in Star Fox). The faster attack is now bounded
+to at most three observations per transition from nominal cadence,
+then the ordinary rolling estimate takes over. Mixed 1/2/2 pacing
+has an explicit regression guard: it converges to 36 FPS worth of
+samples rather than continuing to expand for 30 FPS. Full-speed
+recovery rearms the next onset burst.

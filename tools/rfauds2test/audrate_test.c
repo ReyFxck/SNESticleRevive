@@ -71,6 +71,18 @@ static void check_attack(void)
         rate=AudRateClockObserve(&c,f++,v,60,60);
     }
     assert(rate==AUD_RATE_ONE && !c.slow_streak);
+    // Mixed 1/2/2 pacing must follow 36 FPS, not lock to 30 FPS and
+    // manufacture a surplus that fills the asynchronous EE queue.
+    AudRateClockReset(&c); f=v=0;
+    rate=AudRateClockObserve(&c,f,v,60,60);
+    for (unsigned i=0;i<120;++i) {
+        f++; v+=(i%3==2)?1u:2u;
+        rate=AudRateClockObserve(&c,f,v,60,60);
+        if (i>12) {
+            assert(c.attack_budget==0);
+            assert(rate>=19658 && rate<=19662);
+        }
+    }
     // Region conversion cannot activate the same-region attack.
     AudRateClockReset(&c);
     for (unsigned i=0;i<25;++i) {
