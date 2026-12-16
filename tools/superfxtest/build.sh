@@ -23,4 +23,5 @@ g++ -O0 -g -fsigned-char -fpermissive \
 g++ -O2 -I "$ROOT/src/common/base" -I "$ROOT/src/snes/core" \
     planes_test.cpp planes_fixture.cpp -o planes_test
 ./planes_test
+bash test_diag_parity.sh
 echo "OK -> ./gsu_test"

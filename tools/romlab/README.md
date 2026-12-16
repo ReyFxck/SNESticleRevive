@@ -50,10 +50,13 @@ O script também permite builds A/B sem mudar o fonte:
 
 ```sh
 ROMLAB_DIAGNOSTICS=1 ROMLAB_BUILD_TAG=diag ./tools/romlab/build.sh
+ROMLAB_TARGET_PROFILE=1 ROMLAB_BUILD_TAG=profile ./tools/romlab/build.sh
 ROMLAB_BG_CACHE=0 ROMLAB_BUILD_TAG=bg-off ./tools/romlab/build.sh
 ROMLAB_BG_CHR_CACHE=0 ROMLAB_BUILD_TAG=chr-off ./tools/romlab/build.sh
 ROMLAB_OBJ_CACHE=0 ROMLAB_BUILD_TAG=obj-off ./tools/romlab/build.sh
 ```
+
+`ROMLAB_TARGET_PROFILE=1` compila a instrumentação opcional do HUD (desligada em runtime por padrão) para comparações de estado; exige `ROMLAB_DIAGNOSTICS=0`. O build padrão não inclui o perfil.
 
 `ROMLAB_DIAGNOSTICS` aceita `0`, `1` ou `2`; o nível 2 ativa a captura
 profunda. Os três caches aceitam `0` ou `1`. `ROMLAB_BUILD_TAG` conserva cada

@@ -7,6 +7,7 @@ CC=${CC:-cc}
 CXX=${CXX:-c++}
 SANITIZE=${ROMLAB_SANITIZE:-0}
 DIAGNOSTICS=${ROMLAB_DIAGNOSTICS:-0}
+TARGET_PROFILE=${ROMLAB_TARGET_PROFILE:-0}
 GSU_BLOCKS=${ROMLAB_GSU_BLOCKS:-1}
 GSU_REGISTER_SPAN=${ROMLAB_GSU_REGISTER_SPAN:-0}
 GSU_JIT=${ROMLAB_GSU_JIT:-0}
@@ -42,6 +43,10 @@ if [[ "$GSU_BLOCKS" != 0 && "$GSU_BLOCKS" != 1 ]]; then
 fi
 if [[ "$DIAGNOSTICS" != 0 && "$DIAGNOSTICS" != 1 && "$DIAGNOSTICS" != 2 ]]; then
     echo "ROMLAB_DIAGNOSTICS must be 0, 1 or 2" >&2
+    exit 2
+fi
+if [[ ! "$TARGET_PROFILE" =~ ^[01]$ ]] || [[ "$TARGET_PROFILE" == 1 && "$DIAGNOSTICS" != 0 ]]; then
+    echo "ROMLAB_TARGET_PROFILE must be 0 or 1 (1 requires diagnostics=0)" >&2
     exit 2
 fi
 if [[ "$BG_CHR_CACHE" != 0 && "$BG_CHR_CACHE" != 1 ]]; then
@@ -85,6 +90,7 @@ DEFS=(
     -DSNGSU_JIT_TEST="$GSU_JIT"
     -DSNDBG_LOG="$([[ "$DIAGNOSTICS" == 0 ]] && echo 0 || echo 1)"
     -DSNDBG_DEEP="$([[ "$DIAGNOSTICS" == 2 ]] && echo 1 || echo 0)"
+    -DSNES_TARGET_PROFILE="$TARGET_PROFILE"
     -DSNESTICLE_ROMLAB=1
     -DSNPPU_OBJ_CACHE="$OBJ_CACHE"
     -DSNPPU_BG_CHR_CACHE="$BG_CHR_CACHE"

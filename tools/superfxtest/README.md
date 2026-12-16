@@ -54,3 +54,7 @@ For an A/B comparison against an earlier checkout, use
 The host instruction model and synthetic workload are not a substitute for
 the native EE replay. Keep the JIT opt-in until tests of matching Star Fox
 input/checkpoints show a real improvement over the optimized interpreter.
+
+### Diagnostic parity
+
+`bash tools/superfxtest/test_diag_parity.sh` builds the same optimized GSU with diagnostics 0, 1 and 2, and compares canonical guest state and benchmark digests (not timing or diagnostic counters). This is also run by `build.sh`. No commercial ROM is needed; native PS2 and real-cartridge replay remain separate checks.

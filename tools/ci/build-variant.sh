@@ -2,11 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 case "${1:-}" in
-    release) diagnostics=0; target_profile=1; filename=SNESticle.elf ;;
+    release) diagnostics=0; target_profile=${CI_TARGET_PROFILE:-0}; filename=SNESticle.elf ;;
     diag1) diagnostics=1; target_profile=0; filename=SNESticle-diag1.elf ;;
     diag2) diagnostics=2; target_profile=0; filename=SNESticle-diag2.elf ;;
     *) echo 'usage: build-variant.sh release|diag1|diag2' >&2; exit 2 ;;
 esac
+if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
+    echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
+fi
 : "${PS2_PACKER_SRC_DIR:?PS2_PACKER_SRC_DIR is required}"
 if [[ "$diagnostics" == 0 ]]; then
     : "${CI_PYTHON_ENV:?CI_PYTHON_ENV is required for release verification}"
@@ -20,7 +23,7 @@ if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 if [[ -z "${CI_BUILD_JOBS:-}" ]] && (( jobs > 4 )); then jobs=4; fi
-echo "[ci] variant=$1 jobs=$jobs CPUs=$(nproc) launcher=${COMPILER_LAUNCHER:-none}"
+echo "[ci] variant=$1 diagnostics=$diagnostics target_profile=$target_profile jobs=$jobs CPUs=$(nproc) launcher=${COMPILER_LAUNCHER:-none}"
 start=$SECONDS
 # Native PCSX2 A/B (Star Fox, frames 240–1560, 1440 matching source
 # frames): the JIT increased GSU ticks by 11.33% and core ticks by 5.03%.

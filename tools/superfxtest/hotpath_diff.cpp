@@ -26,6 +26,7 @@ static Uint32 next()
 }
 
 static Uint64 hash = 14695981039346656037ULL;
+static bool guestStateOnly = false;
 static void digest(const void *p, size_t size)
 {
     const Uint8 *bytes = static_cast<const Uint8 *>(p);
@@ -59,12 +60,15 @@ static void state(const SNGSU &g, const Uint8 *ram, size_t n)
     FIELD(m_RamBufValid); FIELD(m_RamPendingAddr); FIELD(m_RamPendingData);
     FIELD(m_RamDelay); FIELD(m_PipelineFetchClocks); FIELD(m_LastStepClocks);
     FIELD(m_nCycleBudget); FIELD(m_LastClockSelect); FIELD(m_MasterClockRemainder);
-    FIELD(m_Runaway); FIELD(m_WatchdogReported); FIELD(m_Pipeline);
+    // Retirement/watchdog counters exist for diagnostics only. Retain them
+    // for same-mode A/B tests; omit them when comparing build modes.
+    if (!guestStateOnly) { FIELD(m_Runaway); FIELD(m_WatchdogReported); }
+    FIELD(m_Pipeline);
     FIELD(m_PCModified); FIELD(m_LastRamAddr); FIELD(m_Color);
     FIELD(m_POR); FIELD(m_PixColor); FIELD(m_PixFlags);
     FIELD(m_PixOffset); FIELD(m_Cache); FIELD(m_CacheValid);
 #if SNDBG_LOG
-    FIELD(m_Diag);
+    if (!guestStateOnly) { FIELD(m_Diag); }
 #endif
 #undef FIELD
     digest(ram, n);
@@ -829,9 +833,10 @@ static void benchmark()
     }
     }
 }
-int main(int argc, char **)
+int main(int argc, char **argv)
 {
-    if (argc == 1) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); compareProgramBinding(); }
+    guestStateOnly = argc == 2 && strcmp(argv[1], "--guest-state") == 0;
+    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
     return 0;
 }

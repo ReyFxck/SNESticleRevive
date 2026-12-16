@@ -814,6 +814,7 @@ Produces `SNESticle.elf` (and a packed ELF / ISO for the `iso` target).
 | `JOBS=N` | Number of parallel compile workers (also honored by `make iso`). |
 | `VERBOSE=1` | Show the **full** warning/error text (no truncation). |
 | `PROFILE=1` | Compile the on‑screen profiler in — press **R3** in‑game to capture one frame's per‑section timing. |
+| `SNES_TARGET_PROFILE=1` | Opt in to the target timing HUD without diagnostic logs (default: 0, requires `SNES_DIAGNOSTICS=0`). |
 | `SNES_DIAGNOSTICS=1` | Enable the universal rolling `snesdiag-v1` CPU/PPU/APU/DMA/chip report. |
 | `SNES_DIAGNOSTICS=2` | Enable sampled deep diagnostics (frame 1, every 120 frames, anomalies, or **R3** / **L2+R2**) without tracing every frame. See [SNES diagnostics](docs/SNES_DIAGNOSTICS.md). |
 | `SNES_OBJ_CACHE=0` | Disable the OBJ 4-bpp physical CHR cache for controlled A/B tests. |
