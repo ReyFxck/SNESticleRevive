@@ -90,9 +90,9 @@ _INLINE Uint32 SnesPPUBGLineCacheKeyState(const SnesPPUBGLineCacheKeyT *pKey)
 }
 #endif
 
-/* Mode 1 only, ordinary non-mosaic rows. The abstract map address
+/* Normal-resolution non-mosaic rows (Modes 0, 1 and 3). The abstract map address
    uses the same quadrant/half/fine bits as FetchBG's tile descriptor key. */
-_INLINE Uint32 SnesPPUBGMode1FetchState(const SnesBGInfoT *info, Int32 line)
+_INLINE Uint32 SnesPPUBGNormalFetchState(const SnesBGInfoT *info, Int32 line)
 {
     const Uint32 x = info->uScrollX, y = info->uScrollY + line;
     const Uint32 shift = 3u + info->uChrSize;
@@ -206,7 +206,7 @@ _INLINE Int32 SnesPPUBGLineCacheScrollStep(
 	if (pInfo->uMosaic)
 		return 0;
 
-	const Bool bHalfX = uMode == 1u && pInfo->uChrSize;
+	const Bool bHalfX = (uMode == 0u || uMode == 1u || uMode == 3u) && pInfo->uChrSize;
 	const Uint32 uXMask = 0x041Fu | (bHalfX ? 0x1000u : 0u);
 	Uint32 uSameXState = (uVramState & ~uXMask) | (SnesPPUBGLineCacheKeyState(pKey) & uXMask);
 	if (!SnesPPUBGLineCacheKeyMatches(pKey, uGeneration,

@@ -34,13 +34,13 @@ static Uint32 EncodeX(Uint32 x, bool half)
 
 static void CheckScrollReuse()
 {
-	for (Uint32 mode : { 1u, 5u })
+	for (Uint32 mode : { 0u, 1u, 3u, 5u })
 		for (Uint32 size : { 0u, 1u })
 		{
 			SnesBGInfoT info = {};
 			info.uBitDepth = 4;
 			info.uChrSize = size;
-			bool half = mode == 1 && size;
+			bool half = mode != 5 && size;
 			Uint32 mask = half ? 127 : 63;
 			for (Uint32 oldX = 0; oldX <= mask; ++oldX)
 				for (Int32 step = -32; step <= 32; ++step)

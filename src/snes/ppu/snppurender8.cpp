@@ -50,6 +50,12 @@
 #ifndef SNPPU_BG_CHR_REPEAT_FINAL
 #define SNPPU_BG_CHR_REPEAT_FINAL (TRUE)
 #endif
+#ifndef SNPPU_BG_CACHE_MODE0
+#define SNPPU_BG_CACHE_MODE0 (TRUE)
+#endif
+#ifndef SNPPU_BG_CACHE_MODE3
+#define SNPPU_BG_CACHE_MODE3 (TRUE)
+#endif
 #ifndef SNPPU_BG_CACHE_MODE1
 #define SNPPU_BG_CACHE_MODE1 (TRUE)
 #endif
@@ -2480,15 +2486,15 @@ static void _ClearLinePlanar(SNMaskT *pPlanes, Int32 nPlanes)
 	}
 }
 
-#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && SNPPU_BG_CACHE_MODE1 && SNPPU_BG_CACHE_EARLY_MODE1 && SNPPU_BG_CACHE_ROWMEMO
+#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && (SNPPU_BG_CACHE_MODE0 || SNPPU_BG_CACHE_MODE1 || SNPPU_BG_CACHE_MODE3) && SNPPU_BG_CACHE_EARLY_MODE1 && SNPPU_BG_CACHE_ROWMEMO
 /* On an exact dependency-memo + decoded-line hit the tile descriptors
    are not needed at all. Restore the existing plane and masks, then mark
    the descriptor state invalid so a later miss refetches every tile. */
-static __attribute__((noinline)) Bool _SnesPPUTryEarlyMode1Line(
+static __attribute__((noinline)) Bool _SnesPPUTryEarlyNormalLine(
     SnesRender8pInfoT *render, Uint32 bg, const SnesBGInfoT *info,
-    Int32 line, Uint32 config)
+    Int32 line, Uint32 config, Uint32 mode)
 {
-    const Uint32 state = SnesPPUBGMode1FetchState(info, line);
+    const Uint32 state = SnesPPUBGNormalFetchState(info, line);
     // Ordinary fine-X/Y reloads within an already resident descriptor
     // row use the established cheaper path; only bypass an actual map reload.
     if ((state & 0xffffu) == (render->uBGVramAddr[bg] & 0xffffu))
@@ -2497,14 +2503,14 @@ static __attribute__((noinline)) Bool _SnesPPUTryEarlyMode1Line(
 #if SNDBG_LOG
     const Uint32 start = ProfCtrGetCycle();
 #endif
-    if (!_SnesPPU_BGLineVram.TryBGLineGeneration(bg, state, config, 1, info, 33, generation))
+    if (!_SnesPPU_BGLineVram.TryBGLineGeneration(bg, state, config, mode, info, 33, generation))
         return FALSE;
 #if SNDBG_LOG
     const Uint32 validated = ProfCtrGetCycle();
 #endif
     const Uint32 slot = SnesPPUBGLineCacheIndex(state, info->uChrSize);
     SnesPPUBGLineCacheEntryT &primary = _SnesPPU_BGLineCache[bg][slot];
-    if (primary.uReady && SnesPPUBGLineCacheKeyMatches(&primary.Key, generation, state, bg, 1, info))
+    if (primary.uReady && SnesPPUBGLineCacheKeyMatches(&primary.Key, generation, state, bg, mode, info))
     {
         _SnesPPURestoreBGLine(&primary, render, bg, FALSE, info->uScrollX & 7u, TRUE, 0);
 #if SNPPU_BG_LINE_CACHE_WAYS > 1
@@ -2515,7 +2521,7 @@ static __attribute__((noinline)) Bool _SnesPPUTryEarlyMode1Line(
     else
     {
         SnesPPUBGLineCacheNormalEntryT &secondary = _SnesPPU_BGLineCacheNormal[bg][slot];
-        if (!secondary.uReady || !SnesPPUBGLineCacheKeyMatches(&secondary.Key, generation, state, bg, 1, info))
+        if (!secondary.uReady || !SnesPPUBGLineCacheKeyMatches(&secondary.Key, generation, state, bg, mode, info))
             return FALSE;
         _SnesPPURestoreBGLineNormal(&secondary, render, bg, info->uScrollX & 7u, TRUE, 0);
         _SnesPPU_BGLineCacheVictim[bg][slot] = 0;
@@ -2593,15 +2599,17 @@ void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRender
 			}
 
             const Bool offsetActive = (uOffsetOR & (0x2000 << iBG)) != 0;
-#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && SNPPU_BG_CACHE_MODE1 && SNPPU_BG_CACHE_EARLY_MODE1 && SNPPU_BG_CACHE_ROWMEMO
+#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && (SNPPU_BG_CACHE_MODE0 || SNPPU_BG_CACHE_MODE1 || SNPPU_BG_CACHE_MODE3) && SNPPU_BG_CACHE_EARLY_MODE1 && SNPPU_BG_CACHE_ROWMEMO
             if (
 #if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
                 g_RomLabEarlyBGCache &&
 #endif
-                uBGMode == 1 && iLine >= 0 && !offsetActive &&
-                !BGInfo[iBG].uMosaic &&
-                SnesPPUVramStampT::CanReuseRegion(1, &BGInfo[iBG], 33) &&
-                _SnesPPUTryEarlyMode1Line(pRenderInfo, iBG, &BGInfo[iBG], iLine, uBGDepConfig[iBG]))
+                ((uBGMode == 0 && SNPPU_BG_CACHE_MODE0) ||
+                 (uBGMode == 1 && SNPPU_BG_CACHE_MODE1) ||
+                 (uBGMode == 3 && SNPPU_BG_CACHE_MODE3)) &&
+                iLine >= 0 && !offsetActive && !BGInfo[iBG].uMosaic &&
+                SnesPPUVramStampT::CanReuseRegion(uBGMode, &BGInfo[iBG], 33) &&
+                _SnesPPUTryEarlyNormalLine(pRenderInfo, iBG, &BGInfo[iBG], iLine, uBGDepConfig[iBG], uBGMode))
             {
                 uBGFlags[iBG] = 0;
                 continue;
@@ -2770,7 +2778,9 @@ void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRender
 #endif
 				/* Keep every raster input exact. Mode 2/4/6 and offset-per-tile
 				   stay on the established decoder. Mosaic is keyed by phase. */
-				if (((uBGMode == 1 && SNPPU_BG_CACHE_MODE1) ||
+				if (((uBGMode == 0 && SNPPU_BG_CACHE_MODE0) ||
+				     (uBGMode == 1 && SNPPU_BG_CACHE_MODE1) ||
+				     (uBGMode == 3 && SNPPU_BG_CACHE_MODE3) ||
 				     (uBGMode == 5 && SNPPU_BG_CACHE_MODE5)) &&
 				    !(uBGFlags[iBG] & SNPPU_BGFLAGS_OFFSET) &&
 				    (BGInfo[iBG].uMosaic == 0 || SNPPU_BG_CACHE_MOSAIC) &&

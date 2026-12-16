@@ -1,4 +1,4 @@
-/* Conservative VRAM dependency stamps for decoded Mode 1/5 BG lines. */
+/* Conservative VRAM dependency stamps for decoded Mode 0/1/3/5 BG lines. */
 #ifndef _SNPPUVRAMSTAMP_H
 #define _SNPPUVRAMSTAMP_H
 
@@ -29,7 +29,7 @@ struct SnesPPUVramStampT
 		Uint32 uEpoch, uKey, uStamp;
 	};
 #if SNPPU_BG_CACHE_ROWMEMO
-	/* Mode 1/5 uses the same tile dependency set for the eight fine-Y
+	/* Normal BG and Mode 5 use the same tile dependency set for the eight fine-Y
 	   scanlines inside one tile row.  Cache the dependency generation while
 	   VRAM's epoch is unchanged so hits do not re-walk all 33 tiles. */
 	struct LineMemoT
@@ -114,10 +114,12 @@ struct SnesPPUVramStampT
 		Uint32 nScreenPages = pInfo->uScrSize == 3u ? 4u :
 			(pInfo->uScrSize ? 2u : 1u);
 		Uint32 uChrPage = (pInfo->uChrAddr >> 10) & 31u;
-		Uint32 nChrPages = pInfo->uBitDepth == 2u ? 8u : 16u;
+		Uint32 nChrPages = pInfo->uBitDepth == 2u ? 8u :
+			(pInfo->uBitDepth == 4u ? 16u : 32u);
 		/* Normal 16x16 fetch can add 17 to the 10-bit tile number.
 		   Native-hires fetch masks each physical half back to 10 bits. */
-		if (uMode == 1u && pInfo->uChrSize) ++nChrPages;
+		if ((uMode == 0u || uMode == 1u || uMode == 3u) &&
+		    pInfo->uChrSize && nChrPages < 32u) ++nChrPages;
 		Uint32 uKey = uScreenPage | (nScreenPages << 5) |
 			(uChrPage << 8) | (nChrPages << 13);
 		RegionT *pRegion = &Regions[iBG];
@@ -140,19 +142,20 @@ struct SnesPPUVramStampT
 		}
 		return pRegion->uStamp;
 	}
-	/* Only real, register-aligned Mode 1 layouts are eligible. For other
+	/* Only real, register-aligned normal-resolution layouts are eligible. For other
 	   layouts retain the exact per-epoch dependency walk. A 16x16 tile
 	   can add 17 to its index; GetBGGeneration includes the extra page. */
 	static inline Bool CanReuseRegion(Uint32 uMode, const SnesBGInfoT *pInfo,
 		Uint32 nTiles)
 	{
-		return uMode == 1u && nTiles == 33u &&
-			(pInfo->uBitDepth == 2u || pInfo->uBitDepth == 4u) &&
+		return (uMode == 0u || uMode == 1u || uMode == 3u) && nTiles == 33u &&
+			(pInfo->uBitDepth == 2u || pInfo->uBitDepth == 4u ||
+			 (uMode == 3u && pInfo->uBitDepth == 8u)) &&
 			!(pInfo->uScrAddr & 1023u) && !(pInfo->uChrAddr & 4095u) &&
 			pInfo->uScrSize <= 3u && pInfo->uChrSize <= 1u;
 	}
 
-	/* Fast conservative dependency generation for the ordinary Mode 1/5 BG
+	/* Fast conservative dependency generation for the ordinary Mode 0/1/3/5 BG
 	   line cache.  The previous implementation re-walked every tilemap word
 	   plus every physical CHR tile before *every* cache lookup.  On EE that
 	   made a 95%+ line-cache hit cost about as much as decoding the row.
@@ -258,7 +261,7 @@ struct SnesPPUVramStampT
 		Uint32 uStamp = 0;
 
 		Uint32 uAddr = uVramState & 0x0FFFu;
-		Uint32 nMapWords = (uMode == 1u && pInfo->uChrSize)
+		Uint32 nMapWords = ((uMode == 0u || uMode == 1u || uMode == 3u) && pInfo->uChrSize)
 			? ((nTiles + 1u) >> 1) : nTiles;
 		while (nMapWords)
 		{

@@ -1621,9 +1621,9 @@ static bool CheckBGFineXRendering()
    No ROM, timing, or host-performance assumption is involved. */
 static bool CheckBGScrollRendering()
 {
-    for (unsigned mode : {1u, 5u})
+    for (unsigned mode : {0u, 1u, 3u, 5u})
     for (unsigned large : {0u, 1u})
-    for (unsigned maps : {0u, 3u})
+    for (unsigned maps : {0u, 1u, 2u, 3u})
     {
         std::vector<uint8_t> expected;
         for (unsigned cold = 0; cold < 2; ++cold)
@@ -1692,16 +1692,17 @@ static bool CheckBGScrollRendering()
             }
         }
     }
-    printf("BG scroll renderer: PASS (Mode 1/5, tile sizes, map wraps, fine X, priorities, color math, VRAM writes)\n");
+    printf("BG scroll renderer: PASS (Mode 0/1/3/5, tile sizes, all map layouts, fine X, priorities, color math, VRAM writes)\n");
     return true;
 }
 
 /* The new pre-map cache probe must match the established warm path and
    a cold decoder, not merely one another. Reuse a world row on HDMA-like
    scroll changes; include transitions that require descriptor refetch. */
-static bool CheckEarlyMode1Rendering()
+static bool CheckEarlyNormalRendering()
 {
     unsigned totalHits = 0;
+    unsigned modeHits[8] = {};
     unsigned mapReloads[2] = {};
     size_t checked = 0;
     for (unsigned large : {0u, 1u})
@@ -1727,7 +1728,7 @@ static bool CheckEarlyMode1Rendering()
             render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
             auto *r=const_cast<SnesPPURegsT *>(ppu.GetRegs());
             r->inidisp=15;
-            r->bg1sc=0xc0|maps; r->bg2sc=0xd0|maps; r->bg3sc=0xe0|maps;
+            r->bg1sc=0xc0|maps; r->bg2sc=0xd0|maps; r->bg3sc=0xe0|maps; r->bg4sc=0xf0|maps;
             r->bg12nba=0x40; r->bg34nba=0x06;
             r->tm=7; r->ts=3; r->cgwsel=2; r->cgadsub=0x63;
             CRenderSurface surface;
@@ -1735,11 +1736,12 @@ static bool CheckEarlyMode1Rendering()
             size_t pos=0;
             for(unsigned frame=0;frame<96;++frame)
             {
-                const Uint8 mode=frame%16==12?5:frame%16==13?0:1;
-                ppu.Write8(0x2105, mode | (large?0x70:0));
+                const Uint8 mode=frame%16==12?5:frame%16==13?1:((frame/16)%3==0?0:(frame/16)%3==1?3:1);
+                const unsigned hitsBefore=g_RomLabEarlyBGHits;
+                ppu.Write8(0x2105, mode | (large?0xf0:0));
                 ppu.Write8(0x2106,frame%16==14?0x37:0);
-                r->tm=(frame%11==0)?3:7;
-                r->ts=(frame%9==0)?0:3;
+                r->tm=(frame%11==0)?3:15;
+                r->ts=(frame%9==0)?0:11;
                 r->cgadsub=(frame%8==0)?0:0x63;
                 // Some frames change unrelated VRAM, others change a map
                 // row or CHR bytes. Keep the remaining repeated rows warm.
@@ -1758,7 +1760,8 @@ static bool CheckEarlyMode1Rendering()
                     r->bg2hofs.w=(Uint16)((x+16+(frame&7))&1023);
                     r->bg3hofs.w=(Uint16)((line*3)&31);
                     r->bg1vofs.w=(Uint16)((line<16?511-line:504)&1023);
-                    r->bg2vofs.w=7; r->bg3vofs.w=3;
+                    r->bg2vofs.w=7; r->bg3vofs.w=3; r->bg4vofs.w=9;
+                    r->bg4hofs.w=(Uint16)((line*5+frame)&31);
                     if(line==19 && frame%13==0) {
                         unsigned addr=0x6800+(frame&31);
                         *ppu.GetVramPtr(addr)^=0x5432;
@@ -1769,7 +1772,7 @@ static bool CheckEarlyMode1Rendering()
                     const uint8_t *pixels=surface.GetLinePtr(line-1);
                     if(pass==0) expected.insert(expected.end(),pixels,pixels+1024);
                     else if(memcmp(expected.data()+pos,pixels,1024)) {
-                        fprintf(stderr,"Early Mode1 mismatch pass=%u large=%u maps=%u frame=%u line=%u\n",pass,large,maps,frame,line);
+                        fprintf(stderr,"Early normal BG mismatch pass=%u large=%u maps=%u frame=%u line=%u\n",pass,large,maps,frame,line);
                         render.EndRender();
                         g_RomLabEarlyBGCache=TRUE;
                         return false;
@@ -1778,6 +1781,7 @@ static bool CheckEarlyMode1Rendering()
                     if(pass) ++checked;
                 }
                 render.EndRender();
+                if(pass==1) modeHits[mode]+=g_RomLabEarlyBGHits-hitsBefore;
             }
             if(pass<2) mapReloads[pass]+=g_RomLabBGMapReloads;
             if(pass==1) totalHits+=g_RomLabEarlyBGHits;
@@ -1785,9 +1789,9 @@ static bool CheckEarlyMode1Rendering()
     }
     g_RomLabEarlyBGCache=TRUE;
 #if SNPPU_BG_CACHE
-    if(!totalHits || mapReloads[1]>=mapReloads[0]) { fprintf(stderr,"Early Mode1 did not reduce map reloads\n"); return false; }
+    if(!modeHits[0] || !modeHits[1] || !modeHits[3] || !totalHits || mapReloads[1]>=mapReloads[0]) { fprintf(stderr,"Early normal BG did not reduce map reloads\n"); return false; }
 #endif
-    printf("Early Mode1 map bypass: PASS (%zu exact warm/cold lines, %u early hits; map reloads %u -> %u)\n",checked,totalHits,mapReloads[0],mapReloads[1]);
+    printf("Early normal BG map bypass: PASS (%zu exact warm/cold lines, %u early hits; map reloads %u -> %u; Mode 0/1/3 hits %u/%u/%u)\n",checked,totalHits,mapReloads[0],mapReloads[1],modeHits[0],modeHits[1],modeHits[3]);
     return true;
 }
 
@@ -2466,7 +2470,7 @@ static int SelfTestCommand()
     if (!SnesPPUCheckOffset8Row()) return 1;
     puts("OPT default row: PASS (270336 tile descriptors; scalar pixel-coordinate reference)");
     if (!CheckOptMapPolicy() || !CheckOptLineRendering()) return 1;
-    if (!CheckEarlyMode1Rendering() || !CheckBGScrollRendering())
+    if (!CheckEarlyNormalRendering() || !CheckBGScrollRendering())
         return 1;
     if (!CheckSDD1MapAndSpeed())
     {

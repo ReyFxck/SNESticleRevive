@@ -4260,7 +4260,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)(g_TmgWinSumObjDraw / g_TmgWinFrames),
 				(unsigned)(g_TmgWinSumHDMAData / g_TmgWinFrames),
 				(unsigned)(g_TmgWinSumHDMATable / g_TmgWinFrames));
-			DLog("[snes-bg-line-cost] avg validate/restore/store=%u/%u/%u cache-mode1/mode5=%u/%u fast-copy/stamp=%u/%u fast-scroll=%u",
+			DLog("[snes-bg-line-cost] avg validate/restore/store=%u/%u/%u cache-mode1/mode5=%u/%u fast-copy/stamp=%u/%u fast-scroll=%u mode0/mode3=%u/%u",
 				(unsigned)(g_TmgWinSumBGLineValidate / g_TmgWinFrames),
 				(unsigned)(g_TmgWinSumBGLineRestore / g_TmgWinFrames),
 				(unsigned)(g_TmgWinSumBGLineStore / g_TmgWinFrames),
@@ -4268,7 +4268,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)SNPPU_BG_CACHE_MODE5,
 				(unsigned)SNPPU_BG_CACHE_FAST_COPY,
 				(unsigned)SNPPU_BG_CACHE_FAST_STAMP,
-                (unsigned)SNPPU_BG_CACHE_FAST_COPY);
+                (unsigned)SNPPU_BG_CACHE_FAST_COPY,
+                (unsigned)SNPPU_BG_CACHE_MODE0, (unsigned)SNPPU_BG_CACHE_MODE3);
 			DLog("[snes-raster] ppu queued/applied/full=%u/%u/%u hdma lines/active/xfer=%u/%u/%u bg layers/reloads/chrrows=%u/%u/%u",
 				(unsigned)g_DbgPPUQueuedWrites,
 				(unsigned)g_DbgPPUAppliedWrites,
@@ -4334,7 +4335,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgBGChrCacheBypasses,
 				(unsigned)g_DbgBGChrCacheInvalidations);
 			DLog("[snes-bg-line-epoch] hits=0 enabled=0");
-			DLog("[snes-bg-line-cache] hit/miss/bypass=%u/%u/%u scroll=%u early-mode1=%u",
+			DLog("[snes-bg-line-cache] hit/miss/bypass=%u/%u/%u scroll=%u early-normal=%u",
 				(unsigned)g_DbgBGLineCacheHits,
 				(unsigned)g_DbgBGLineCacheMisses,
 				(unsigned)g_DbgBGLineCacheBypasses,

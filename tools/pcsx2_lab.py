@@ -31,6 +31,11 @@ APU_PORTS = re.compile(r"\[snes-apu-ports\] f=(\d+) cpu-to-spc=([0-9A-Fa-f]{2})/
 STAMP = re.compile(r"^\[\s*(\d+\.\d+)\]")
 FRAME = re.compile(r"\[ps2-frame\] session=(\d+) input=(\d+) host-hz=(\d+) display-frames=(\d+) count avg loop/prep/submit/flip=(\d+)/(\d+)/(\d+)/(\d+) work min/avg/max=(\d+)/(\d+)/(\d+)")
 AUDIO = re.compile(r"\[ps2-audio\] session=(\d+) ee/io=(\d+)/(\d+) underruns=(\d+) silent=(\d+) backpressure=(\d+) missed-refills=(\d+)")
+AUDIO_RATE = re.compile(r"\[ps2-audio-rate\] step-q15=(\d+) input/expanded=(\d+)/(\d+)")
+BG_LINE_CACHE = re.compile(r"\[snes-bg-line-cache\] hit/miss/bypass=(\d+)/(\d+)/(\d+) scroll=(\d+) early-(?:mode1|normal)=(\d+)")
+BG_DEPTH = re.compile(r"\[snes-bg-depth\] chrrows 2bpp/4bpp/8bpp=(\d+)/(\d+)/(\d+)")
+PPU_STAGE = re.compile(r"\[snes-ppu-stage\] schema=snesdiag-v1 pct sync/info/off/map/chr/main/sub/cmath=(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)")
+VIDEO_COUNTS = re.compile(r"\[snes-video\] rendered/skipped=(\d+)/(\d+)")
 QUEUE = re.compile(r"\[ps2-audio-queue\] capacity/min/max=(\d+)/(\d+)/(\d+)")
 RPC = re.compile(r"\[ps2-audio-rpc\] session=(\d+) submitted/accepted=(\d+)/(\d+) zero/partial=(\d+)/(\d+) stats/service=(\d+)/(\d+) flight/pending=(\d+)/(\d+) rebuffer/count-active=(\d+)/(\d+)")
 CORE = re.compile(r"\[snes-frame\] f=(\d+) rom-video=(\w+) host-target=(\d+) budget=(\d+) cycles min/avg/max=(\d+)/(\d+)/(\d+) slow=(\d+) threshold=105% capacity=([\d.]+) fps")
@@ -43,6 +48,7 @@ def sha(path):
 def parse_log(log):
     frames, audio, queue, rpc, cadence, core, perf = [], [], [], [], [], [], []
     states, cpu_detail, apu_detail, apu_ports = [], [], [], []
+    audio_rate, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], []
     for line in log.splitlines():
         stamp = STAMP.match(line)
         t = float(stamp[1]) if stamp else None
@@ -90,11 +96,17 @@ def parse_log(log):
             (AUDIO, audio, "session ee_frames iop_frames underruns silent backpressure missed_refills"),
             (QUEUE, queue, "capacity min max"),
             (RPC, rpc, "session submitted accepted zero partial stats service inflight pending rebuffer active"),
-            (CADENCE, cadence, "session host_hz intervals avg max tail over105 over150")):
+            (CADENCE, cadence, "session host_hz intervals avg max tail over105 over150"),
+            (AUDIO_RATE, audio_rate, "step_q15 input_frames expanded_frames"),
+            (BG_LINE_CACHE, bg_line_cache, "hits misses bypasses scroll early_hits"),
+            (BG_DEPTH, bg_depth, "rows_2bpp rows_4bpp rows_8bpp"),
+            (PPU_STAGE, ppu_stage, "sync info off map chr main sub cmath"),
+            (VIDEO_COUNTS, video_counts, "rendered skipped")):
             match = pattern.search(line)
             if match:
                 record = dict(zip(keys.split(), map(int, match.groups())))
                 record["wall_timestamp"] = t
+                record["frame"] = core[-1]["frame"] if core else None
                 if bucket is frames:
                     record["guest_work_ms"] = record["avg_work"] * 1000 / CLOCK_HZ
                     record["guest_loop_ms"] = record["loop"] * 1000 / CLOCK_HZ
@@ -107,7 +119,8 @@ def parse_log(log):
     return {"boot": "MainLoopInit OK" in log, "rom": [dict(file=f, size=int(n), crc32=c, title=t) for f,n,c,t in rom],
             "frames": frames, "core": core, "perf": perf, "audio": audio, "queue": queue, "rpc": rpc, "cadence": cadence,
             "core_states": states, "cpu_detail": cpu_detail, "apu_detail": apu_detail,
-            "apu_ports": apu_ports}
+            "apu_ports": apu_ports, "audio_rate": audio_rate, "bg_line_cache": bg_line_cache,
+            "bg_depth": bg_depth, "ppu_stage": ppu_stage, "video_counts": video_counts}
 
 def dominant(rgb):
     """Return a color only for a large, strongly saturated uniform field."""

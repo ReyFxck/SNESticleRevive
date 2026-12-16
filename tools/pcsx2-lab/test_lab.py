@@ -55,6 +55,11 @@ class LabTests(unittest.TestCase):
 [    7.0001] [ps2-audio] session=1 ee/io=8/1024 underruns=3 silent=512 backpressure=1 missed-refills=2
 [    7.0002] [ps2-audio-queue] capacity/min/max=4096/24/2000
 [    7.0003] [ps2-audio-rpc] session=1 submitted/accepted=4000/3900 zero/partial=1/2 stats/service=3/4 flight/pending=100/1 rebuffer/count-active=3/0
+[    7.0004] [ps2-audio-rate] step-q15=16384 input/expanded=4000/7999
+[    7.0004] [snes-bg-line-cache] hit/miss/bypass=36000/400/600 scroll=10 early-normal=33000
+[    7.0004] [snes-bg-depth] chrrows 2bpp/4bpp/8bpp=13200/0/0
+[    7.0004] [snes-ppu-stage] schema=snesdiag-v1 pct sync/info/off/map/chr/main/sub/cmath=30/0/0/2/8/2/0/0
+[    7.0004] [snes-video] rendered/skipped=120/0
 [    7.0004] [ps2-cadence] session=1 host-hz=60 intervals=120 avg/max/tail=4915200/5300000/100 over105/150=1/0
 [    7.0005] [snes-core-state] cpu pc/p/e/signal=C0063F/25/0/04 spc pc/psw=0003/0C
 [    7.0006] [snes-cpu-state] f=120 pc=C0063F a/x/y/s/dp=1234/0000/0001/01ff/2100 db=00 p/e=25/0 signal=04 irq-delay=0 nmi-delay=0
@@ -79,6 +84,13 @@ class LabTests(unittest.TestCase):
         self.assertEqual(p["queue"][0]["capacity"], 4096)
         self.assertEqual(p["rpc"][0]["accepted"], 3900)
         self.assertEqual(p["cadence"][0]["guest_display_fps"], 60)
+        self.assertEqual(p["audio_rate"][0]["step_q15"], 16384)
+        self.assertEqual(p["audio_rate"][0]["frame"], 120)
+        self.assertEqual(p["bg_line_cache"][0]["early_hits"], 33000)
+        self.assertEqual(p["bg_depth"][0]["rows_2bpp"], 13200)
+        self.assertEqual(p["ppu_stage"][0]["chr"], 8)
+        self.assertEqual(p["video_counts"][0]["skipped"], 0)
+        self.assertEqual(lab.parse_log("[snes-bg-line-cache] hit/miss/bypass=1/2/3 scroll=4 early-mode1=5")["bg_line_cache"][0]["early_hits"], 5)
         self.assertFalse(lab.parse_log("")["boot"])
 
 if __name__ == "__main__":

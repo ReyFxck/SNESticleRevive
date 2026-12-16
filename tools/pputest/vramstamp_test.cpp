@@ -13,8 +13,8 @@ static void CheckFetchCoverage()
 {
 	/* Enumerate actual tilemap/CHR addresses independently of the page-stamp
 	   implementation, including the +17 normal 16x16 quadrant and VRAM wrap. */
-	for (Uint32 mode : { 1u, 5u })
-		for (Uint32 depth : { 2u, 4u })
+	for (Uint32 mode : { 0u, 1u, 3u, 5u })
+		for (Uint32 depth : { 2u, 4u, 8u })
 			for (Uint32 size : { 0u, 1u })
 				for (Uint32 base : { 0u, 0x1000u, 0x7000u })
 				{
@@ -98,7 +98,7 @@ static void CheckFineBGLineDependencies()
 static void CheckFastStampEquivalence()
 {
 	Uint32 rng = 0x12345678u;
-	for (Uint32 mode : { 1u, 5u })
+	for (Uint32 mode : { 0u, 1u, 3u, 5u })
 		for (Uint32 depth : { 2u, 4u, 8u })
 			for (Uint32 size : { 0u, 1u })
 				for (Uint32 base : { 0u, 0x1000u, 0x7000u, 0x7FE0u, 0x7FFFu })
