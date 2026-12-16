@@ -400,6 +400,15 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uOutAddr)
       m_nRawLines(0), m_iRawFirstLine(0), m_bProbeLutReady(FALSE)
 {
     m_ProbeFixedCache.Reset();
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    // Check the actual MMI instructions once per renderer construction;
+    // retain the bit-exact scalar path if a native check fails.
+    SnesPPUProbeMmiReady = SnesPPUProbeCheckNativeMath();
+#if SNDBG_LOG
+    DLog("[snes-gs-mmi-math] self-test=%s vectors=2048",
+         SnesPPUProbeMmiReady ? "pass" : "fallback");
+#endif
+#endif
 #if SNDBG_LOG
     DLog("[snes-gs-layout] renderer=ee-raw vram out=%X scratch render/stage=%08X/%08X bytes=%u/%u carrier=%ux256 psm=%u scratch-lut=%u lut=%08X",
         (unsigned)uOutAddr, (unsigned)PS2MEM_SCRATCHPAD,

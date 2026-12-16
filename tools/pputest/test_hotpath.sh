@@ -27,3 +27,8 @@ ${CXX:-g++} -O2 -fno-strict-aliasing -DCODE_PLATFORM=1 -DCODE_DEBUG=0 -DCODE_PRO
 ${CXX:-g++} -O2 -DCODE_PLATFORM=1 -DCODE_DEBUG=0 -DCODE_PROFILE=0 \
     -I src/common/base -I src/common/render -I src/snes/ppu -I src/snes/core tools/pputest/vramstamp_test.cpp -o "$work/vramstamp-test"
 "$work/vramstamp-test"
+
+# GS color math and direct-carrier expansion against independent scalar RGB.
+${CXX:-g++} -O2 -DCODE_PLATFORM=1 -DCODE_DEBUG=0 -DCODE_PROFILE=0 \
+    -I src/common/base -I src/snes/ppu tools/pputest/color_math_fast_test.cpp -o "$work/colormath-test"
+"$work/colormath-test"
