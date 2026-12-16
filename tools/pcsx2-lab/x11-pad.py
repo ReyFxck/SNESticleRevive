@@ -14,7 +14,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("key", choices=("l", "k", "Return", "Up", "Down", "Left", "Right", "3"))
+    parser.add_argument("key", choices=("l", "k", "j", "i", "Return", "BackSpace", "Up", "Down", "Left", "Right", "q", "e", "1", "3"))
     parser.add_argument("hold", type=float, nargs="?", default=1.2)
     args = parser.parse_args()
     if os.environ.get("SNES_ISOLATED_DISPLAY") != "1" or not os.environ.get("DISPLAY"):

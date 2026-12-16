@@ -8,6 +8,7 @@ import argparse
 import binascii
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,11 @@ ASSETS = Path(__file__).with_name("pcsx2-lab")
 VARIANTS = {"release": "SNESticle.elf", "diag1": "SNESticle-diag1.elf",
             "diag2": "SNESticle-diag2.elf"}
 CLOCK_HZ = 294912000
+PAD_KEYS = {"l", "k", "j", "i", "Return", "BackSpace", "Up", "Down", "Left", "Right", "q", "e", "1", "3"}
+STATE = re.compile(r"\[snes-core-state\] cpu pc/p/e/signal=([0-9A-Fa-f]{6})/([0-9A-Fa-f]{2})/(\d+)/([0-9A-Fa-f]{2}) spc pc/psw=([0-9A-Fa-f]{4})/([0-9A-Fa-f]{2})")
+CPU_DETAIL = re.compile(r"\[snes-cpu-state\] f=(\d+) pc=([0-9A-Fa-f]{6}) a/x/y/s/dp=([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4}) db=([0-9A-Fa-f]{2}) p/e=([0-9A-Fa-f]{2})/(\d+) signal=([0-9A-Fa-f]{2}) irq-delay=(\d+) nmi-delay=(\d+)")
+APU_DETAIL = re.compile(r"\[snes-apu-state\] f=(\d+) pc=([0-9A-Fa-f]{4}) a/x/y/sp/psw=([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2}) cycles=(-?\d+) rom=(\d+)")
+APU_PORTS = re.compile(r"\[snes-apu-ports\] f=(\d+) cpu-to-spc=([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2}) spc-to-cpu=([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})")
 STAMP = re.compile(r"^\[\s*(\d+\.\d+)\]")
 FRAME = re.compile(r"\[ps2-frame\] session=(\d+) input=(\d+) host-hz=(\d+) display-frames=(\d+) count avg loop/prep/submit/flip=(\d+)/(\d+)/(\d+)/(\d+) work min/avg/max=(\d+)/(\d+)/(\d+)")
 AUDIO = re.compile(r"\[ps2-audio\] session=(\d+) ee/io=(\d+)/(\d+) underruns=(\d+) silent=(\d+) backpressure=(\d+) missed-refills=(\d+)")
@@ -36,6 +42,7 @@ def sha(path):
 
 def parse_log(log):
     frames, audio, queue, rpc, cadence, core, perf = [], [], [], [], [], [], []
+    states, cpu_detail, apu_detail, apu_ports = [], [], [], []
     for line in log.splitlines():
         stamp = STAMP.match(line)
         t = float(stamp[1]) if stamp else None
@@ -53,6 +60,31 @@ def parse_log(log):
             perf.append({"diag": name, "frame": int(f), "avg_cycles": int(avg),
                          "capacity_fps": float(cap),
                          **dict(zip("peak cpu ppu sa1 gsu apu mix mdma hdma".split(), map(int,pct)))})
+        m = STATE.search(line)
+        if m:
+            pc,p,e,signal,spc,psw = m.groups()
+            states.append({"frame": core[-1]["frame"] if core else None,
+                           "cpu_pc": pc.upper(), "cpu_p": p.upper(), "cpu_e": int(e),
+                           "cpu_signal": signal.upper(), "spc_pc": spc.upper(),
+                           "spc_psw": psw.upper(), "wall_timestamp": t})
+        m = CPU_DETAIL.search(line)
+        if m:
+            f,pc,a,x,y,sp,dp,db,p,e,signal,irq,nmi = m.groups()
+            cpu_detail.append({"frame": int(f), "pc": pc.upper(), "a": a, "x": x,
+                               "y": y, "sp": sp, "dp": dp, "db": db, "p": p,
+                               "e": int(e), "signal": signal, "irq_delay": int(irq),
+                               "nmi_delay": int(nmi), "wall_timestamp": t})
+        m = APU_DETAIL.search(line)
+        if m:
+            f,pc,a,x,y,sp,psw,cycles,rom = m.groups()
+            apu_detail.append({"frame": int(f), "pc": pc.upper(), "a": a, "x": x,
+                               "y": y, "sp": sp, "psw": psw, "cycles": int(cycles),
+                               "rom_enabled": int(rom), "wall_timestamp": t})
+        m = APU_PORTS.search(line)
+        if m:
+            f,*ports = m.groups()
+            apu_ports.append({"frame": int(f), "cpu_to_spc": ports[:4],
+                              "spc_to_cpu": ports[4:], "wall_timestamp": t})
         for pattern, bucket, keys in (
             (FRAME, frames, "session input host_hz display_frames loop prep submit flip min_work avg_work max_work"),
             (AUDIO, audio, "session ee_frames iop_frames underruns silent backpressure missed_refills"),
@@ -73,7 +105,9 @@ def parse_log(log):
                 break
     rom = re.findall(r"\[rom\] file='([^']+)' bytes=(\d+) crc32=([0-9a-fA-F]+) title='([^']+)'", log)
     return {"boot": "MainLoopInit OK" in log, "rom": [dict(file=f, size=int(n), crc32=c, title=t) for f,n,c,t in rom],
-            "frames": frames, "core": core, "perf": perf, "audio": audio, "queue": queue, "rpc": rpc, "cadence": cadence}
+            "frames": frames, "core": core, "perf": perf, "audio": audio, "queue": queue, "rpc": rpc, "cadence": cadence,
+            "core_states": states, "cpu_detail": cpu_detail, "apu_detail": apu_detail,
+            "apu_ports": apu_ports}
 
 def dominant(rgb):
     """Return a color only for a large, strongly saturated uniform field."""
@@ -96,8 +130,26 @@ def sample_screen():
                                   "32x20!", "-depth", "8", "rgb:-"], timeout=5)
     return dominant(rgb), hashlib.sha256(rgb).hexdigest()
 
-def press(key):
-    subprocess.run([sys.executable, str(ASSETS/"x11-pad.py"), key, "0.12"],
+def parse_events(entries, duration):
+    """Parse relative host-time pad actions; never send arbitrary keysyms."""
+    events = []
+    for entry in entries:
+        fields = entry.split(":")
+        if len(fields) not in (2, 3):
+            raise ValueError("expected seconds:key[:hold]")
+        at, key = float(fields[0]), fields[1]
+        hold = float(fields[2]) if len(fields)==3 else .12
+        if (not math.isfinite(at) or not math.isfinite(hold)
+                or at < 0 or at + hold >= duration or key not in PAD_KEYS
+                or not .05 <= hold <= 5 or (events and at < events[-1]["at"]+events[-1]["hold"]+.5)):
+            raise ValueError("invalid, overlapping or out-of-range pad action")
+        events.append({"at": at, "key": key, "hold": hold})
+    if len(events) > 256:
+        raise ValueError("too many pad actions")
+    return events
+
+def press(key, hold=.12):
+    subprocess.run([sys.executable, str(ASSETS/"x11-pad.py"), key, str(hold)],
                    check=True, timeout=8)
     time.sleep(.35)
 
@@ -146,7 +198,8 @@ def _run_one(args, variant, out, scratch):
            str(log), "-elf", str(boot)]
     result = {"variant": variant, "elf_sha256": sha(elf), "rom_sha256": sha(rom),
               "status": "not-started", "workload": "external" if args.rom else "audio-fixture",
-              "heartbeat": [], "distinct_screen_samples": 0, "rom_crc32": expected_crc}
+              "heartbeat": [], "distinct_screen_samples": 0, "rom_crc32": expected_crc,
+              "input_events": [], "screen_observations": [], "longest_static_sample_seconds": 0.0}
     with (out/"stdout.txt").open("wb") as stdout:
         proc = subprocess.Popen(cmd, cwd=guest, stdout=stdout, stderr=subprocess.STDOUT,
                                 start_new_session=True)
@@ -174,11 +227,36 @@ def _run_one(args, variant, out, scratch):
             start = time.monotonic()
             previous = None
             screens = set()
+            pending = list(args.input_events)
+            next_snapshot = 0.0
+            last_hash = None
+            same_since = 0.0
             while time.monotonic()-start < args.seconds:
                 if proc.poll() is not None:
                     raise RuntimeError("PCSX2 exited during guest run")
+                elapsed = time.monotonic()-start
+                while pending and elapsed >= pending[0]["at"]:
+                    event = pending.pop(0)
+                    press(event["key"], event["hold"])
+                    result["input_events"].append({**event, "observed_at": round(elapsed, 3)})
+                    elapsed = time.monotonic()-start
                 color, screen_hash = sample_screen()
+                elapsed = time.monotonic()-start
                 screens.add(screen_hash)
+                if screen_hash != last_hash:
+                    same_since = elapsed
+                    last_hash = screen_hash
+                else:
+                    result["longest_static_sample_seconds"] = max(
+                        result["longest_static_sample_seconds"], round(elapsed-same_since, 3))
+                if elapsed >= next_snapshot:
+                    result["screen_observations"].append({"seconds": round(elapsed, 3),
+                                                         "sample_sha256": screen_hash})
+                    if args.capture_periodic:
+                        subprocess.run(["import", "-window", "root",
+                                        str(out/f"screen-{len(result['screen_observations']):04d}.png")],
+                                       check=True, timeout=5)
+                    next_snapshot = (math.floor(elapsed/args.snapshot_every)+1)*args.snapshot_every
                 if color and color != previous:
                     result["heartbeat"].append({"seconds": round(time.monotonic()-start, 3), "color": color})
                     previous = color
@@ -222,6 +300,9 @@ def main():
     p.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
     p.add_argument("--rom", type=Path, help="Optional user-supplied SNES ROM (observation only)")
     p.add_argument("--capture", action="store_true", help="Keep the final virtual screen in the private result folder")
+    p.add_argument("--capture-periodic", action="store_true", help="Keep periodic virtual screens privately")
+    p.add_argument("--snapshot-every", type=float, default=5, help="Screen hash observation interval in host seconds")
+    p.add_argument("--events", nargs="*", default=[], metavar="SECONDS:KEY[:HOLD]", help="Schedule normal pad actions after ROM launch")
     p.add_argument("--seconds", type=float, default=16)
     p.add_argument("--min-windows", type=int, default=2)
     p.add_argument("--boot-timeout", type=float, default=40)
@@ -237,6 +318,12 @@ def main():
         if (not args.rom.is_file() or args.rom.suffix.lower() not in (".sfc", ".smc")
                 or not 32768 <= args.rom.stat().st_size <= 16*1024*1024):
             p.error("provide a local SNES .sfc/.smc ROM (32 KiB–16 MiB)")
+    if not math.isfinite(args.seconds) or not math.isfinite(args.snapshot_every) or not 1 <= args.snapshot_every <= 300:
+        p.error("finite duration and snapshot interval of 1–300 seconds required")
+    try:
+        args.input_events = parse_events(args.events, args.seconds)
+    except ValueError as exc:
+        p.error(str(exc))
     if args.seconds < 5 or args.min_windows < 1 or len(set(args.variants)) != len(args.variants):
         p.error("invalid duration, diagnostic minimum or repeated variants")
     for v in args.variants:

@@ -37,6 +37,14 @@ class LabTests(unittest.TestCase):
         self.assertIsNone(lab.dominant(bytes([255,255,255])*640))
         self.assertIsNone(lab.dominant(bytes([0,180,0,0,0,180])*320))
 
+    def test_events(self):
+        ev = lab.parse_events(["0:Return", "2:k:0.2", "4:Down"], 6)
+        self.assertEqual(ev[0], {"at": 0.0, "key": "Return", "hold": .12})
+        self.assertEqual(ev[1]["hold"], .2)
+        for bad in (["nan:k"], ["0:Escape"], ["4:k:3"], ["2:k", "2.1:l"], ["1:k:inf"], ["2"], ["2:k", "1:l"]):
+            with self.assertRaises(ValueError):
+                lab.parse_events(bad, 6)
+
     def test_parser(self):
         p = lab.parse_log("""
 [    4.0000] MainLoopInit OK
@@ -48,6 +56,10 @@ class LabTests(unittest.TestCase):
 [    7.0002] [ps2-audio-queue] capacity/min/max=4096/24/2000
 [    7.0003] [ps2-audio-rpc] session=1 submitted/accepted=4000/3900 zero/partial=1/2 stats/service=3/4 flight/pending=100/1 rebuffer/count-active=3/0
 [    7.0004] [ps2-cadence] session=1 host-hz=60 intervals=120 avg/max/tail=4915200/5300000/100 over105/150=1/0
+[    7.0005] [snes-core-state] cpu pc/p/e/signal=C0063F/25/0/04 spc pc/psw=0003/0C
+[    7.0006] [snes-cpu-state] f=120 pc=C0063F a/x/y/s/dp=1234/0000/0001/01ff/2100 db=00 p/e=25/0 signal=04 irq-delay=0 nmi-delay=0
+[    7.0007] [snes-apu-state] f=120 pc=0003 a/x/y/sp/psw=01/02/03/EF/0C cycles=-2 rom=0
+[    7.0008] [snes-apu-ports] f=120 cpu-to-spc=01/02/03/04 spc-to-cpu=05/06/07/08
 [    8.0000] [ps2-frame] incomplete line
 """)
         self.assertTrue(p["boot"])
@@ -56,6 +68,11 @@ class LabTests(unittest.TestCase):
         self.assertEqual(p["core"][0]["frame"], 120)
         self.assertAlmostEqual(p["core"][0]["core_ms"], 12.472669813)
         self.assertEqual(p["perf"][0]["mix"], 16)
+        self.assertEqual(p["core_states"][0]["frame"], 120)
+        self.assertEqual(p["core_states"][0]["spc_pc"], "0003")
+        self.assertEqual(p["cpu_detail"][0]["dp"], "2100")
+        self.assertEqual(p["apu_detail"][0]["cycles"], -2)
+        self.assertEqual(p["apu_ports"][0]["spc_to_cpu"], ["05","06","07","08"])
         self.assertAlmostEqual(p["frames"][0]["guest_work_ms"], 1000/150)
         self.assertEqual(p["audio"][0]["underruns"], 3)
         self.assertEqual(p["audio"][0]["silent"], 512)

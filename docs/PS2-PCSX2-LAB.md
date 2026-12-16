@@ -106,3 +106,32 @@ silenciosos, backpressure ou missed refills nas janelas dos Diags.
 O Release ficou ativo alternando as cores da fixture; não comprova que
 Star Fox ou outras ROMs comerciais estejam corrigidas, nem que o áudio
 esteja perfeito em um console real.
+
+## Reproduzir uma cena com controle virtual
+
+Para sair de uma abertura ou navegar até uma cena específica, o runner
+aceita ações agendadas relativamente ao início da observação da ROM:
+
+```sh
+# Acrescentar ao comando do runner acima:
+--rom /dados/meu-jogo.sfc --variants diag1 --seconds 36 \
+--events 5:Return 11:Return 17:Return 21:k \
+--snapshot-every 3 --capture-periodic --capture
+```
+
+Os nomes são as teclas do preset (Return = Start, k = Cross, l = Circle,
+setas = direcional). Cada ação aceita duração opcional em segundos,
+por exemplo `11:Return:0.2`. O JSON registra o instante agendado e o
+instante observado das ações que foram executadas. Os eventos são em
+tempo do host, não em frames SNES: para reprodução frame a frame,
+use o movie de controles do ROM Lab portátil.
+
+O JSON inclui hashes periódicos da amostra central da tela e a maior
+duração observada sem mudança dessa amostra. Uma tela estática por si
+só não indica travamento (por exemplo, tela de título ou menu).
+Quando disponíveis, também inclui PC/estado do 65816 e SPC700 e as
+portas entre ambos. A combinação de imagem, PC e portas é útil para
+distinguir espera lógica de lentidão. As capturas são opcionais e
+devem permanecer privadas.
+
+Consulte [o diagnóstico da matriz de três jogos](PCSX2-GAME-DIAGNOSTICS-2026-12-15.md).
