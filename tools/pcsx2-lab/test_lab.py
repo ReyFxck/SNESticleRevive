@@ -4,11 +4,13 @@ from pathlib import Path
 import struct
 import sys
 import unittest
+import copy
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import pcsx2_lab as lab
 import make_audio_rom as fixture
+import compare as ab
 
 class LabTests(unittest.TestCase):
     def test_rom(self):
@@ -45,10 +47,36 @@ class LabTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lab.parse_events(bad, 6)
 
+    def test_compare(self):
+        a = {"variant":"diag1", "rom_sha256":"private", "workload":"external", "status":"observed-frame-progress",
+             "core":[{"frame":f,"core_ms":10,"video":"ntsc","budget":1,"host_target":60} for f in (120,240,360,480)],
+             "core_states":[{"frame":f,"cpu_pc":"008000","wall_timestamp":1} for f in (120,240,360)],
+             "gs_pixels":[{"frame":240,"mismatch":0,"samples":10}],
+             "video_counts":[{"frame":240,"skipped":0}],
+             "audio":[{"frame":240,"underruns":2}]}
+        b=copy.deepcopy(a)
+        b["core"][1]["core_ms"]=9
+        b["core_states"][1]["wall_timestamp"]=2
+        b["core_states"][2]["cpu_pc"]="008001"
+        result=ab.compare(a,b)
+        self.assertEqual(result["common_frames"],[240,360,480])
+        self.assertEqual(result["sampled_state_match_frames"],[240])
+        self.assertEqual(result["sampled_state_differ_frames"],[360])
+        self.assertEqual(result["sampled_state_unavailable_frames"],[480])
+        self.assertEqual(result["metrics_state_matched"]["core_ms"]["delta_pct"],-10)
+        self.assertIsNone(result["metrics_common"]["copy_cycles"])
+        self.assertEqual(result["samples"]["candidate"],10)
+        self.assertEqual(result["audio_end"]["frame"],240)
+        self.assertNotIn("private",str(result))
+        b["rom_sha256"]="different"
+        with self.assertRaises(ValueError): ab.compare(a,b)
+
     def test_parser(self):
         p = lab.parse_log("""
 [    4.0000] MainLoopInit OK
 [    5.0000] [rom] file='audio-lab.sfc' bytes=32768 crc32=1234ABCD title='REVIVE AUDIO LAB' mapper='LoROM'
+[    6.9990] [snes-gs] frames/lines=120/26880 avgcyc sync/copy/kick=16/7311/6 avg-copy-bytes=1024
+[    6.9990] [snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=6720/0/9/1/2 lut-repairs=0
 [    7.0000] [snes-frame] f=120 rom-video=ntsc host-target=60 budget=4915200 cycles min/avg/max=3000000/3678340/3800000 slow=0 threshold=105% capacity=80.1 fps
 [    7.0000] [snes-perf] diag=general f=120 avg=3678340 capacity=80.1 fps peak=101% cpu=60% ppu=16% sa1=0% gsu=0% apu=2% mix=16% mdma=0% hdma=0%
 [    7.0000] [ps2-frame] session=1 input=120 host-hz=60 display-frames=120 count avg loop/prep/submit/flip=4915200/200/300/2949120 work min/avg/max=100/1966080/2100000
@@ -60,8 +88,6 @@ class LabTests(unittest.TestCase):
 [    7.0004] [snes-bg-depth] chrrows 2bpp/4bpp/8bpp=13200/0/0
 [    7.0004] [snes-ppu-stage] schema=snesdiag-v1 pct sync/info/off/map/chr/main/sub/cmath=30/0/0/2/8/2/0/0
 [    7.0004] [snes-video] rendered/skipped=120/0
-[    7.0004] [snes-gs] frames/lines=120/26880 avgcyc sync/copy/kick=16/7311/6 avg-copy-bytes=1024
-[    7.0004] [snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=6720/0/9/1/2 lut-repairs=0
 [    7.0004] [snes-gs-mmi-math] self-test=pass vectors=4096
 [    7.0004] [ps2-cadence] session=1 host-hz=60 intervals=120 avg/max/tail=4915200/5300000/100 over105/150=1/0
 [    7.0005] [snes-core-state] cpu pc/p/e/signal=C0063F/25/0/04 spc pc/psw=0003/0C
@@ -96,6 +122,7 @@ class LabTests(unittest.TestCase):
         self.assertEqual(p["gs_stage"][0]["copy_cycles"], 7311)
         self.assertEqual(p["gs_stage"][0]["frame"], 120)
         self.assertEqual(p["gs_pixels"][0]["samples"], 6720)
+        self.assertEqual(p["gs_pixels"][0]["frame"], 120)
         self.assertEqual(p["gs_pixels"][0]["mismatch"], 0)
         self.assertEqual(p["gs_mmi"][0]["status"], "pass")
         self.assertEqual(p["gs_mmi"][0]["vectors"], 4096)

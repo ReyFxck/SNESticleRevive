@@ -135,3 +135,23 @@ distinguir espera lógica de lentidão. As capturas são opcionais e
 devem permanecer privadas.
 
 Consulte [o diagnóstico da matriz de três jogos](PCSX2-GAME-DIAGNOSTICS-2026-12-15.md).
+
+## Comparação A/B por janela e checkpoint
+
+```sh
+python3 tools/pcsx2-lab/compare.py /dados/base/summary.json \
+  /dados/candidate/summary.json --variant diag1 --first-frame 240
+```
+
+O comparador recusa ROM/variante/carga, cadência regional e roteiros de
+input diferentes. Mostra medianas para janelas comuns e, separadamente,
+para janelas cujos checkpoints amostrados de CPU/APU coincidem. Não
+confundir essa igualdade amostrada com hash integral do estado, nem
+cadência reportada no guest com FPS de um console físico. Input em tempo
+do host continua sujeito a diferenças de cena; não usar janelas com
+checkpoints divergentes para afirmar ganhos determinados. O relatório
+agregado omite caminhos, hashes de ROM, registradores e capturas. Campos
+sem medições ficam nulos, não zero. Os contadores de áudio são cumulativos
+até a última janela comum; GS e skips são somados por janela. Os contadores
+GS são emitidos antes de `snes-frame`, portanto pertencem ao próximo
+checkpoint, não ao anterior.

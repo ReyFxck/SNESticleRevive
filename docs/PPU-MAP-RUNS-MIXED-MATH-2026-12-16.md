@@ -34,3 +34,21 @@ matched 12,600 deterministic frames against baseline (3,600 each of
 Star Fox, EarthBound and Tales; 1,800 Tales name route). Local timings
 are not representative of the PS2 EE. Native A/B follows the packed
 ELFs from CI; no speedup is claimed before the matching tests.
+
+## Native check and correction
+
+Native Diag1 candidate `bc25790` was not accepted as an optimization.
+The exact frame-960..1440 EarthBound intro comparison has five matching
+sampled CPU/APU checkpoints; median core cost rose from 18.352 to 19.510
+ms (+6.31%), and GS copy cycles/line from 7311 to 7592 (+3.84%). Guest
+cadence stayed 29.97 FPS, with no skipped frames or sampled RGB mismatch.
+Star Fox frame-240..840 matched six checkpoints with 21.624 -> 21.622
+ms core (effectively unchanged). These are PCSX2 EE guest counter results,
+not physical PS2 tests. The synthetic host mixed-mask microbenchmark had
+shown a speedup but not translated to the target.
+
+The partial math specialization and additional normal sub-fetch gate
+are removed from the follow-up build. Preserve the bounded map reads,
+all new test coverage and the improved A/B runner. This isolates the
+conservative tilemap work and the original GS/renderer hot-path layout;
+retest native scenes before calling the corrected variant a speedup.

@@ -53,6 +53,7 @@ def parse_log(log):
     states, cpu_detail, apu_detail, apu_ports = [], [], [], []
     audio_rate, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], []
     gs_stage, gs_pixels, gs_mmi = [], [], []
+    gs_pending = []
     for line in log.splitlines():
         stamp = STAMP.match(line)
         t = float(stamp[1]) if stamp else None
@@ -64,6 +65,11 @@ def parse_log(log):
                          "avg_cycles": int(avg), "max_cycles": int(high),
                          "slow": int(slow), "capacity_fps": float(cap),
                          "core_ms": int(avg)*1000/CLOCK_HZ, "wall_timestamp": t})
+            # GS EndRender reports its just-finished window before the
+            # corresponding snes-frame record, not after the previous one.
+            for record in gs_pending:
+                record["frame"] = int(f)
+            gs_pending.clear()
         m = PERF.search(line)
         if m:
             name, f, avg, cap, *pct = m.groups()
@@ -115,7 +121,11 @@ def parse_log(log):
             if match:
                 record = dict(zip(keys.split(), map(int, match.groups())))
                 record["wall_timestamp"] = t
-                record["frame"] = core[-1]["frame"] if core else None
+                if bucket is gs_stage or bucket is gs_pixels:
+                    record["frame"] = None
+                    gs_pending.append(record)
+                else:
+                    record["frame"] = core[-1]["frame"] if core else None
                 if bucket is frames:
                     record["guest_work_ms"] = record["avg_work"] * 1000 / CLOCK_HZ
                     record["guest_loop_ms"] = record["loop"] * 1000 / CLOCK_HZ
