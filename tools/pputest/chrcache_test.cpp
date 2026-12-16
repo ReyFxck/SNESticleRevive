@@ -30,6 +30,7 @@ static void CheckRanges()
     static Uint8 expected4[SNPPU_CHR4_TILE_COUNT];
 #if SNPPU_BG_CHR_CACHE
     static Uint8 expected2[SNPPU_CHR2_TILE_COUNT];
+    static Uint8 expected8[SNPPU_CHR8_TILE_COUNT];
 #endif
     for (unsigned pass = 0; pass < 4096; ++pass)
     {
@@ -40,6 +41,8 @@ static void CheckRanges()
 #if SNPPU_BG_CHR_CACHE
         for (auto &v : g_Cache.uValid2) v = (Uint8)next();
         memcpy(expected2, g_Cache.uValid2, sizeof(expected2));
+        for (auto &v : g_Cache.uValid8) v = (Uint8)next();
+        memcpy(expected8, g_Cache.uValid8, sizeof(expected8));
 #endif
         for (Uint32 i = 0; i < n; ++i)
         {
@@ -48,12 +51,14 @@ static void CheckRanges()
             expected4[address >> 4] &= mask;
 #if SNPPU_BG_CHR_CACHE
             expected2[address >> 3] &= mask;
+            expected8[address >> 5] &= mask;
 #endif
         }
         SnesPPUChrCacheInvalidateRange(&g_Cache, start, n);
         Check("4bpp exact range", memcmp(expected4,g_Cache.uValid4,sizeof(expected4)) == 0, TRUE);
 #if SNPPU_BG_CHR_CACHE
         Check("2bpp exact range", memcmp(expected2,g_Cache.uValid2,sizeof(expected2)) == 0, TRUE);
+        Check("8bpp exact range", memcmp(expected8,g_Cache.uValid8,sizeof(expected8)) == 0, TRUE);
 #endif
     }
     puts("CHR invalidation: 4096 exact row-mask ranges");
@@ -69,7 +74,7 @@ int main()
 
 	std::memset(&g_Cache, 0, sizeof(g_Cache));
 #if SNPPU_BG_CHR_CACHE
-	Check("shared CHR cache bytes", sizeof(g_Cache), 448512);
+	Check("shared CHR cache bytes", sizeof(g_Cache), 448512 + SNPPU_CHR8_CACHE_BYTES);
 #else
 	Check("OBJ-only CHR cache bytes", sizeof(g_Cache), 149504);
 #endif
@@ -143,7 +148,7 @@ int main()
 		0x8000, &nInvalidated2, &nInvalidated4);
 #if SNPPU_BG_CHR_CACHE
 	Check("full clear slot coverage", nInvalidated,
-		SNPPU_CHR2_TILE_COUNT + SNPPU_CHR4_TILE_COUNT);
+		SNPPU_CHR2_TILE_COUNT + SNPPU_CHR4_TILE_COUNT + SNPPU_CHR8_TILE_COUNT);
 	Check("full clear 2bpp count", nInvalidated2, SNPPU_CHR2_TILE_COUNT);
 	Check("full clear 4bpp count", nInvalidated4, SNPPU_CHR4_TILE_COUNT);
 	Check("full clear 2bpp", SnesPPUChrCacheLookup2(&g_Cache,
@@ -158,7 +163,19 @@ int main()
 	Check("full clear 4bpp", SnesPPUChrCacheLookup4(&g_Cache,
 		0x2222, FALSE, &uData, &uOpaque), FALSE);
 
-	CheckRanges();
+	#if SNPPU_BG_CHR_CACHE
+    for(unsigned plane=0; plane<4; ++plane) {
+        SnesPPUChrCacheStore8(&g_Cache,0x2003,0x0807060504030201ULL,0x96);
+        SnesPPUChrCacheStore8(&g_Cache,0x2004,0x22,0x02);
+        Check("8bpp flip hit",SnesPPUChrCacheLookup8(&g_Cache,0x2003,TRUE,&uData,&uOpaque),TRUE);
+        Check("8bpp flip pixels",uData,0x0102030405060708ULL);
+        Check("8bpp flip mask",uOpaque,0x69);
+        SnesPPUChrCacheInvalidateRange(&g_Cache,0x2003+8*plane,1);
+        Check("8bpp each plane invalidates row",SnesPPUChrCacheLookup8(&g_Cache,0x2003,FALSE,&uData,&uOpaque),FALSE);
+        Check("8bpp unrelated row stays",SnesPPUChrCacheLookup8(&g_Cache,0x2004,FALSE,&uData,&uOpaque),TRUE);
+    }
+#endif
+    CheckRanges();
 	std::puts(g_Failures ? "FAIL" : "PASS");
 	return g_Failures ? 1 : 0;
 }

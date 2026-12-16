@@ -38,6 +38,26 @@ _INLINE void SNGSUStoreCompleteWords(Uint8 *dst, Uint32 count, Uint16 value)
     {
         const Uint32 pair = (Uint32)value | ((Uint32)value << 16);
         const Uint64 quad = (Uint64)pair | ((Uint64)pair << 32);
+        // A long run that starts at an odd word offset can still use wide
+        // stores after a short scalar prefix. Never align down or write
+        // beyond count: the caller excluded the final pending-byte latch.
+#if SNGSU_MMI_STORE && CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+        const unsigned align = 16;
+        const unsigned threshold = 16;
+#else
+        const unsigned align = 8;
+        const unsigned threshold = 8;
+#endif
+        if (count >= threshold)
+        {
+            unsigned head = ((align - ((uintptr_t)dst & (align - 1))) & (align - 1)) >> 1;
+            count -= head;
+            while (head--)
+            {
+                __builtin_memcpy(__builtin_assume_aligned(dst, 2), &value, 2);
+                dst += 2;
+            }
+        }
 #if SNGSU_MMI_STORE && CODE_PLATFORM == CODE_PS2 && defined(__mips__)
         // SQ aligns down on EE, so the explicit 16-byte guard is mandatory.
         // Eat complete 8-word groups only; the tail retains scalar ordering.

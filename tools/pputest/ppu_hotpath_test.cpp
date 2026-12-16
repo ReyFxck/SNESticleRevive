@@ -185,7 +185,7 @@ static void TestCHR()
     static Uint16 vram[0x8000];
     for (unsigned i=0;i<0x8000;++i) vram[i]=(Next()%4==0)?0:(Uint16)Next();
     unsigned cases=0;
-    for (unsigned depth=2; depth<=4; depth+=2)
+    for (unsigned depth=2; depth<=8; depth*=2)
     for (unsigned run=0; run<8192; ++run) {
         const unsigned base=(Next()&7)*0x1000u;
         const unsigned scroll=Next()&7;
@@ -208,9 +208,10 @@ static void TestCHR()
                 tiles[i].uOffsetY=(scroll==0)?(Next()&7):0; }
             const SnesRenderTileT &t=tiles[i];
             const unsigned row=(base+t.uTile*depth*4+((scroll+t.uOffsetY)^((t.uFlip&2)?7:0)))&0x7fff;
-            const unsigned planes[4]={unsigned(vram[row]&255),unsigned(vram[row]>>8),unsigned(vram[(row+8)&0x7fff]&255),unsigned(vram[(row+8)&0x7fff]>>8)};
+            unsigned planes[8]={};
+            for(unsigned j=0;j<depth/2;++j) { unsigned w=vram[(row+j*8)&0x7fff]; planes[j*2]=w&255; planes[j*2+1]=w>>8; }
             Uint8 pix[8], mask=0;
-            const unsigned pal=(t.uPal&7)*(1u<<depth)+(depth==2?palBase*32:0);
+            const unsigned pal=depth==8?0:(t.uPal&7)*(1u<<depth)+(depth==2?palBase*32:0);
             for (unsigned x=0;x<8;++x) {
                 unsigned color=0, bit=(t.uFlip&1)?x:7-x;
                 for (unsigned p=0;p<depth;++p) color|=((planes[p]>>bit)&1)<<p;
@@ -218,10 +219,11 @@ static void TestCHR()
                 pix[x]=(Uint8)(pal|color);
             }
             expectedMask[i]=mask; expectedMask[48+i]=(t.uPal&8)?mask:0;
-            if(mask) std::memcpy(expected+i*8,pix,8);
+            if(mask || depth==8) std::memcpy(expected+i*8,pix,8);
         }
         if(depth==2) _FetchCHR2_64(vram,base,tiles,count,scroll,data,masks,_SnesPPU_Tile2PalLookup64[palBase]);
-        else _FetchCHR4_64(vram,base,tiles,count,scroll,data,masks);
+        else if(depth==4) _FetchCHR4_64(vram,base,tiles,count,scroll,data,masks);
+        else _FetchCHR8_64(vram,base,tiles,count,scroll,data,masks);
         Check(!std::memcmp(data,expected,sizeof(data)),"CHR palette/pixels/guards");
         Check(!std::memcmp(masks,expectedMask,sizeof(masks)),"CHR opacity/priority/guards");
         ++cases;

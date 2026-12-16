@@ -774,7 +774,7 @@ Int32 SNSPCExecute_C(SNSpcT *pCpu)
 		break;
 
 		// MOV1 membit, C
-	SNSPC_OP(0x0ca,5)
+	SNSPC_OP(0x0ca,6)
 		SNSPC_FETCH16(t0);
 		SNSPC_MOVE(t1,t0);
 		SNSPC_GETI(t2,1);
@@ -793,7 +793,7 @@ Int32 SNSPCExecute_C(SNSpcT *pCpu)
 		}
 
 		SNSPC_WRITE8(t0,t1);
-		SNSPC_ENDOP(5)
+		SNSPC_ENDOP(6)
 
 	SNSPC_OP(0x0F, 8);
 		// BRK: stack the pre-BRK PSW, then enter break state with IRQ disabled.

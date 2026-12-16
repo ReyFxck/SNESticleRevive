@@ -19,18 +19,21 @@
 #endif
 
 /*
- * Cache fisico de CHR 2bpp/4bpp compartilhado por BG e OBJ.
+ * Cache fisico de CHR 2bpp/4bpp/8bpp compartilhado por BG e OBJ.
  *
  * O cache e indexado pela posicao fisica na VRAM, nao pelo numero logico do
  * tilemap. Isso permite reutilizar a mesma linha entre BGs, paletas e fases
  * hires sem confundir BGNBA. Escritas em $2118/$2119 invalidam diretamente
- * os tiles 2bpp e 4bpp fisicos afetados.
+ * os tiles fisicos afetados.
  */
 
 #define SNPPU_CHR2_TILE_WORDS 8u
 #define SNPPU_CHR2_TILE_COUNT 4096u
 #define SNPPU_CHR4_TILE_WORDS 16u
 #define SNPPU_CHR4_TILE_COUNT 2048u
+#define SNPPU_CHR8_TILE_WORDS 32u
+#define SNPPU_CHR8_TILE_COUNT 1024u
+#define SNPPU_CHR8_CACHE_BYTES 74752u
 #define SNPPU_VRAM_WORD_MASK  0x7FFFu
 #define SNPPU_CHR2_CACHE_BYTES 299008u
 #define SNPPU_CHR4_CACHE_BYTES 149504u
@@ -44,6 +47,9 @@ struct SnesPPUChrCacheT
 	Uint64 uData2[SNPPU_CHR2_TILE_COUNT][8];
 	Uint8  uOpaque2[SNPPU_CHR2_TILE_COUNT][8];
 	Uint8  uValid2[SNPPU_CHR2_TILE_COUNT];
+	Uint64 uData8[SNPPU_CHR8_TILE_COUNT][8];
+	Uint8 uOpaque8[SNPPU_CHR8_TILE_COUNT][8];
+	Uint8 uValid8[SNPPU_CHR8_TILE_COUNT];
 #endif
 
 #if SNPPU_BG_CHR_CACHE || SNPPU_OBJ_CACHE
@@ -112,6 +118,42 @@ _INLINE void SnesPPUChrCacheStore2(SnesPPUChrCacheT *pCache,
 	pCache->uOpaque2[uTile][uRow] = (Uint8)uOpaque;
 	pCache->uValid2[uTile] |= (Uint8)(1u << uRow);
 }
+_INLINE Bool SnesPPUChrCacheLookup8(const SnesPPUChrCacheT *pCache,
+	Uint32 uRowAddress, Bool bHFlip, Uint64 *pData, Uint32 *pOpaque)
+{
+	Uint32 uAddress = uRowAddress & SNPPU_VRAM_WORD_MASK;
+	Uint32 uTile = uAddress >> 5;
+	Uint32 uRow = uAddress & 7u;
+
+	if (!(pCache->uValid8[uTile] & (1u << uRow)))
+		return FALSE;
+
+	Uint32 uOpaque = pCache->uOpaque8[uTile][uRow];
+	*pOpaque = uOpaque;
+	/* A transparent decoded row is necessarily all color-zero pixels. Avoid
+	   the 64-bit data load and byte reversal for this common case. */
+	if (!uOpaque)
+	{
+		*pData = 0;
+		return TRUE;
+	}
+	*pData = pCache->uData8[uTile][uRow];
+	if (bHFlip)
+		SnesPPUChrCacheFlipRow(pData, pOpaque);
+	return TRUE;
+}
+
+_INLINE void SnesPPUChrCacheStore8(SnesPPUChrCacheT *pCache,
+	Uint32 uRowAddress, Uint64 uData, Uint32 uOpaque)
+{
+	Uint32 uAddress = uRowAddress & SNPPU_VRAM_WORD_MASK;
+	Uint32 uTile = uAddress >> 5;
+	Uint32 uRow = uAddress & 7u;
+
+	pCache->uData8[uTile][uRow] = uData;
+	pCache->uOpaque8[uTile][uRow] = (Uint8)uOpaque;
+	pCache->uValid8[uTile] |= (Uint8)(1u << uRow);
+}
 #endif
 
 #if SNPPU_BG_CHR_CACHE || SNPPU_OBJ_CACHE
@@ -155,6 +197,7 @@ _INLINE void SnesPPUChrCacheInvalidateAll(SnesPPUChrCacheT *pCache)
 {
 #if SNPPU_BG_CHR_CACHE
 	memset(pCache->uValid2, 0, sizeof(pCache->uValid2));
+	memset(pCache->uValid8, 0, sizeof(pCache->uValid8));
 #endif
 #if SNPPU_BG_CHR_CACHE || SNPPU_OBJ_CACHE
 	memset(pCache->uValid4, 0, sizeof(pCache->uValid4));
@@ -163,15 +206,17 @@ _INLINE void SnesPPUChrCacheInvalidateAll(SnesPPUChrCacheT *pCache)
 
 _INLINE Uint32 SnesPPUChrCacheInvalidateRangeDetailed(
 	SnesPPUChrCacheT *pCache, Uint32 uWordAddress, Uint32 nWords,
-	Uint32 *pInvalidated2, Uint32 *pInvalidated4)
+	Uint32 *pInvalidated2, Uint32 *pInvalidated4, Uint32 *pInvalidated8 = 0)
 {
 	Uint32 nValid2 = 0;
 	Uint32 nValid4 = 0;
+	Uint32 nValid8 = 0;
 	Uint32 uStart;
 	Uint32 nRemain;
 
 	if (pInvalidated2) *pInvalidated2 = 0;
 	if (pInvalidated4) *pInvalidated4 = 0;
+	if (pInvalidated8) *pInvalidated8 = 0;
 	if (!nWords)
 		return 0;
 
@@ -180,17 +225,19 @@ _INLINE Uint32 SnesPPUChrCacheInvalidateRangeDetailed(
 		SnesPPUChrCacheInvalidateAll(pCache);
 #if SNPPU_BG_CHR_CACHE
 		nValid2 = SNPPU_CHR2_TILE_COUNT;
+		nValid8 = SNPPU_CHR8_TILE_COUNT;
 #endif
 #if SNPPU_BG_CHR_CACHE || SNPPU_OBJ_CACHE
 		nValid4 = SNPPU_CHR4_TILE_COUNT;
 #endif
 		if (pInvalidated2) *pInvalidated2 = nValid2;
 		if (pInvalidated4) *pInvalidated4 = nValid4;
-		return nValid2 + nValid4;
+		if (pInvalidated8) *pInvalidated8 = nValid8;
+		return nValid2 + nValid4 + nValid8;
 	}
 
     // Each decoded row depends on one word in a 2bpp tile, or two
-    // words eight apart in a 4bpp tile. Preserve other rows on partial
+    // words eight apart in 4bpp (four in 8bpp). Preserve other rows on partial
     // writes: the validity byte already has one bit per row.
     if (nWords == 1)
     {
@@ -200,6 +247,9 @@ _INLINE Uint32 SnesPPUChrCacheInvalidateRangeDetailed(
         Uint8 &valid2 = pCache->uValid2[address >> 3];
         nValid2 = (valid2 & bit) != 0;
         valid2 &= (Uint8)~bit;
+        Uint8 &valid8 = pCache->uValid8[address >> 5];
+        nValid8 = (valid8 & bit) != 0;
+        valid8 &= (Uint8)~bit;
 #endif
 #if SNPPU_BG_CHR_CACHE || SNPPU_OBJ_CACHE
         Uint8 &valid4 = pCache->uValid4[address >> 4];
@@ -220,6 +270,22 @@ _INLINE Uint32 SnesPPUChrCacheInvalidateRangeDetailed(
             const Uint8 mask = (Uint8)(((1u << step) - 1u) << (address & 7u));
             Uint8 &valid = pCache->uValid2[address >> 3];
             if (valid & mask) { valid &= (Uint8)~mask; ++nValid2; }
+            uStart = address + step;
+            nRemain -= step;
+        }
+        // All four bitplane pairs of an 8bpp tile share the same eight rows.
+        uStart = uWordAddress;
+        nRemain = nWords;
+        while (nRemain)
+        {
+            const Uint32 address = uStart & SNPPU_VRAM_WORD_MASK;
+            Uint32 step = 32u - (address & 31u);
+            if (step > nRemain) step = nRemain;
+            const Uint32 bits = step >= 8u ? 0xffu :
+                ((1u << step) - 1u) << (address & 7u);
+            const Uint8 mask = (Uint8)(bits | (bits >> 8));
+            Uint8 &valid = pCache->uValid8[address >> 5];
+            if (valid & mask) { valid &= (Uint8)~mask; ++nValid8; }
             uStart = address + step;
             nRemain -= step;
         }
@@ -246,7 +312,8 @@ _INLINE Uint32 SnesPPUChrCacheInvalidateRangeDetailed(
 
 	if (pInvalidated2) *pInvalidated2 = nValid2;
 	if (pInvalidated4) *pInvalidated4 = nValid4;
-	return nValid2 + nValid4;
+	if (pInvalidated8) *pInvalidated8 = nValid8;
+	return nValid2 + nValid4 + nValid8;
 }
 
 _INLINE Uint32 SnesPPUChrCacheInvalidateRange(SnesPPUChrCacheT *pCache,

@@ -432,14 +432,15 @@ void SnesPPUInvalidateChrCache(Uint32 uWordAddress, Uint32 nWords)
 #if SNPPU_OBJ_CACHE || SNPPU_BG_CHR_CACHE
 	Uint32 nInvalidated2 = 0;
 	Uint32 nInvalidated4 = 0;
+	Uint32 nInvalidated8 = 0;
 	SnesPPUChrCacheInvalidateRangeDetailed(&_SnesPPU_ChrCache,
-		uWordAddress, nWords, &nInvalidated2, &nInvalidated4);
+		uWordAddress, nWords, &nInvalidated2, &nInvalidated4, &nInvalidated8);
 #if SNDBG_LOG
 #if SNPPU_OBJ_CACHE
 	g_DbgObjCacheInvalidations += nInvalidated4;
 #endif
 #if SNPPU_BG_CHR_CACHE
-	g_DbgBGChrCacheInvalidations += nInvalidated2 + nInvalidated4;
+	g_DbgBGChrCacheInvalidations += nInvalidated2 + nInvalidated4 + nInvalidated8;
 #endif
 #endif
 #endif
@@ -1513,70 +1514,75 @@ static void _FetchCHR4Hires_64(
 	}
 }
 
+/* A physical 8bpp row consists of four bitplane pairs, 8 words apart.
+   Cache canonical decoded bytes, excluding the tilemap priority and flip.
+   Mode 3/4 often reuse rows across horizontal/vertical scroll and BGs. */
 static void _FetchCHR8_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
 {
-	SNPPUBg8FlipT *pFlip;
-
-	PROF_ENTER("_FetchCHR8_64");
-
-	while (nTiles > 0)
-	{
-		SnesPPUTile8T *pTile8;
-		Uint32 uTileAddr;
-		Uint32 uPlane0, uPlane1, uPlane2, uPlane3;
-		Uint32 uPlane4, uPlane5, uPlane6, uPlane7;
-		Uint64 uTile0;
-		Uint32 uMask;
-		SnesChrLookup64T *pLookup;
-		Uint8 *pHFlip;
-
-		pFlip = &_FlipTable8[pTiles->uFlip];
-
-		// calculate tile address
-		uTileAddr = (uBaseAddr + pTiles->uTile * 32) & 0x7FFF;
-
-		// get pointer to tile data (y flipped)
-		pTile8 = (SnesPPUTile8T *)(pVram + uTileAddr + ((uScrollY+pTiles->uOffsetY) ^ pFlip->uFlipXOR));
-
-		// get tile plane bits
-		uPlane0 = pTile8->uPlane01[0][0];
-		uPlane1 = pTile8->uPlane01[0][1];
-		uPlane2 = pTile8->uPlane23[0][0];
-		uPlane3 = pTile8->uPlane23[0][1];
-		uPlane4 = pTile8->uPlane45[0][0];
-		uPlane5 = pTile8->uPlane45[0][1];
-		uPlane6 = pTile8->uPlane67[0][0];
-		uPlane7 = pTile8->uPlane67[0][1];
-
-		pLookup = (SnesChrLookup64T *)pFlip->pLookup;
-		pHFlip  = pFlip->pFlipLookup;
-
-		// create mask
-		uMask = uPlane0 | uPlane1 | uPlane2 | uPlane3 | uPlane4 | uPlane5 | uPlane6 | uPlane7;
-		uMask = pHFlip[uMask];
-
-		// decode tile
-		uTile0  = (*pLookup)[uPlane0] << 0;
-		uTile0 |= (*pLookup)[uPlane1] << 1;
-		uTile0 |= (*pLookup)[uPlane2] << 2;
-		uTile0 |= (*pLookup)[uPlane3] << 3;
-		uTile0 |= (*pLookup)[uPlane4] << 4;
-		uTile0 |= (*pLookup)[uPlane5] << 5;
-		uTile0 |= (*pLookup)[uPlane6] << 6;
-		uTile0 |= (*pLookup)[uPlane7] << 7;
-
-		pMask[ 0] = uMask;
-		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
-		pMask++;
-
-		// store tile data
-		((Uint64 *)pDest)[0] = uTile0;
-
-		pDest+=8;
-		pTiles++;
-		nTiles--;
-	}
-	PROF_LEAVE("_FetchCHR8_64");
+    Uint32 previous = 0xffffffffu, previousMask = 0;
+    Uint64 previousData = 0;
+    PROF_ENTER("_FetchCHR8_64");
+    while (nTiles-- > 0)
+    {
+        const bool flip = (pTiles->uFlip & 1u) != 0;
+        const Uint32 row = (uBaseAddr + pTiles->uTile * 32u +
+            ((uScrollY + pTiles->uOffsetY) ^ ((pTiles->uFlip & 2u) ? 7u : 0u))) & 0x7fffu;
+        const Uint32 key = row | ((Uint32)flip << 15);
+        Uint64 data;
+        Uint32 opaque;
+        if (key == previous)
+        {
+            data = previousData;
+            opaque = previousMask;
+        }
+        else
+        {
+#if SNPPU_BG_CHR_CACHE
+            if (SnesPPUChrCacheLookup8(&_SnesPPU_ChrCache, row, flip, &data, &opaque))
+            {
+#if SNDBG_LOG
+                ++g_DbgBGChrCacheHits;
+#endif
+            }
+            else
+#endif
+            {
+#if SNDBG_LOG
+#if SNPPU_BG_CHR_CACHE
+                ++g_DbgBGChrCacheMisses;
+#else
+                ++g_DbgBGChrCacheBypasses;
+#endif
+#endif
+                const SnesPPUTile8T *tile = (const SnesPPUTile8T *)(pVram + row);
+                const SnesChrLookup64T *lookup = (const SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[0];
+                const unsigned p0 = tile->uPlane01[0][0], p1 = tile->uPlane01[0][1];
+                const unsigned p2 = tile->uPlane23[0][0], p3 = tile->uPlane23[0][1];
+                const unsigned p4 = tile->uPlane45[0][0], p5 = tile->uPlane45[0][1];
+                const unsigned p6 = tile->uPlane67[0][0], p7 = tile->uPlane67[0][1];
+                const unsigned planes = p0 | p1 | p2 | p3 | p4 | p5 | p6 | p7;
+                data = planes ? ((*lookup)[p0] | ((*lookup)[p1] << 1) |
+                    ((*lookup)[p2] << 2) | ((*lookup)[p3] << 3) |
+                    ((*lookup)[p4] << 4) | ((*lookup)[p5] << 5) |
+                    ((*lookup)[p6] << 6) | ((*lookup)[p7] << 7)) : 0;
+                opaque = SNPPU_BG_HFLIP_LOOKUP[1][planes];
+#if SNPPU_BG_CHR_CACHE
+                SnesPPUChrCacheStore8(&_SnesPPU_ChrCache, row, data, opaque);
+#endif
+                if (flip) SnesPPUChrCacheFlipRow(&data, &opaque);
+            }
+            previous = key;
+            previousData = data;
+            previousMask = opaque;
+        }
+        pMask[0] = (Uint8)opaque;
+        pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8u) ? (Uint8)opaque : 0;
+        ((Uint64 *)pDest)[0] = data;
+        pDest += 8;
+        ++pMask;
+        ++pTiles;
+    }
+    PROF_LEAVE("_FetchCHR8_64");
 }
 
 static void _FetchCHR_64(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo,

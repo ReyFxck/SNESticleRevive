@@ -105,6 +105,17 @@ int main()
 	cpu.Regs.rX=0xF1; cpu.Mem[0xF0]=0x9B; Run(cpu,5);
 	Check("absolute indexed wrap to I/O",cpu.Regs.rA,0x9B);
 
+	// MOV1 mem.bit,C has a six-cycle read/modify/write bus sequence.
+	Init(cpu); PutOp(cpu, 0xCA); PutBitOperand(cpu, 0x0300, 4);
+	cpu.Regs.rPSW = SNSPC_FLAG_C; cpu.Mem[0x0300] = 0x03;
+	Run(cpu, 5);
+	Check("MOV1 insufficient cycle PC", cpu.Regs.rPC, 0x0200);
+	Check("MOV1 insufficient cycle memory", cpu.Mem[0x0300], 0x03);
+	Run(cpu, 6);
+	Check("MOV1 six cycles", cpu.Cycles, 0);
+	Check("MOV1 sets memory bit", cpu.Mem[0x0300], 0x13);
+	Check("MOV1 completed PC", cpu.Regs.rPC, 0x0203);
+
 	Init(cpu); PutOp(cpu, 0xEF); Run(cpu, 3); Check("SLEEP holds PC", cpu.Regs.rPC, 0x0200);
 
 	std::printf(g_Failures ? "FAIL (%d)\n" : "PASS\n", g_Failures);
