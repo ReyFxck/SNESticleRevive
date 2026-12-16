@@ -12,6 +12,40 @@
 #include "snspcmix.h"
 #include "snspcdefs.h"
 
+#ifdef SNSPCDSP_MMI_HOST_TEST
+// Host-only leaf model: verify integration, alignment dispatch and tails.
+// The linked R5900 instructions are checked separately by check_ps2_voice.py.
+#include <cstdlib>
+static unsigned mmiMainCalls, mmiEchoCalls;
+extern "C" void SNSpcMixVoiceMMIPS2(Int32 *left, Int32 *right,
+	const Int16 *pcm, const Uint8 *env, Int32 count,
+	Int32 volumeLeft, Int32 volumeRight, Int16 *const *echo)
+{
+	if (count <= 0 || (count & 3) ||
+	    ((uintptr_t(left) | uintptr_t(right)) & 15u) ||
+	    (uintptr_t(pcm) & 7u) || (uintptr_t(env) & 3u) ||
+	    (echo && ((uintptr_t(echo[0]) | uintptr_t(echo[1])) & 7u)))
+		std::abort();
+	if (echo) ++mmiEchoCalls; else ++mmiMainCalls;
+	for (Int32 i = 0; i < count; ++i)
+	{
+		const Int32 sample = (Int32(pcm[i]) * env[i]) >> 7;
+		const Int32 volumes[2] = { volumeLeft, volumeRight };
+		Int32 *main[2] = { left, right };
+		for (int ch = 0; ch < 2; ++ch)
+		{
+			const Int32 product = sample * volumes[ch];
+			main[ch][i] = Int32(Uint32(main[ch][i]) + Uint32(product));
+			if (echo)
+			{
+				const Int32 e = echo[ch][i] + (product >> 7);
+				echo[ch][i] = e < -32768 ? -32768 : e > 32767 ? 32767 : e;
+			}
+		}
+	}
+}
+#endif
+
 class Capture : public CMixBuffer
 {
 public:
@@ -432,5 +466,9 @@ int main()
         std::printf("mixer_feedback_fixed_pitch: rate=%u hash=%016llX\n",
             (unsigned)rates[i], (unsigned long long)result);
     }
+#ifdef SNSPCDSP_MMI_HOST_TEST
+	std::printf("MMI wrapper model: main=%u echo=%u\n", mmiMainCalls, mmiEchoCalls);
+	if (!mmiMainCalls || !mmiEchoCalls) ++failures;
+#endif
 	return failures ? 1 : 0;
 }

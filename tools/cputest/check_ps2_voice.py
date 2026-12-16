@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check actual linked scalar MIPS voice mixer instructions, including delay slots.
+"""Check linked scalar and MMI MIPS voice mixer instructions, including delay slots.
 Also accepts a generic MIPS relocatable object for host development. Not a timing model.
 """
 import argparse
@@ -15,12 +15,12 @@ def signed(v, bits):
     return v - (1 << bits) if v >> (bits - 1) else v
 
 
-def read_code(path):
+def read_code(path, symbol="SNSpcMixVoicePS2"):
     syms = subprocess.check_output(['readelf', '-sW', str(path)], text=True)
     matches = [line.split() for line in syms.splitlines()
-               if line.split() and line.split()[-1] == 'SNSpcMixVoicePS2'
+               if line.split() and line.split()[-1] == symbol
                and 'FUNC' in line and 'UND' not in line]
-    assert matches, 'voice symbol missing: use unstripped ELF'
+    assert matches, f"{symbol} missing: use unstripped ELF"
     sym = matches[0]
     addr, size, section = int(sym[1], 16), int(sym[2]), int(sym[6])
     sections = subprocess.check_output(['readelf', '-SW', str(path)], text=True)
@@ -97,6 +97,184 @@ def check(code, rng, n, vl, vr):
     assert mem[0x4000] == bytes(env)
 
 
+MASK64 = (1 << 64) - 1
+MASK128 = (1 << 128) - 1
+
+
+def lanes(v, bits):
+    return [signed(v >> (i * bits), bits) for i in range(128 // bits)]
+
+
+def pack(values, bits):
+    return sum((v & ((1 << bits) - 1)) << (i * bits)
+               for i, v in enumerate(values))
+
+
+def check_mmi(code, rng, n, vl, vr, send_echo):
+    """Model the linked leaf using only permitted loads, stores and MMI ops.
+
+    The scalar oracle is independent of lane rearrangement. Poison unused
+    register halves; each memory region is exactly as long as its valid
+    samples so even an over-read into padding fails.
+    """
+    count = n if n > 0 and n % 4 == 0 else 0
+    pcm = [rng.choice([-32768, 32767, -1, 0, rng.randrange(-32768, 32768)])
+           for _ in range(count)]
+    env = [rng.choice([0, 1, 127, 128, 255, rng.randrange(256)])
+           for _ in range(count)]
+    main = [[rng.choice([-2**31, 2**31-1, rng.randrange(-2**31, 2**31)])
+             for _ in range(count)] for _ in range(2)]
+    echo = [[rng.choice([-32768, 32767, -1, 0, rng.randrange(-32768, 32768)])
+             for _ in range(count)] for _ in range(2)]
+    mem = {
+        0x1000: bytearray(struct.pack('<'+'i'*count, *main[0])),
+        0x2000: bytearray(struct.pack('<'+'i'*count, *main[1])),
+        0x3000: bytearray(struct.pack('<'+'h'*count, *pcm)),
+        0x4000: bytearray(bytes(env)),
+        0x5000: bytearray(struct.pack('<'+'h'*count, *echo[0])),
+        0x6000: bytearray(struct.pack('<'+'h'*count, *echo[1])),
+        0x7000: bytearray(struct.pack('<II', 0x5000, 0x6000)),
+    }
+    if not send_echo:
+        del mem[0x5000], mem[0x6000], mem[0x7000]
+    r = [rng.getrandbits(128) for _ in range(32)]
+    r[0] = 0
+    for reg, value in enumerate([0x1000, 0x2000, 0x3000, 0x4000,
+                                 n, vl, vr, 0x7000 if send_echo else 0], 4):
+        r[reg] = (r[reg] & ~MASK64) | (value & MASK64)
+    r[31] = (r[31] & ~MASK64) | 0x8000
+
+    def access(addr, size):
+        assert addr % size == 0, ('unaligned', hex(addr), size)
+        for base, buf in mem.items():
+            if base <= addr and addr + size <= base + len(buf):
+                return buf, addr - base
+        raise AssertionError(('out of bounds', hex(addr), size))
+
+    def scalar(reg, value):
+        if reg:
+            r[reg] = (r[reg] & ~MASK64) | (value & MASK64)
+
+    hi = lo = 0
+
+    def execute(w):
+        nonlocal hi, lo
+        op, rs, rt, rd, sh, fn = w>>26, (w>>21)&31, (w>>16)&31, (w>>11)&31, (w>>6)&31, w&63
+        imm = signed(w, 16)
+        if not w:
+            return
+        if op in (0x23, 0x37, 0x1e):  # lw, ld, lq
+            sz = {0x23: 4, 0x37: 8, 0x1e: 16}[op]
+            buf, off = access((r[rs]+imm) & 0xffffffff, sz)
+            value = int.from_bytes(buf[off:off+sz], 'little', signed=sz == 4)
+            if sz == 16:
+                r[rt] = value
+            else:
+                scalar(rt, value)
+        elif op in (0x3f, 0x1f):  # sd, sq
+            sz = 8 if op == 0x3f else 16
+            buf, off = access((r[rs]+imm) & 0xffffffff, sz)
+            buf[off:off+sz] = (r[rt] & ((1 << (8*sz))-1)).to_bytes(sz, 'little')
+        elif op == 9:
+            scalar(rt, signed(r[rs]+imm, 32))
+        elif op == 0x0c:
+            scalar(rt, r[rs] & (w & 0xffff))
+        elif op == 0x1c:
+            a, b = r[rs], r[rt]
+            sub = w & 0xfc0007ff
+            if sub == 0x70000688:  # PEXTLB
+                value = pack([x for z in zip(lanes(b,8)[:8], lanes(a,8)[:8]) for x in z], 8)
+            elif sub in (0x70000488, 0x700004a8, 0x70000588):
+                # PEXTLW, PEXTUW, PEXTLH
+                bits = 16 if sub == 0x70000588 else 32
+                start = 2 if sub == 0x700004a8 else 0
+                length = 64//bits
+                value = pack([x for z in zip(lanes(b,bits)[start:start+length],
+                                              lanes(a,bits)[start:start+length]) for x in z], bits)
+            elif sub == 0x70000709:  # PMULTH
+                p = [x*y for x,y in zip(lanes(a,16), lanes(b,16))]
+                lo = pack([p[i] for i in (0,1,4,5)], 32)
+                hi = pack([p[i] for i in (2,3,6,7)], 32)
+                value = pack([p[i] for i in (0,2,4,6)], 32)
+            elif sub == 0x70000249:
+                value = lo
+            elif sub == 0x70000209:
+                value = hi
+            elif sub == 0x70000389:
+                value = ((a & MASK64) << 64) | (b & MASK64)
+            elif sub == 0x70000309:  # PMULTW, two signed even words -> two dwords
+                aa, bb = lanes(a,32), lanes(b,32)
+                value = pack([aa[i]*bb[i] for i in (0,2)], 64)
+                lo = pack([signed(aa[i]*bb[i],32) for i in (0,2)],64)
+                hi = pack([(aa[i]*bb[i])>>32 for i in (0,2)],64)
+            elif sub in (0x700004c8, 0x700005c8):  # PPACW, PPACH
+                bits = 32 if sub == 0x700004c8 else 16
+                value = pack(lanes(b,bits*2)+lanes(a,bits*2), bits)
+            elif sub == 0x70000008:  # PADDW
+                value = pack([x+y for x,y in zip(lanes(a,32),lanes(b,32))],32)
+            elif sub in (0x700000e8, 0x700000c8):
+                f = min if sub == 0x700000e8 else max
+                value = pack([f(x,y) for x,y in zip(lanes(a,32),lanes(b,32))],32)
+            elif sub == 0x700004e9:  # PNOR
+                value = ~(a|b) & MASK128
+            elif fn in (0x37, 0x3c, 0x3e, 0x3f):
+                bits = 16 if fn == 0x37 else 32
+                values = lanes(b,bits)
+                value = pack([x<<sh if fn == 0x3c else
+                              (x & 0xffffffff)>>sh if fn == 0x3e else
+                              x>>sh for x in values],bits)
+            else:
+                raise AssertionError(('unexpected MMI', hex(w), hex(sub)))
+            if rd:
+                r[rd] = value
+        else:
+            raise AssertionError(('unexpected instruction', hex(w)))
+        r[0] = 0
+
+    pc = 0
+    steps = 0
+    while pc != 0x8000//4:
+        assert 0 <= pc < len(code) and steps < 200000
+        steps += 1
+        w = code[pc]
+        op, rs, rt = w>>26, (w>>21)&31, (w>>16)&31
+        if op in (4, 5, 6, 7) or (op == 0 and w&63 == 8):
+            a, b = signed(r[rs],64), signed(r[rt],64)
+            if op == 0:
+                dest = (r[rs]&0xffffffff)//4
+            else:
+                taken = {4:a==b, 5:a!=b, 6:a<=0, 7:a>0}[op]
+                dest = pc+1+signed(w,16) if taken else pc+2
+            execute(code[pc+1])
+            steps += 1
+            pc = dest
+        else:
+            execute(w)
+            pc += 1
+
+    for i, volume in enumerate((vl,vr)):
+        products = [((p*e)>>7)*volume for p,e in zip(pcm,env)]
+        expected = [signed(a+b,32) for a,b in zip(main[i],products)]
+        assert mem[0x1000+i*0x1000] == struct.pack('<'+'i'*count,*expected), ('main PCM', i,n,vl,vr)
+        if send_echo:
+            expected_echo = [max(-32768,min(32767,a+(b>>7))) for a,b in zip(echo[i],products)]
+            assert mem[0x5000+i*0x1000] == struct.pack('<'+'h'*count,*expected_echo), ('echo PCM', i,n,vl,vr)
+    assert mem[0x3000] == struct.pack('<'+'h'*count,*pcm)
+    assert mem[0x4000] == bytes(env)
+    if send_echo:
+        assert mem[0x7000] == struct.pack('<II',0x5000,0x6000)
+    return steps
+
+
+def test_mmi(code):
+    rng = random.Random(5900)
+    for i in range(4096):
+        check_mmi(code, rng, rng.choice([-4,-1,0,1,3,4,8,12,16,64,68,128]),
+                  rng.choice([-128,-1,0,1,127,rng.randrange(-128,128)]),
+                  rng.choice([-128,-1,0,1,127,rng.randrange(-128,128)]), bool(i&1))
+    print('PS2 MMI voice instruction model: PASS (4096 cases; main/echo PCM, overflow, saturation, exact bounds)')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('elf', type=Path)
@@ -107,3 +285,4 @@ if __name__ == '__main__':
               rng.choice([-128,-1,0,1,127,rng.randrange(-128,128)]),
               rng.choice([-128,-1,0,1,127,rng.randrange(-128,128)]))
     print('PS2 voice instruction model: PASS (2048 cases; PCM, overflow, zero count, bounds)')
+    test_mmi(read_code(parser.parse_args().elf, 'SNSpcMixVoiceMMIPS2'))
