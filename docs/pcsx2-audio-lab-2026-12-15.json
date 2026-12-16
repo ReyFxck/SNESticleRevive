@@ -1,0 +1,91 @@
+{
+  "pcsx2": "2.8.2",
+  "preset": "strict-software-xvfb",
+  "workload": "original audio fixture",
+  "observed_seconds": 15,
+  "measurements": [
+    {
+      "group": "baseline",
+      "revision": "5f41df8d4bac6742aa52ded4301ac16ba8b657f2",
+      "ci_run": 49687395978,
+      "variant": "diag1",
+      "status": "pass",
+      "elf_sha256": "0d77f5619219db82b5a2e4765397b7ec7dd6cde211f7929f9b90edc0f904e0c1",
+      "rom_sha256": "ebf4fda9f23c813ce4e31ba155d6f802941bea70f61ab5f51375b82089f4f483",
+      "heartbeat_transitions": 31,
+      "last_core_frame": 840,
+      "core_windows": 7,
+      "median_core_ms_excluding_first": 12.666946411132812,
+      "median_capacity_fps_excluding_first": 78.9,
+      "median_guest_display_fps_excluding_first": 59.94000146337894,
+      "median_mix_percent": 17.0,
+      "audio_last": {
+        "underruns": 0,
+        "silent": 0,
+        "backpressure": 0,
+        "missed_refills": 0
+      }
+    },
+    {
+      "group": "candidate",
+      "revision": "5139581699ff86601a5f1f59c660d91c572edc0a",
+      "ci_run": 49689607111,
+      "variant": "release",
+      "status": "pass",
+      "elf_sha256": "e95de87800e42e084491ba2ed223e40aa7816ed00a5d724e59a4ff189e7d594d",
+      "rom_sha256": "ebf4fda9f23c813ce4e31ba155d6f802941bea70f61ab5f51375b82089f4f483",
+      "heartbeat_transitions": 31,
+      "last_core_frame": null,
+      "core_windows": 0,
+      "median_core_ms_excluding_first": null,
+      "median_capacity_fps_excluding_first": null,
+      "median_guest_display_fps_excluding_first": null,
+      "median_mix_percent": null,
+      "audio_last": null
+    },
+    {
+      "group": "candidate",
+      "revision": "5139581699ff86601a5f1f59c660d91c572edc0a",
+      "ci_run": 49689607111,
+      "variant": "diag1",
+      "status": "pass",
+      "elf_sha256": "8002562a43652dd0d5c9871e074b71a6c85436875fdb74e882471fe50c21826d",
+      "rom_sha256": "ebf4fda9f23c813ce4e31ba155d6f802941bea70f61ab5f51375b82089f4f483",
+      "heartbeat_transitions": 31,
+      "last_core_frame": 840,
+      "core_windows": 7,
+      "median_core_ms_excluding_first": 12.473068237304688,
+      "median_capacity_fps_excluding_first": 80.1,
+      "median_guest_display_fps_excluding_first": 59.94000146337894,
+      "median_mix_percent": 16.0,
+      "audio_last": {
+        "underruns": 0,
+        "silent": 0,
+        "backpressure": 0,
+        "missed_refills": 0
+      }
+    },
+    {
+      "group": "candidate",
+      "revision": "5139581699ff86601a5f1f59c660d91c572edc0a",
+      "ci_run": 49689607111,
+      "variant": "diag2",
+      "status": "pass",
+      "elf_sha256": "5755e5db79bce84f8eaf29aaefaad332a782bdf924d4068d18ff5254367e9833",
+      "rom_sha256": "ebf4fda9f23c813ce4e31ba155d6f802941bea70f61ab5f51375b82089f4f483",
+      "heartbeat_transitions": 31,
+      "last_core_frame": 840,
+      "core_windows": 7,
+      "median_core_ms_excluding_first": 12.670649210611979,
+      "median_capacity_fps_excluding_first": 78.9,
+      "median_guest_display_fps_excluding_first": 59.94000146337894,
+      "median_mix_percent": 16.0,
+      "audio_last": {
+        "underruns": 0,
+        "silent": 0,
+        "backpressure": 0,
+        "missed_refills": 0
+      }
+    }
+  ]
+}

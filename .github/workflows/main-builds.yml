@@ -218,6 +218,9 @@ jobs:
       - name: Verify VU0 shadow model and fallback
         run: bash tools/pputest/test_vu0_shadow.sh
 
+      - name: Verify PCSX2 audio laboratory fixture and log parser
+        run: python3 tools/pcsx2-lab/test_lab.py
+
       - name: Verify DSP mixer feedback and PCM
         run: bash tools/pputest/test_mixer_feedback.sh
 

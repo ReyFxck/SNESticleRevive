@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Exercise stock SNESticle PS2 ELFs on a private virtual X11 display.
+
+No test-only guest branch is required: navigate the real ROM browser, generate
+a homebrew audio workload, and independently observe its colored heartbeat.
+"""
+import argparse
+import binascii
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ASSETS = Path(__file__).with_name("pcsx2-lab")
+VARIANTS = {"release": "SNESticle.elf", "diag1": "SNESticle-diag1.elf",
+            "diag2": "SNESticle-diag2.elf"}
+CLOCK_HZ = 294912000
+STAMP = re.compile(r"^\[\s*(\d+\.\d+)\]")
+FRAME = re.compile(r"\[ps2-frame\] session=(\d+) input=(\d+) host-hz=(\d+) display-frames=(\d+) count avg loop/prep/submit/flip=(\d+)/(\d+)/(\d+)/(\d+) work min/avg/max=(\d+)/(\d+)/(\d+)")
+AUDIO = re.compile(r"\[ps2-audio\] session=(\d+) ee/io=(\d+)/(\d+) underruns=(\d+) silent=(\d+) backpressure=(\d+) missed-refills=(\d+)")
+QUEUE = re.compile(r"\[ps2-audio-queue\] capacity/min/max=(\d+)/(\d+)/(\d+)")
+RPC = re.compile(r"\[ps2-audio-rpc\] session=(\d+) submitted/accepted=(\d+)/(\d+) zero/partial=(\d+)/(\d+) stats/service=(\d+)/(\d+) flight/pending=(\d+)/(\d+) rebuffer/count-active=(\d+)/(\d+)")
+CORE = re.compile(r"\[snes-frame\] f=(\d+) rom-video=(\w+) host-target=(\d+) budget=(\d+) cycles min/avg/max=(\d+)/(\d+)/(\d+) slow=(\d+) threshold=105% capacity=([\d.]+) fps")
+PERF = re.compile(r"\[snes-perf\] diag=(\w+) f=(\d+) avg=(\d+) capacity=([\d.]+) fps peak=(\d+)% cpu=(\d+)% ppu=(\d+)% sa1=(\d+)% gsu=(\d+)% apu=(\d+)% mix=(\d+)% mdma=(\d+)% hdma=(\d+)%")
+CADENCE = re.compile(r"\[ps2-cadence\] session=(\d+) host-hz=(\d+) intervals=(\d+) avg/max/tail=(\d+)/(\d+)/(\d+) over105/150=(\d+)/(\d+)")
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def parse_log(log):
+    frames, audio, queue, rpc, cadence, core, perf = [], [], [], [], [], [], []
+    for line in log.splitlines():
+        stamp = STAMP.match(line)
+        t = float(stamp[1]) if stamp else None
+        m = CORE.search(line)
+        if m:
+            f, video, hz, budget, low, avg, high, slow, cap = m.groups()
+            core.append({"frame": int(f), "video": video, "host_target": int(hz),
+                         "budget": int(budget), "min_cycles": int(low),
+                         "avg_cycles": int(avg), "max_cycles": int(high),
+                         "slow": int(slow), "capacity_fps": float(cap),
+                         "core_ms": int(avg)*1000/CLOCK_HZ, "wall_timestamp": t})
+        m = PERF.search(line)
+        if m:
+            name, f, avg, cap, *pct = m.groups()
+            perf.append({"diag": name, "frame": int(f), "avg_cycles": int(avg),
+                         "capacity_fps": float(cap),
+                         **dict(zip("peak cpu ppu sa1 gsu apu mix mdma hdma".split(), map(int,pct)))})
+        for pattern, bucket, keys in (
+            (FRAME, frames, "session input host_hz display_frames loop prep submit flip min_work avg_work max_work"),
+            (AUDIO, audio, "session ee_frames iop_frames underruns silent backpressure missed_refills"),
+            (QUEUE, queue, "capacity min max"),
+            (RPC, rpc, "session submitted accepted zero partial stats service inflight pending rebuffer active"),
+            (CADENCE, cadence, "session host_hz intervals avg max tail over105 over150")):
+            match = pattern.search(line)
+            if match:
+                record = dict(zip(keys.split(), map(int, match.groups())))
+                record["wall_timestamp"] = t
+                if bucket is frames:
+                    record["guest_work_ms"] = record["avg_work"] * 1000 / CLOCK_HZ
+                    record["guest_loop_ms"] = record["loop"] * 1000 / CLOCK_HZ
+                if bucket is cadence and record["avg"]:
+                    record["guest_display_fps"] = CLOCK_HZ / record["avg"]
+                    record["guest_interval_ms"] = record["avg"] * 1000 / CLOCK_HZ
+                bucket.append(record)
+                break
+    rom = re.findall(r"\[rom\] file='([^']+)' bytes=(\d+) crc32=([0-9a-fA-F]+) title='([^']+)'", log)
+    return {"boot": "MainLoopInit OK" in log, "rom": [dict(file=f, size=int(n), crc32=c, title=t) for f,n,c,t in rom],
+            "frames": frames, "core": core, "perf": perf, "audio": audio, "queue": queue, "rpc": rpc, "cadence": cadence}
+
+def dominant(rgb):
+    """Return a color only for a large, strongly saturated uniform field."""
+    count = len(rgb) // 3
+    if not count:
+        return None
+    colors = [0, 0, 0]
+    for r,g,b in zip(rgb[0::3], rgb[1::3], rgb[2::3]):
+        if r > 80 and r > 2*g and r > 2*b: colors[0] += 1
+        if g > 80 and g > 2*r and g > 2*b: colors[1] += 1
+        if b > 80 and b > 2*r and b > 2*g: colors[2] += 1
+    best = max(range(3), key=colors.__getitem__)
+    return ("red", "green", "blue")[best] if colors[best] >= count * .70 else None
+
+def sample_screen():
+    # Crop around the center of the 800x600 virtual display, excluding
+    # the transient PCSX2 overlay and the desktop outside the GS surface.
+    rgb = subprocess.check_output(["import", "-window", "root", "-crop",
+                                  "320x200+160+220", "+repage", "-resize",
+                                  "32x20!", "-depth", "8", "rgb:-"], timeout=5)
+    return dominant(rgb), hashlib.sha256(rgb).hexdigest()
+
+def press(key):
+    subprocess.run([sys.executable, str(ASSETS/"x11-pad.py"), key, "0.12"],
+                   check=True, timeout=8)
+    time.sleep(.35)
+
+def stop(proc):
+    # Only terminate the subprocess group created by this run.
+    if proc.poll() is not None:
+        return
+    os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+def read_log(path):
+    return path.read_text(errors="replace") if path.is_file() else ""
+
+def run_one(args, variant, out):
+    out.mkdir(mode=0o700)
+    # BIOS, memory cards and ROM copies never enter the result directory,
+    # even if launching PCSX2 raises or an interrupted run is cleaned up.
+    with tempfile.TemporaryDirectory(prefix="snesticle-pcsx2-") as temp:
+        return _run_one(args, variant, out, Path(temp))
+
+def _run_one(args, variant, out, scratch):
+    data = scratch / "data" / "PCSX2"
+    (data / "bios").mkdir(parents=True)
+    (data / "inis").mkdir()
+    guest = scratch / "guest"
+    guest.mkdir()
+    elf = args.builds / VARIANTS[variant]
+    boot = guest / elf.name
+    shutil.copyfile(elf, boot)
+    rom = guest / ("000-workload" + args.rom.suffix.lower() if args.rom else "audio-lab.sfc")
+    if args.rom:
+        shutil.copyfile(args.rom, rom)
+    else:
+        subprocess.run([sys.executable, str(ASSETS/"make_audio_rom.py"), str(rom)], check=True)
+    expected_crc = f"{binascii.crc32(rom.read_bytes()):08X}"
+    shutil.copyfile(args.ps2_bios, data/"bios"/"lab-bios.bin")
+    ini = (ASSETS / "PCSX2.ini").read_text()
+    (data/"inis"/"PCSX2.ini").write_text(ini)
+    log = out / "emulog.txt"
+    cmd = [str(args.pcsx2), "-nogui", "-batch", "-nofullscreen",
+           "-fastboot", "-datapath", str(data.parent), "-logfile",
+           str(log), "-elf", str(boot)]
+    result = {"variant": variant, "elf_sha256": sha(elf), "rom_sha256": sha(rom),
+              "status": "not-started", "workload": "external" if args.rom else "audio-fixture",
+              "heartbeat": [], "distinct_screen_samples": 0, "rom_crc32": expected_crc}
+    with (out/"stdout.txt").open("wb") as stdout:
+        proc = subprocess.Popen(cmd, cwd=guest, stdout=stdout, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        begin = time.monotonic()
+        try:
+            # Both current variants emit boot markers; Release has no frame diagnostics.
+            # Wait for the controller bind and a conservative UI settling time.
+            ready = False
+            while time.monotonic() - begin < args.boot_timeout:
+                raw = read_log(log)
+                if proc.poll() is not None:
+                    raise RuntimeError("PCSX2 exited during boot")
+                if "MainLoopInit OK" in raw:
+                    time.sleep(2.1); ready = True; break
+                if variant == "release" and "Pad: DS2 Config Finished" in raw:
+                    time.sleep(5); ready = True; break
+                time.sleep(.2)
+            if not ready:
+                raise RuntimeError("boot timeout")
+            # Fresh cards/settings: cdfs: first, host: second; the
+            # generated fixture is sorted before either SNESticle ELF.
+            press("Down"); press("k")
+            time.sleep(1.2)
+            press("k")
+            start = time.monotonic()
+            previous = None
+            screens = set()
+            while time.monotonic()-start < args.seconds:
+                if proc.poll() is not None:
+                    raise RuntimeError("PCSX2 exited during guest run")
+                color, screen_hash = sample_screen()
+                screens.add(screen_hash)
+                if color and color != previous:
+                    result["heartbeat"].append({"seconds": round(time.monotonic()-start, 3), "color": color})
+                    previous = color
+                time.sleep(.13)
+            observed = [r["color"] for r in result["heartbeat"] if r["color"] in ("green", "blue")]
+            # Repeated alternating transitions prove that both the 65816
+            # and SPC upload made progress, not just a static screenshot.
+            result["distinct_screen_samples"] = len(screens)
+            if args.capture:
+                subprocess.run(["import", "-window", "root", str(out/"last-screen.png")],
+                               check=True, timeout=5)
+            if args.rom:
+                # An arbitrary commercial/homebrew ROM does not implement
+                # our heartbeat. Capturing its output is not a correctness gate.
+                result["status"] = "observed-only"
+            else:
+                result["status"] = "pass" if len(observed) >= 3 and len(set(observed)) == 2 else "no-heartbeat"
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            result.update(status="error", error=str(exc))
+        finally:
+            stop(proc)
+    result.update(parse_log(read_log(log)))
+    if variant != "release" and result["status"] == "observed-only":
+        if len(result["core"]) >= args.min_windows and len(result["audio"]) >= args.min_windows:
+            result["status"] = "observed-frame-progress"
+    if variant != "release" and result["status"] == "pass":
+        if not any(r["crc32"].upper() == expected_crc for r in result["rom"]):
+            result["status"] = "wrong-rom"
+        elif (len(result["frames"]) < args.min_windows or len(result["audio"]) < args.min_windows
+                or len(result["core"]) < args.min_windows):
+            result["status"] = "insufficient-diagnostics"
+    (out/"result.json").write_text(json.dumps(result, indent=2)+"\n")
+    return result
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--pcsx2", type=Path, required=True)
+    p.add_argument("--ps2-bios", type=Path, required=True)
+    p.add_argument("--builds", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
+    p.add_argument("--rom", type=Path, help="Optional user-supplied SNES ROM (observation only)")
+    p.add_argument("--capture", action="store_true", help="Keep the final virtual screen in the private result folder")
+    p.add_argument("--seconds", type=float, default=16)
+    p.add_argument("--min-windows", type=int, default=2)
+    p.add_argument("--boot-timeout", type=float, default=40)
+    args = p.parse_args()
+    for field in ("pcsx2", "ps2_bios", "builds", "out"):
+        setattr(args, field, getattr(args, field).resolve())
+    if os.environ.get("SNES_ISOLATED_DISPLAY") != "1" or not os.environ.get("DISPLAY"):
+        p.error("run inside a dedicated Xvfb session; see docs/PS2-PCSX2-LAB.md")
+    if not args.ps2_bios.is_file() or args.ps2_bios.stat().st_size != 4194304:
+        p.error("supply your own 4 MiB PS2 BIOS dump")
+    if args.rom:
+        args.rom = args.rom.resolve()
+        if (not args.rom.is_file() or args.rom.suffix.lower() not in (".sfc", ".smc")
+                or not 32768 <= args.rom.stat().st_size <= 16*1024*1024):
+            p.error("provide a local SNES .sfc/.smc ROM (32 KiB–16 MiB)")
+    if args.seconds < 5 or args.min_windows < 1 or len(set(args.variants)) != len(args.variants):
+        p.error("invalid duration, diagnostic minimum or repeated variants")
+    for v in args.variants:
+        if not (args.builds/VARIANTS[v]).is_file():
+            p.error(f"missing {VARIANTS[v]}")
+    args.out.mkdir(parents=True, exist_ok=False, mode=0o700)
+    reports = []
+    for v in args.variants:
+        r = run_one(args, v, args.out/v)
+        reports.append(r)
+        print(f"{v}: {r['status']}; heartbeat={len(r['heartbeat'])}; windows={len(r['frames'])}; audio={len(r['audio'])}", flush=True)
+    (args.out/"summary.json").write_text(json.dumps(reports, indent=2)+"\n")
+    return 0 if all(r["status"] in ("pass", "observed-only", "observed-frame-progress")
+                    for r in reports) else 1
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,108 @@
+# SNESticle PS2 — laboratório nativo em PCSX2, sem monitor
+
+O laboratório executa o ELF normal de Release, Diag1 ou Diag2, não uma
+variante especial da emulação SNES. Abre uma instância isolada de PCSX2,
+navega pelo browser real via controle virtual, carrega uma ROM por HostFS
+e observa o progresso. A configuração é fixa: sem cycle skip, overclock,
+speedhacks adicionais, patches ou Instant VU1. O GS é software em Xvfb
+(sem janela no desktop do usuário); SPU2 tem saída Null, mas o dispositivo
+emulado, o mixer e RF-AUDS2 continuam trabalhando. Não é uma medição no
+hardware físico nem um teste auditivo.
+
+## Requisitos
+
+- Linux, Python 3, Xvfb, xauth, xwininfo, xdpyinfo, ImageMagick `import`,
+  bibliotecas libX11 e libXtst, Mesa llvmpipe.
+- PCSX2 2.8.2 (AppImage extraída / AppRun ou binário equivalente),
+  com suporte a `-datapath` e `-logfile`.
+- BIOS PS2 de 4 MiB fornecida pelo usuário e os três ELFs da mesma
+  revisão: `SNESticle.elf`, `SNESticle-diag1.elf`, `SNESticle-diag2.elf`.
+  Não colocar BIOS, cartões, saves, ROMs, logs privados ou capturas no Git.
+
+## Executar
+
+Em um sistema Linux comum, dentro de uma sessão Xvfb exclusiva:
+
+```sh
+xvfb-run -a --server-args="-screen 0 800x600x24" \
+  env SNES_ISOLATED_DISPLAY=1 QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 \
+  python3 tools/pcsx2_lab.py \
+  --pcsx2 /caminho/pcsx2/AppRun --ps2-bios /dados/ps2-bios.bin \
+  --builds /builds/snesticle --out /tmp/snesticle-lab
+```
+
+O preset `tools/pcsx2-lab/PCSX2.ini` é copiado para o datapath exclusivo
+de cada variante. A BIOS, a ROM e os memory cards de teste são temporários.
+O resultado guarda somente logs e JSON (e uma captura virtual opcional
+via `--capture`). Use um novo diretório de saída para cada execução;
+não reutiliza estados ou configurações pessoais.
+
+Para workers isolados sem sockets X11 Unix, foi reaproveitado o wrapper
+autenticado do laboratório NooDS. Não o execute em máquina comum:
+
+```sh
+SNES_ISOLATED_DISPLAY=1 SNES_X_DISPLAY=122 XVFB_BIN=/caminho/Xvfb \
+  tools/pcsx2-lab/run-isolated-display.sh \
+  python3 tools/pcsx2_lab.py --pcsx2 /caminho/pcsx2/AppRun \
+  --ps2-bios /dados/ps2-bios.bin --builds /builds/snesticle \
+  --out /tmp/snesticle-lab
+```
+
+O runner verifica três observações alternadas de cor (verde/azul) da ROM homebrew
+gerada em `make_audio_rom.py`. O 65816 envia o programa ao SPC700 pelo IPL
+e só começa o heartbeat depois da confirmação de que os registradores
+S-DSP foram configurados: oito vozes, BRR com preditor e loop, echo e
+oito coeficientes FIR não nulos. A fixture não contém conteúdo de jogos.
+
+Para Diag1/Diag2, exige adicionalmente identidade CRC da ROM e ao menos
+duas janelas completas de frames/core e áudio. O JSON inclui tempos de
+CP0 Count, capacidade estimada pelo profiler, cadência, SPC/mixer,
+underruns, silêncio, tamanho de fila, RPC e rebuffer. Os logs são
+mantidos para diagnóstico de falhas. Release exige somente o heartbeat,
+pois não possui os contadores de áudio/frame dos Diags.
+
+Ajuste duração, variante ou carga: `--variants diag1 --seconds 30`.
+Para ROMs SNES legítimas já fornecidas pelo usuário, use
+`--rom /dados/meu-jogo.sfc --capture`. Nesse caso o runner grava a
+execução como **observação**, não aprovação de correção: uma ROM comum
+não possui o heartbeat da fixture. A captura e a contagem de amostras
+de tela distintas auxiliam a investigação de tela preta; os Diags podem
+confirmar progresso de frames. Não há verificação de áudio audível.
+
+Para A/B rode os mesmos comandos com ELFs de duas revisões, em sequência,
+sob o mesmo preset, ROM e duração; compare a mediana de `core[].core_ms`
+após a primeira janela, e contadores de áudio nas mesmas janelas.
+Repita a série antes de concluir sobre variações pequenas.
+
+```sh
+python3 tools/pcsx2-lab/test_lab.py
+```
+
+Esse teste host, também executado na CI, valida o cabeçalho/checksum,
+tabela SPC700/BRR, reconhecimento das cores e parser. A CI pública não
+usa BIOS nem executa PCSX2: a execução nativa é feita no lab privado.
+
+## Primeira medição — 2026-12-15
+
+PCSX2 2.8.2, GS software/llvmpipe, preset estrito, carga original gerada,
+15 segundos de observação por variante, sem saves. Candidate
+`5139581` (CI 49689607111), baseline `5f41df8` (CI 49687395978).
+A captura nativa terminou com as seguintes verificações:
+
+| Build | Heartbeat | Último checkpoint do core | Mediana core ms (f240–840) | Capacidade estimada | Underruns / silêncio |
+|---|---:|---:|---:|---:|---:|
+| Baseline Diag1 | PASS | 840 | 12.667 | 78.9 fps | 0 / 0 |
+| Atual Release | PASS | sem contador | — | — | não medido |
+| Atual Diag1 | PASS | 840 | 12.473 | 80.1 fps | 0 / 0 |
+| Atual Diag2 | PASS | 840 | 12.671 | 78.9 fps | 0 / 0 |
+
+A cadência observada no guest para os Diags foi ~59,94 FPS. O ganho no
+tempo médio mediano do core de Diag1 foi ~1,53%; uma execução por revisão,
+sem amostra de variabilidade. A capacidade estimada é diferente da
+cadência de exibição e não deve ser apresentada como FPS real do PS2.
+O mix foi reportado em 17% do core no baseline versus 16% no atual
+(aproximações arredondadas do profiler). Não houve underruns, frames
+silenciosos, backpressure ou missed refills nas janelas dos Diags.
+O Release ficou ativo alternando as cores da fixture; não comprova que
+Star Fox ou outras ROMs comerciais estejam corrigidas, nem que o áudio
+esteja perfeito em um console real.
