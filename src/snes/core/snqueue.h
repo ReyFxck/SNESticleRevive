@@ -49,6 +49,7 @@ public:
 			pElement->uCycle = uCycle;
 			pElement->uAddr  = uAddr;
 			pElement->uData = uData;
+			pElement->uPad = 0;
 			return TRUE;
 		} else
 		{
@@ -126,7 +127,7 @@ public:
 
 	inline SNQueueElementT *DequeueAtOrBefore(Uint32 uCycle)
 	{
-		if (m_nCount > 0 && (uCycle >= m_Elements[m_iHead].uCycle))
+		if (m_nCount > 0 && (Int32)(uCycle - m_Elements[m_iHead].uCycle) >= 0)
 		{
 			SNQueueElementT *pElement = &m_Elements[m_iHead];
 			m_iHead = Next(m_iHead);
@@ -135,6 +136,31 @@ public:
 		}
 		return NULL;
 	}
+
+    // Coalesce writes to the same latch on the very same master tick.
+    // No reader can observe the superseded value between equal timestamps.
+    inline Bool ReplaceSameCycle(Uint32 cycle, Uint32 addr, Uint8 data)
+    {
+        Int32 index = m_iTail;
+        for (Int32 n = 0; n < m_nCount; ++n) {
+            index = index ? index - 1 : t_nSize - 1;
+            SNQueueElementT &e = m_Elements[index];
+            if (e.uCycle != cycle) break;
+            if (e.uAddr == addr) { e.uData = data; return TRUE; }
+        }
+        return FALSE;
+    }
+
+    inline Uint32 CopyPending(SNQueueElementT *out) const
+    {
+        Int32 index = m_iHead;
+        for (Int32 n = 0; n < m_nCount; ++n) {
+            out[n] = m_Elements[index];
+            out[n].uPad = 0;
+            index = Next(index);
+        }
+        return (Uint32)m_nCount;
+    }
 
 	inline SNQueueElementT	*Dequeue()
 	{

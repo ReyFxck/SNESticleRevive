@@ -23,17 +23,20 @@ struct SNSpcIORegsT
 	SNSpcTimerT		spc_timer[3];	// spc timers
 };
 
+/* Appended, versioned state extension. The preceding raw PS2 state
+   layout remains readable; pending port writes survive new checkpoints. */
+#define SNSPC_PORT_STATE_MAGIC 0x31555041u
+struct SNSpcPortStateT
+{
+    Uint32 magic, count;
+    SNQueueElementT entries[SNQUEUE_SIZE];
+};
+
 class SNSpcIO
 {
 	SNSpc_t			*m_pSpc;
 	SNSpcDsp		*m_pSpcDsp;
 
-	/* Retained for legacy state/layout compatibility. CPU writes are published
-	   synchronously after the SPC has caught up, so no deferred write should
-	   remain during normal execution. */
-	Uint8			m_uCpuPendingMask;
-	Uint8			m_CpuPendingData[4];
-	Uint32			m_CpuPendingCycle[4];
 
 public:
 	SNSpcIORegsT	m_Regs;
@@ -65,6 +68,9 @@ public:
 
 	void	SaveState(struct SNStateSPCIOT *pState);
 	void	RestoreState(struct SNStateSPCIOT *pState);
+    void SavePortState(SNSpcPortStateT *pState) const;
+    static Bool ValidatePortState(const SNSpcPortStateT *pState, Uint32 spcTime);
+    void RestorePortState(const SNSpcPortStateT *pState);
 
 	#if SNSPCIO_WRITEQUEUE
 	Bool	EnqueueWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData);

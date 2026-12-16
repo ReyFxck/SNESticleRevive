@@ -71,6 +71,7 @@ void SnesSystem::SaveState(SnesStateT *pState)
 	m_SpcDsp.SaveState(&pState->SPCDSP);
 	m_SpcDspMixer.SaveState(&pState->SPCDSP);
 	m_SpcIO.SaveState(&pState->SPCIO);
+    m_SpcIO.SavePortState(&pState->APUPorts);
 	m_SA1.SaveState(&pState->SA1);
 
 	// save memory state
@@ -136,7 +137,13 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 		return FALSE;
 	}
 
-	// Validate the chip extension before altering CPU, RAM or PPU. Legacy
+	// Validate all pending port events before modifying the live machine.
+    const Uint32 savedSpcTime = (Uint32)pState->SPC.Counter[SNSPC_COUNTER_TOTAL] -
+                              (Uint32)pState->SPC.Cycles;
+    if (!SNSpcIO::ValidatePortState(&pState->APUPorts, savedSpcTime))
+        return FALSE;
+
+    // Validate the chip extension before altering CPU, RAM or PPU. Legacy
 	// DSP4 snapshots have no marker and are never silently resumed.
 	if (m_pDsp == &m_DSP4 &&
 	    (m_uSramSize > SNStateDSP4Offset ||
@@ -221,6 +228,24 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	m_SpcDsp.RestoreState(&pState->SPCDSP);
 	m_SpcDspMixer.RestoreState(&pState->SPCDSP);
 	m_SpcIO.RestoreState(&pState->SPCIO);
+    if (pState->APUPorts.magic)
+        m_SpcIO.RestorePortState(&pState->APUPorts);
+    else
+    {
+        // Historical snapshots synchronized frame-relative counters and
+        // could accumulate total-clock drift. Rebase only the SPC clock
+        // and its timer epochs, retaining the saved within-frame phase.
+        const Uint32 cpuFrame = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+        const Uint32 spcFrame = (Uint32)SNSPCGetCounter(&m_Spc, SNSPC_COUNTER_FRAME);
+        Int32 phase = (Int32)(cpuFrame - spcFrame);
+        if (phase < -4096 || phase > 4096) phase = 0;
+        const Uint32 target = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_TOTAL) - (Uint32)phase;
+        const Uint32 shift = target - savedSpcTime;
+        m_Spc.Counter[SNSPC_COUNTER_TOTAL] = (Int32)((Uint32)m_Spc.Counter[SNSPC_COUNTER_TOTAL] + shift);
+        for (Uint32 i = 0; i < 3; ++i)
+            m_SpcIO.m_Regs.spc_timer[i].iCycleSync =
+                (Int32)((Uint32)m_SpcIO.m_Regs.spc_timer[i].iCycleSync + shift);
+    }
 
 	// Restore shared RAM before rebuilding the SA-1 maps, because BW-RAM is
 	// backed by m_SRam and the coprocessor keeps only that live pointer.
@@ -304,9 +329,8 @@ void SNSpcIO::SaveState(struct SNStateSPCIOT *pState)
 void SNSpcIO::RestoreState(struct SNStateSPCIOT *pState)
 {
 	m_Regs = pState->Regs;
-	/* The legacy state format never serialized sub-cycle APUIO work. */
+	/* The top-level state restores the optional port history separately. */
 	ResetCpuPortPending();
-	m_Queue.Reset();
 }
 
 void SnesDMAC::SaveState(struct SNStateDMACT *pState)

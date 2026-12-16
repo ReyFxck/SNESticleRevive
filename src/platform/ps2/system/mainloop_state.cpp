@@ -2067,6 +2067,10 @@ static Int32 _MainLoopStateReadHeader(
             return -1;
         nExpectedPayloadBytes = pHeader->Reserved[3];
     }
+    else if (pHeader->Reserved[3] == 0)
+        nExpectedPayloadBytes = (Uint32)SNStateLegacyBytes;
+    else if (pHeader->Reserved[3] != sizeof(SnesStateT))
+        return -1;
     bPayloadLayoutValid =
         (pHeader->Reserved[0] == MAINLOOP_STATE_PAYLOAD_RAW &&
          pHeader->nPayloadBytes == nExpectedPayloadBytes) ||
@@ -2129,6 +2133,17 @@ static Bool _MainLoopStateReadPayload(
             return FALSE;
         }
         pStateData = _pNes->GetSnapshotData();
+    }
+    else
+    {
+        // Old SNES banks omit the appended APUIO queue. Verify the CRC of
+        // their original byte count and zero the new extension before load.
+        nStateBytes = Header.Reserved[3] ? Header.Reserved[3] : (Uint32)SNStateLegacyBytes;
+        if (nStateBytes != SNStateLegacyBytes && nStateBytes != sizeof(SnesStateT)) {
+            fclose(pFile);
+            return FALSE;
+        }
+        memset(pStateData, 0, sizeof(SnesStateT));
     }
     if (Header.Reserved[0] == MAINLOOP_STATE_PAYLOAD_RAW)
     {
@@ -2691,11 +2706,9 @@ Bool _MainLoopSaveState()
                 ? uStoredCRC
                 : 0;
         Header.Reserved[2] = _MainLoopStateGetSystemId();
+        Header.Reserved[3] = nStateBytes;
         if (_pSystem == _pNes)
-        {
-            Header.Reserved[3] = nStateBytes;
             Header.Reserved[4] = MESENCE_STATE_FORMAT;
-        }
 
         ML_TRACE("State save path: %s", Path);
         if (_MainLoopStateWriteBank(

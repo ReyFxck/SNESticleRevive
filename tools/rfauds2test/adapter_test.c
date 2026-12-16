@@ -9,6 +9,7 @@
 #include <kernel.h>
 #include <rfauds2/rfauds2.h>
 #include "audio.h"
+#include "audrate.h"
 
 #define CAPACITY 4096u
 #define STREAM 262144u
@@ -335,6 +336,21 @@ int main(void)
     drain();
     Aud_Clearbuff();
     assert(Aud_GetOutputStats(&stats) && !stats.rebuffer_count && !stats.rebuffering);
+    /* Half-speed playback expands only asynchronous gameplay PCM.
+       Constant opposite stereo channels make the transport oracle exact. */
+    Aud_Clearbuff(); reset_oracle();
+    short left[2048], right[2048];
+    for (i=0;i<2048;i++) { left[i]=123; right[i]=-456; }
+    Aud_SetGameRate(AUD_RATE_MIN);
+    for (i=0;i<4095;i++) { expected[i*2]=123; expected[i*2+1]=-456; }
+    expected_frames=4095;
+    Aud_EnqueueAsync(left,right,2048);
+    drain();
+    assert(Aud_GetOutputStats(&stats) && stats.game_rate_q15==AUD_RATE_MIN &&
+           stats.game_input_frames==2048 && stats.game_output_frames==4095);
+    Aud_Clearbuff();
+    assert(Aud_GetOutputStats(&stats) && stats.game_rate_q15==AUD_RATE_ONE &&
+           !stats.game_input_frames && !stats.game_output_frames);
     /* Main producer and I/O helper race at the public boundary. All mock
        protocol progress is inside that boundary during this stress phase. */
     Aud_Clearbuff(); reset_oracle();

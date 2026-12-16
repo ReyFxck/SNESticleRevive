@@ -300,6 +300,7 @@ int Aud_IsInitialized(void)
 
 void Aud_Service(void) {}
 void Aud_ServicePending(void) {}
+void Aud_SetGameRate(unsigned int rate) { (void)rate; }
 
 int Aud_GetOutputStats(AudOutputStatsT *stats)
 {

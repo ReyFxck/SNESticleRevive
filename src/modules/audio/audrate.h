@@ -1,0 +1,119 @@
+#ifndef SNES_AUDRATE_H
+#define SNES_AUDRATE_H
+
+#include <stdint.h>
+#include <string.h>
+
+/* Host-only playback-rate control. The guest DSP always generates its
+   original frame budget. A lower step expands PCM, trading pitch for
+   uninterrupted audio when the frontend cannot sustain nominal speed. */
+#define AUD_RATE_ONE 32768u
+#define AUD_RATE_MIN 16384u
+#define AUD_RATE_WINDOW 6u
+
+typedef struct {
+    uint32_t frame, blank, source_hz, host_hz;
+    uint32_t frames[AUD_RATE_WINDOW], blanks[AUD_RATE_WINDOW];
+    uint32_t total_frames, total_blanks, pos, count, rate;
+    int valid;
+} AudRateClock;
+
+static inline void AudRateClockReset(AudRateClock *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->rate = AUD_RATE_ONE;
+}
+
+/* Sample prior source-frame progress against actual host VBlank intervals.
+   The rolling window handles mixed 1/2-blank intervals and 50/60 Hz region
+   conversion. Menu, load-state, pause and discontinuity start a new epoch. */
+static inline uint32_t AudRateClockObserve(AudRateClock *c, uint32_t frame,
+    uint32_t blank, uint32_t source_hz, uint32_t host_hz)
+{
+    uint32_t df = frame - c->frame, db = blank - c->blank;
+    if (!c->valid || c->source_hz != source_hz || c->host_hz != host_hz ||
+        !source_hz || !host_hz || source_hz > 120 || host_hz > 120 ||
+        df > 8 || db > 16) {
+        AudRateClockReset(c);
+        c->valid = 1; c->frame = frame; c->blank = blank;
+        c->source_hz = source_hz; c->host_hz = host_hz;
+        return c->rate;
+    }
+    if (!db) return c->rate;
+    c->frame = frame; c->blank = blank;
+    c->total_frames -= c->frames[c->pos];
+    c->total_blanks -= c->blanks[c->pos];
+    c->frames[c->pos] = df;
+    c->blanks[c->pos] = db;
+    c->total_frames += df; c->total_blanks += db;
+    if (++c->pos == AUD_RATE_WINDOW) c->pos = 0;
+    if (c->count < AUD_RATE_WINDOW) ++c->count;
+    if (c->count < (source_hz == host_hz ? 2u : AUD_RATE_WINDOW))
+        return c->rate;
+    uint32_t target = (c->total_frames * host_hz * AUD_RATE_ONE) /
+                      (c->total_blanks * source_hz);
+    if (target >= AUD_RATE_ONE - 256u) target = AUD_RATE_ONE;
+    if (target < AUD_RATE_MIN) target = AUD_RATE_MIN;
+    /* A half-step low-pass smooths pitch changes; snap the final 0.8%
+       back to exact unity instead of leaving a permanent resample phase. */
+    c->rate = (c->rate + target + 1u) >> 1;
+    if (target == AUD_RATE_ONE && c->rate >= AUD_RATE_ONE - 256u)
+        c->rate = AUD_RATE_ONE;
+    return c->rate;
+}
+
+typedef struct {
+    int16_t left, right;
+    uint32_t until;
+    int valid;
+} AudRatePCM;
+
+static inline void AudRatePCMReset(AudRatePCM *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->until = AUD_RATE_ONE;
+}
+
+static inline void AudRatePCMRemember(AudRatePCM *s, int16_t l, int16_t r)
+{
+    s->left = l; s->right = r;
+    s->until = AUD_RATE_ONE; s->valid = 1;
+}
+
+/* Bounds: one or two output frames per source frame, even with a previous
+   fractional phase. Interpolate in Q15 (the full signed-16 difference
+   multiplied by 32768 fits signed 32 bits). Keep stereo phase shared.
+   For rate==unity callers use a direct copy and remember the last pair. */
+static inline uint32_t AudRatePCMExpand(AudRatePCM *s, uint32_t step,
+    const int16_t *left, const int16_t *right, uint32_t n,
+    int16_t *out_l, int16_t *out_r)
+{
+    uint32_t out = 0;
+    if (step < AUD_RATE_MIN) step = AUD_RATE_MIN;
+    if (step > AUD_RATE_ONE) step = AUD_RATE_ONE;
+    if (step == AUD_RATE_ONE) {
+        memcpy(out_l, left, n * sizeof(*left));
+        memcpy(out_r, right, n * sizeof(*right));
+        if (n) AudRatePCMRemember(s, left[n-1], right[n-1]);
+        return n;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        int32_t l = left[i], r = right[i];
+        if (!s->valid) {
+            out_l[out] = (int16_t)l; out_r[out++] = (int16_t)r;
+            s->until = step;
+            s->valid = 1;
+        } else {
+            while (s->until <= AUD_RATE_ONE) {
+                int32_t phase = (int32_t)s->until;
+                out_l[out] = (int16_t)(s->left + ((l - s->left) * phase) / (int32_t)AUD_RATE_ONE);
+                out_r[out++] = (int16_t)(s->right + ((r - s->right) * phase) / (int32_t)AUD_RATE_ONE);
+                s->until += step;
+            }
+            s->until -= AUD_RATE_ONE;
+        }
+        s->left = (int16_t)l; s->right = (int16_t)r;
+    }
+    return out;
+}
+#endif

@@ -34,7 +34,9 @@ struct MockNes {
 } nes;
 MockNes *_pNes=&nes;
 void *_pSystem=_pNes;
-static Uint8 snes[529304];
+static constexpr size_t SNStateLegacyBytes=529304;
+struct SnesStateT {Uint8 bytes[SNStateLegacyBytes+4104];};
+static Uint8 snes[sizeof(SnesStateT)];
 static Uint8 _MainLoop_StateCompressed[600000];
 static Uint32 _MainLoopStateGetPayloadBytes() {return _pSystem==_pNes?nes.state.size():sizeof(snes);}
 static Uint8 *_MainLoopStateGetPayloadData() {return _pSystem==_pNes?nes.state.data():snes;}
@@ -48,9 +50,10 @@ static void writeHeader(const MainLoopStateFileHeaderT &h) {
 }
 int main() {
  static_assert(sizeof(MainLoopStateFileHeaderT)==64);
- for(bool isNes:{false,true}) for(bool compressed:{false,true}) {
+ for(int kind:{0,1,2}) for(bool compressed:{false,true}) {
+  bool isNes=kind==2, legacy=kind==0;
   _pSystem=isNes?(void*)_pNes:(void*)snes;
-  Uint32 n=isNes?24004:sizeof(snes);
+  Uint32 n=isNes?24004:legacy?SNStateLegacyBytes:sizeof(snes);
   std::vector<Uint8> original(n);
   for(Uint32 i=0;i<n;++i) original[i]=(i*7+(i/43))&255;
   MainLoopStateFileHeaderT h={};
@@ -59,7 +62,8 @@ int main() {
   h.uRomFlags=7;h.iSlot=2;h.uGeneration=5;
   h.uPayloadCRC=mz_crc32(0,original.data(),n);
   h.Reserved[0]=compressed?1:0;h.Reserved[2]=isNes?1:0;
-  if(isNes) {h.Reserved[3]=n;h.Reserved[4]=MESENCE_STATE_FORMAT;}
+  if(!legacy) h.Reserved[3]=n;
+  if(isNes) h.Reserved[4]=MESENCE_STATE_FORMAT;
   std::vector<Uint8> stored=original;
   if(compressed) {
    stored.resize(mz_compressBound(n));mz_ulong len=stored.size();
@@ -70,10 +74,11 @@ int main() {
   assert(_MainLoopStateWriteBank("bank",&h,stored.data(),stored.size()));
   MainLoopStateFileHeaderT read;
   if(isNes) nes.state.clear(); // no previous snapshot size may be required
-  else memset(snes,0,sizeof(snes));
+  else memset(snes,0xab,sizeof(snes));
   assert(_MainLoopStateReadHeader("bank",2,0x1357,262144,7,&read)==1);
   assert(_MainLoopStateReadPayload("bank",&read));
   assert(!memcmp(_MainLoopStateGetPayloadData(),original.data(),n));
+  if(legacy) for(size_t i=n;i<sizeof(snes);++i) assert(!snes[i]);
   assert(_MainLoopStateReadHeader("bank",2,0x1358,262144,7,&read)==-2);
   assert(_MainLoopStateReadHeader("bank",1,0x1357,262144,7,&read)==-1);
   auto bad=h;bad.uPayloadCRC^=1;writeHeader(bad);
@@ -97,7 +102,7 @@ int main() {
   assert(_MainLoopStateReadHeader("bank",2,0x1357,262144,7,&read)==1);
   assert(!_MainLoopStateReadPayload("bank",&read)); // truncated payload
  }
- puts("State banks: PASS (SNES legacy, Mesen variable, raw/deflate, CRC, size/core/ROM checks, failed allocations and incomplete commits)");
+ puts("State banks: PASS (SNES legacy/extended, Mesen variable, raw/deflate, CRC, size/core/ROM checks, failed allocations and incomplete commits)");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='state-payloads-') as tmp:

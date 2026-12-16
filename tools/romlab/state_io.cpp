@@ -93,9 +93,10 @@ bool LoadState(const std::string &path, const RomIdentity &rom,
     if (!ReadFile(path, &file, error))
         return false;
 
-    if (file.size() == sizeof(*state))
+    if (file.size() == sizeof(*state) || file.size() == SNStateLegacyBytes)
     {
-        memcpy(state, file.data(), sizeof(*state));
+        memset(state, 0, sizeof(*state));
+        memcpy(state, file.data(), file.size());
         if (memcmp(state->Tag, "SNS", 4))
         {
             if (error) *error = "raw state has no SNS tag";
@@ -142,15 +143,22 @@ bool LoadState(const std::string &path, const RomIdentity &rom,
         return false;
     }
 
+    const size_t decodedBytes = header.Reserved[3] ? header.Reserved[3] : SNStateLegacyBytes;
+    if (decodedBytes != SNStateLegacyBytes && decodedBytes != sizeof(*state))
+    {
+        if (error) *error = "unsupported SNES state ABI size";
+        return false;
+    }
+    memset(state, 0, sizeof(*state));
     const uint8_t *stored = file.data() + header.HeaderBytes;
     if (header.Reserved[0] == STATE_PAYLOAD_RAW)
     {
-        if (header.PayloadBytes != sizeof(*state))
+        if (header.PayloadBytes != decodedBytes)
         {
             if (error) *error = "raw state ABI size differs from this ROM Lab build";
             return false;
         }
-        memcpy(state, stored, sizeof(*state));
+        memcpy(state, stored, decodedBytes);
     }
     else if (header.Reserved[0] == STATE_PAYLOAD_DEFLATE)
     {
@@ -160,11 +168,11 @@ bool LoadState(const std::string &path, const RomIdentity &rom,
             if (error) *error = "compressed state CRC is invalid";
             return false;
         }
-        uLongf outputBytes = sizeof(*state);
+        uLongf outputBytes = decodedBytes;
         int result = uncompress((Bytef *)state, &outputBytes,
                                 (const Bytef *)stored,
                                 (uLong)header.PayloadBytes);
-        if (result != Z_OK || outputBytes != sizeof(*state))
+        if (result != Z_OK || outputBytes != decodedBytes)
         {
             if (error) *error = "cannot decompress state or state ABI size differs";
             return false;
@@ -176,7 +184,7 @@ bool LoadState(const std::string &path, const RomIdentity &rom,
         return false;
     }
 
-    if (Hash32(state, sizeof(*state)) != header.PayloadCRC)
+    if (Hash32(state, decodedBytes) != header.PayloadCRC)
     {
         if (error) *error = "decoded state CRC is invalid";
         return false;
@@ -247,6 +255,7 @@ bool SaveStateFile(const std::string &path, const RomIdentity &rom,
     header.Reserved[0] = encoding;
     header.Reserved[1] = storedCRC;
     header.Reserved[2] = STATE_SYSTEM_SNES;
+    header.Reserved[3] = sizeof(state);
 
     FILE *file = fopen(path.c_str(), "wb");
     if (!file)

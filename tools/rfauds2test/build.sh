@@ -13,3 +13,6 @@ test_bin=$(mktemp)
 trap 'rm -f "$test_bin"' EXIT
 "${CC:-gcc}" "${flags[@]}" -I../../src/modules/audio diag_line_queue_test.c -o "$test_bin"
 "$test_bin"
+
+"${CC:-gcc}" "${flags[@]}" -I../../src/modules/audio audrate_test.c -o "$test_bin"
+"$test_bin"

@@ -4,6 +4,7 @@
 #include <string.h>
 #include <rfauds2/rfauds2.h>
 #include "audio.h"
+#include "audrate.h"
 #include "sntargetprofile.h"
 
 extern void DLog(const char *fmt, ...);
@@ -30,6 +31,19 @@ static int s_rebuffer_enabled, s_rebuffering;
 static unsigned int s_seen_underruns, s_rebuffers;
 enum { AUD_IDLE, AUD_SUBMIT, AUD_STATS };
 static int s_pending;
+#define AUD_RATE_CHUNK 1024u
+static AudRatePCM s_rate_pcm;
+static unsigned int s_game_rate = AUD_RATE_ONE, s_game_input, s_game_output;
+static short s_rate_l[AUD_RATE_CHUNK*2u] __attribute__((aligned(16)));
+static short s_rate_r[AUD_RATE_CHUNK*2u] __attribute__((aligned(16)));
+
+static void Aud_ResetGameRate(void)
+{
+    s_game_rate = AUD_RATE_ONE;
+    s_game_input = s_game_output = 0;
+    AudRatePCMReset(&s_rate_pcm);
+}
+
 
 static void Locked_Aud_Service(void);
 static int Locked_Aud_Init(int sync, int buffersize, int maxenqueuesamples);
@@ -185,6 +199,7 @@ static int Locked_Aud_Init(int sync, int buffersize, int maxenqueuesamples)
     s_running = 0;
     s_rebuffer_enabled = s_rebuffering = 0;
     s_seen_underruns = s_rebuffers = 0;
+    Aud_ResetGameRate();
     s_play_requested = 1;
     result = rfauds2_bind();
     if (!Aud_Result(result, "bind")) return result;
@@ -234,8 +249,24 @@ static void Locked_Aud_Enqueue(short *left, short *right, int size, int wait)
 
 static void Locked_Aud_EnqueueAsync(short *left, short *right, int size)
 {
-    if (s_ready && left && right && size > 0) s_rebuffer_enabled = 1;
-    Locked_Aud_Enqueue(left, right, size, 0);
+    if (!s_ready || !left || !right || size <= 0) return;
+    s_rebuffer_enabled = 1;
+    s_game_input += (unsigned int)size;
+    if (s_game_rate == AUD_RATE_ONE) {
+        AudRatePCMRemember(&s_rate_pcm, left[size-1], right[size-1]);
+        s_game_output += (unsigned int)size;
+        Locked_Aud_Enqueue(left, right, size, 0);
+        return;
+    }
+    while (size > 0 && s_ready) {
+        unsigned int n = (unsigned int)size;
+        if (n > AUD_RATE_CHUNK) n = AUD_RATE_CHUNK;
+        unsigned int out = AudRatePCMExpand(&s_rate_pcm, s_game_rate,
+            left, right, n, s_rate_l, s_rate_r);
+        s_game_output += out;
+        Locked_Aud_Enqueue(s_rate_l, s_rate_r, (int)out, 0);
+        left += n; right += n; size -= (int)n;
+    }
 }
 
 static void Locked_Aud_BufferedAsyncStart(void) { Locked_Aud_Service(); }
@@ -304,6 +335,7 @@ static void Locked_Aud_Clearbuff(void)
     s_running = 0;
     s_rebuffer_enabled = s_rebuffering = 0;
     s_seen_underruns = s_rebuffers = 0;
+    Aud_ResetGameRate();
     s_play_requested = 0;
 }
 
@@ -342,6 +374,9 @@ static int Locked_Aud_GetOutputStats(AudOutputStatsT *output)
     output->rpc_pending = (unsigned int)s_pending;
     output->rebuffer_count = s_rebuffers;
     output->rebuffering = (unsigned int)s_rebuffering;
+    output->game_rate_q15 = s_game_rate;
+    output->game_input_frames = s_game_input;
+    output->game_output_frames = s_game_output;
     return 1;
 }
 
@@ -362,6 +397,14 @@ void Aud_ServicePending(void)
         ++s_pending_services;
         Aud_Pump(0, 0);
     }
+    Aud_Unlock();
+}
+
+void Aud_SetGameRate(unsigned int rate)
+{
+    Aud_Lock();
+    s_game_rate = rate < AUD_RATE_MIN ? AUD_RATE_MIN :
+                  rate > AUD_RATE_ONE ? AUD_RATE_ONE : rate;
     Aud_Unlock();
 }
 

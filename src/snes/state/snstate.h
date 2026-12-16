@@ -7,6 +7,8 @@
 #ifndef _SNSTATE_H
 #define _SNSTATE_H
 
+#include <stddef.h>
+
 struct SNStateCPUT
 {
 	SNCpuRegsT	Regs;
@@ -76,7 +78,10 @@ struct SnesStateT
 	Uint8			Ram[SNES_RAMSIZE];
 	Uint8			SpcRam[SNSPC_RAM_SIZE];
 	Uint8			SRam[SNES_SRAMSIZE];
+    SNSpcPortStateT APUPorts;
 };
+
+static constexpr size_t SNStateLegacyBytes = offsetof(SnesStateT, APUPorts);
 
 /* DSP-4 carts have at most a small battery SRAM. Reserve the last 8 KiB
    of the legacy 256 KiB SRAM snapshot for a versioned chip-only blob.

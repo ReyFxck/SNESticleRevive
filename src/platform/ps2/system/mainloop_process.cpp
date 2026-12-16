@@ -31,6 +31,7 @@
 #include "prof.h"
 #include "sndbglog.h"
 #include "audio_log.h"
+#include "audrate.h"
 #include "emusys.h"
 #include "emumovie.h"
 #include "netplay_input_merge.h"
@@ -186,6 +187,9 @@ static void _MainLoopResetSnesRegionCadence(void)
     MainLoopRegionCadenceReset(&s_SnesRegionCadence);
 }
 
+static AudRateClock s_GameAudioClock;
+static Bool s_GameAudioClockActive;
+
 Bool MainLoopProcess()
 {
 #if SNDBG_LOG || SNES_TARGET_PROFILE
@@ -205,6 +209,13 @@ Bool MainLoopProcess()
     Emu::System *fpsSystem = _pSystem;
     Uint32 fpsFrameBefore = (MainLoopFPSIsEnabled() && fpsSystem) ? fpsSystem->GetFrame() : 0;
     Uint32 fpsDrawnFrames = 0;
+    if (_bMenu || !_pSnes || _pSystem != _pSnes || _MainLoop_BlackScreen) {
+        if (s_GameAudioClockActive) {
+            AudRateClockReset(&s_GameAudioClock);
+            Aud_SetGameRate(AUD_RATE_ONE);
+            s_GameAudioClockActive = FALSE;
+        }
+    }
     Aud_Service();
     NetPlayRPCInputT NetInput;
 
@@ -415,6 +426,9 @@ Bool MainLoopProcess()
                     ? 50u : 60u;
                 Uint32 uHostHz = (Uint32)GSK_GetRefreshHz();
                 _AudMix->SetFrameRate(uSourceHz);
+                s_GameAudioClockActive = TRUE;
+                Aud_SetGameRate(AudRateClockObserve(&s_GameAudioClock,
+                    _pSystem->GetFrame(), (Uint32)TestVRstart(), uSourceHz, uHostHz));
 #if SNDBG_LOG
 				g_DbgHostRefreshHz = uHostHz;
 #endif
@@ -669,6 +683,8 @@ Bool MainLoopProcess()
                     audio.zero_accepts, audio.partial_accepts, audio.stats_launches,
                     audio.pending_services, audio.inflight_frames, audio.rpc_pending,
                     audio.rebuffer_count, audio.rebuffering);
+                DLog("[ps2-audio-rate] step-q15=%u input/expanded=%u/%u",
+                    audio.game_rate_q15, audio.game_input_frames, audio.game_output_frames);
             } else
                 DLog("[ps2-audio] session=%u stats=unavailable", (unsigned)window.uSession);
             memset(&window, 0, sizeof(window));

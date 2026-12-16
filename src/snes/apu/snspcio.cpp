@@ -59,60 +59,83 @@ Bool SNSpcIO::EnqueueWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData)
 
 void SNSpcIO::ResetCpuPortPending()
 {
-	m_uCpuPendingMask = 0;
-	memset(m_CpuPendingData, 0, sizeof(m_CpuPendingData));
-	memset(m_CpuPendingCycle, 0, sizeof(m_CpuPendingCycle));
+    m_Queue.Reset();
 }
 
 void SNSpcIO::SyncCpuPorts(Uint32 uSpcMasterCycle)
 {
-	Uint32 i;
-	Uint8 uMask = m_uCpuPendingMask;
-
-	for (i = 0; i < 4 && uMask; ++i)
-	{
-		Uint8 uBit = (Uint8)(1u << i);
-		if (!(uMask & uBit))
-			continue;
-
-		/* Signed subtraction is wrap-safe as long as events are less than
-		   2^31 master clocks apart (we only ever defer by one SPC cycle). */
-		if ((Int32)(uSpcMasterCycle - m_CpuPendingCycle[i]) >= 0)
-		{
-			m_Regs.apu_w[i] = m_CpuPendingData[i];
-			m_uCpuPendingMask &= (Uint8)~uBit;
-			uMask &= (Uint8)~uBit;
-		}
-	}
+    SyncQueue(uSpcMasterCycle);
 }
 
 void SNSpcIO::WriteCpuPort(Uint32 uCpuMasterCycle, Uint32 uSpcMasterCycle,
-	Uint32 uPort, Uint8 uData)
+    Uint32 uPort, Uint8 uData)
 {
-	Uint8 uBit;
+    uPort &= 3u;
+    SyncCpuPorts(uSpcMasterCycle);
+    if ((Int32)(uCpuMasterCycle - uSpcMasterCycle) <= 0)
+    {
+        m_Regs.apu_w[uPort] = uData;
+        return;
+    }
 
-	(void)uCpuMasterCycle;
-	uPort &= 3u;
-	uBit = (Uint8)(1u << uPort);
-	m_CpuPendingData[uPort] = uData;
-	m_CpuPendingCycle[uPort] = uSpcMasterCycle;
-	m_Regs.apu_w[uPort] = uData;
-	m_uCpuPendingMask &= (Uint8)~uBit;
+    /* The whole-instruction SPC interpreter may be behind the bus time.
+       Publish CPU writes only when it reaches the write timestamp, not
+       when the CPU happened to request catch-up. Equal-clock writes to
+       the same latch need only retain their final value. */
+    if (m_Queue.ReplaceSameCycle(uCpuMasterCycle, uPort, uData))
+        return;
+    if (!m_Queue.Enqueue(uCpuMasterCycle, uPort, uData))
+    {
+        /* An ordinary CPU write catches up first, leaving at most one
+           SPC instruction's worth of events. This defensive fallback
+           preserves bus order for an impossible oversized backlog. */
+        SyncQueueAll();
+        m_Regs.apu_w[uPort] = uData;
+    }
 }
 
 void SNSpcIO::ClearCpuPorts(Uint8 uPortMask)
 {
-	Uint32 i;
-	for (i = 0; i < 4; ++i)
-	{
-		Uint8 uBit = (Uint8)(1u << i);
-		if (uPortMask & uBit)
-		{
-			m_Regs.apu_w[i] = 0;
-			m_CpuPendingData[i] = 0;
-			m_uCpuPendingMask &= (Uint8)~uBit;
-		}
-	}
+    for (Uint32 i = 0; i < 4; ++i)
+        if (uPortMask & (1u << i))
+            m_Regs.apu_w[i] = 0;
+    // Later CPU writes remain queued, even across a CONTROL port clear.
+}
+
+void SNSpcIO::SavePortState(SNSpcPortStateT *pState) const
+{
+    memset(pState, 0, sizeof(*pState));
+    pState->magic = SNSPC_PORT_STATE_MAGIC;
+    pState->count = m_Queue.CopyPending(pState->entries);
+}
+
+Bool SNSpcIO::ValidatePortState(const SNSpcPortStateT *pState, Uint32 spcTime)
+{
+    if (!pState->magic) return pState->count == 0;
+    if (pState->magic != SNSPC_PORT_STATE_MAGIC || pState->count > SNQUEUE_SIZE)
+        return FALSE;
+    Uint32 prev = spcTime;
+    for (Uint32 i = 0; i < pState->count; ++i)
+    {
+        const SNQueueElementT &e = pState->entries[i];
+        // A valid catch-up leaves only a short, monotonic future interval.
+        if (e.uAddr >= 4 || (Int32)(e.uCycle - prev) < 0 ||
+            (Int32)(e.uCycle - spcTime) <= 0 || e.uCycle - spcTime > 4096u)
+            return FALSE;
+        prev = e.uCycle;
+    }
+    return TRUE;
+}
+
+void SNSpcIO::RestorePortState(const SNSpcPortStateT *pState)
+{
+    m_Queue.Reset();
+    if (pState->magic != SNSPC_PORT_STATE_MAGIC) return;
+    for (Uint32 i = 0; i < pState->count; ++i)
+    {
+        const SNQueueElementT &e = pState->entries[i];
+        m_Queue.Enqueue(e.uCycle, e.uAddr, e.uData);
+    }
 }
 
 void SNSpcIO::SyncQueueAll()
@@ -145,8 +168,6 @@ void SNSpcIO::Reset()
 {
 	memset(&m_Regs, 0, sizeof(m_Regs));
 	ResetCpuPortPending();
-
-	m_Queue.Reset();
 
 	SNSpcTimerReset(&m_Regs.spc_timer[0], 128 * SNSPC_CYCLE); //SNES_MASTERCLOCKRATE / 8000);
 	SNSpcTimerReset(&m_Regs.spc_timer[1], 128 * SNSPC_CYCLE); //SNES_MASTERCLOCKRATE / 8000);
@@ -229,8 +250,8 @@ void SNSpcIO::Write8Trap(SNSpcT *pSpc, Uint32 uAddr, Uint8 uData)
 
 	case 0xF1:	// control
 		{
-			/* Apply already-visible CPU writes, then clear both the live latch
-			   and any deferred value for the selected port pair. */
+			/* Apply already-visible writes, then clear the selected live latches.
+               Writes from future CPU bus ticks must survive this clear. */
 			pIO->SyncCpuPorts((Uint32)SNSPCGetCounter(
 				pSpc, SNSPC_COUNTER_TOTAL));
 			if (uData&0x10)

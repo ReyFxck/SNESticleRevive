@@ -663,10 +663,12 @@ void SnesSystem::SyncSPC(Int32 uExtra)
 {
 	Int32 nCycles;
 
-    Int32 CpuTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
-    Int32 SpcTime = SNSPCGetCounter(&m_Spc, SNSPC_COUNTER_FRAME);
+    Uint32 CpuTime = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_TOTAL);
+    Uint32 SpcTime = (Uint32)SNSPCGetCounter(&m_Spc, SNSPC_COUNTER_TOTAL);
 
-    nCycles = CpuTime - SpcTime - m_Spc.Cycles;
+    // Per-frame counter resets drop the outstanding sub-instruction phase.
+    // The monotonic master clocks preserve that phase across frame boundaries.
+    nCycles = (Int32)(CpuTime - SpcTime) - m_Spc.Cycles;
     nCycles += uExtra;
     if (nCycles > (SNSPC_CYCLE * SNES_SPCMINCYCLES))
     {
@@ -682,8 +684,7 @@ void SnesSystem::SyncSPC(Int32 uExtra)
 #endif
         PROF_LEAVE("SNSpcExecute");
 
-		/* Drain deferred input only for compatibility with restored legacy
-		   state. Normal CPU port writes are synchronous after this catch-up. */
+		/* Commit CPU input latches whose master timestamp has been reached. */
         m_SpcIO.SyncCpuPorts((Uint32)SNSPCGetCounter(
             &m_Spc, SNSPC_COUNTER_TOTAL));
     }
@@ -1142,9 +1143,8 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	// APUIO0-3 are mirrored every four bytes through $217F.
 	if (uAddr >= 0x2140 && uAddr <= 0x217F)
 	{
-		/* Catch the SPC up before publishing the CPU input latch. Keeping this
-		   ordering synchronous preserves short command/acknowledgement edges
-		   used by games while avoiding the old frame-relative queue. */
+		/* Catch up before queuing the bus-time input event. The SPC may still
+           be inside an instruction, so publication must follow its own clock. */
 		pSnes->SyncSPC();
 		pSnes->m_SpcIO.WriteCpuPort(
 			(Uint32)SNCPUGetCounter(&pSnes->m_Cpu, SNCPU_COUNTER_TOTAL),

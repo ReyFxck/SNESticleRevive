@@ -207,6 +207,7 @@ jobs:
         run: |
           python3 tools/memcardtest/check_persistence.py
           python3 tools/statetest/check_roots.py
+          python3 tools/statetest/check_payloads.py
           python3 tools/smbtest/check_smb.py
 
       - name: Verify GS presentation and blank-span packets
