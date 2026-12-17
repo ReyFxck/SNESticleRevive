@@ -48,6 +48,16 @@ class LabTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lab.parse_events(bad, 6)
 
+    def test_rom_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "workload.smc"
+            rom = fixture.make_rom()
+            path.write_bytes(rom)
+            expected = lab.linear_rom_identity(path)
+            path.write_bytes(bytes(512) + rom)
+            self.assertEqual(lab.linear_rom_identity(path), expected)
+            self.assertEqual(expected[1], len(rom))
+
     def test_checkpoint(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

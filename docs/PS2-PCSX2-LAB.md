@@ -181,6 +181,8 @@ PS2 original na metadata do arquivo e corrige o tamanho gravado.
 Por padrão, L2/Cross dispara a carga do slot 1 após dois segundos;
 `--events 2:l:0.5 ...` permite acrescentar movimentos do personagem.
 O CRC32 e tamanho do ROM precisam coincidir com o cabeçalho do state.
+Cabeçalhos de copier de 512 bytes são desconsiderados na identidade; use
+uma imagem linear caso a ROM precise de desentrelaçamento.
 O cartão original não é modificado. O resultado guarda somente o hash
 do checkpoint, não seu conteúdo. Confirme visualmente a cena carregada
 e compare as janelas após a carga; a solicitação de quickload sozinha

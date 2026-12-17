@@ -395,15 +395,15 @@ static inline void SnesPPUProbeMath4RGBA(Uint32 *out,
 }
 
 template<bool Subtract, bool Half>
-static inline void SnesPPUProbeMath8RGBA(Uint32 *, const Uint8 *,
-    const Uint8 *, const Uint32 *, Uint32, bool, Uint32);
+static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *, const Uint8 *,
+    const Uint32 *, Uint32);
 
 template<bool Subtract, bool Half>
 static inline bool SnesPPUProbeCheckFlatMath8RGBA(const Uint32 *a, const Uint32 *b)
 {
     const Uint8 indices[8] = {0,1,2,3,3,1,0,2};
     Uint32 output[8] _ALIGN(16);
-    SnesPPUProbeMath8RGBA<Subtract,Half>(output,indices,indices,a,b[1],true,b[1]);
+    SnesPPUProbeMath8FixedRGBA<Subtract,Half>(output,indices,a,b[1]);
     for (unsigned j=0;j<8;++j)
         if (output[j] != SnesPPUProbeBlendPixel(a[indices[j]],b[1],true,true,Half,Subtract,15))
             return false;
@@ -502,8 +502,27 @@ static inline void SnesPPUProbeMath8RGBA(Uint32 *out, const Uint8 *main,
     const Uint8 *sub, const Uint32 *rgba, Uint32 fixedColor, bool flatSub,
     Uint32 flatOperand)
 {
+    for (unsigned j=0; j<8; j+=4)
+    {
+        const unsigned s0 = flatSub ? 0 : sub[j];
+        const unsigned s1 = flatSub ? 0 : sub[j+1];
+        const unsigned s2 = flatSub ? 0 : sub[j+2];
+        const unsigned s3 = flatSub ? 0 : sub[j+3];
+        SnesPPUProbeMath4RGBA<Subtract,Half>(out+j,
+            rgba[main[j]], rgba[main[j+1]], rgba[main[j+2]], rgba[main[j+3]],
+            flatSub ? flatOperand : (s0 ? rgba[s0] : fixedColor),
+            flatSub ? flatOperand : (s1 ? rgba[s1] : fixedColor),
+            flatSub ? flatOperand : (s2 ? rgba[s2] : fixedColor),
+            flatSub ? flatOperand : (s3 ? rgba[s3] : fixedColor));
+    }
+}
+
+template<bool Subtract, bool Half>
+static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *out, const Uint8 *main,
+    const Uint32 *rgba, Uint32 flatOperand)
+{
 #if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
-    if (flatSub && !((unsigned long)out & 15u))
+    if (!((unsigned long)out & 15u))
     {
         // One broadcast operand and one mask setup serve both qwords.
         // All source pixels are independently indexed; no alpha or color
@@ -562,19 +581,7 @@ static inline void SnesPPUProbeMath8RGBA(Uint32 *out, const Uint8 *main,
         return;
     }
 #endif
-    for (unsigned j=0; j<8; j+=4)
-    {
-        const unsigned s0 = flatSub ? 0 : sub[j];
-        const unsigned s1 = flatSub ? 0 : sub[j+1];
-        const unsigned s2 = flatSub ? 0 : sub[j+2];
-        const unsigned s3 = flatSub ? 0 : sub[j+3];
-        SnesPPUProbeMath4RGBA<Subtract,Half>(out+j,
-            rgba[main[j]], rgba[main[j+1]], rgba[main[j+2]], rgba[main[j+3]],
-            flatSub ? flatOperand : (s0 ? rgba[s0] : fixedColor),
-            flatSub ? flatOperand : (s1 ? rgba[s1] : fixedColor),
-            flatSub ? flatOperand : (s2 ? rgba[s2] : fixedColor),
-            flatSub ? flatOperand : (s3 ? rgba[s3] : fixedColor));
-    }
+    SnesPPUProbeMath8RGBA<Subtract,Half>(out,main,main,rgba,flatOperand,true,flatOperand);
 }
 
 template<bool Subtract, bool Half, bool Carrier16>
@@ -976,10 +983,19 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             // when HDMA changes the fixed RGB between raster lines.
             if (FullIntensity && SnesPPUProbeMmiReady)
             {
-                if (h) SnesPPUProbeMath8Native<Subtract,true,Carrier16>(
-                    out+x,main+x,sub,lut,packed,fixedColor,true,fixedColor);
-                else SnesPPUProbeMath8Native<Subtract,false,Carrier16>(
-                    out+x,main+x,sub,lut,packed,fixedColor,true,fixedColor);
+                if (Carrier16)
+                {
+                    if (h) SnesPPUProbeMath8<Subtract,true>(
+                        out+x,main+x,sub,packed,fixedColor,true,fixedColor);
+                    else SnesPPUProbeMath8<Subtract,false>(
+                        out+x,main+x,sub,packed,fixedColor,true,fixedColor);
+                }
+                else
+                {
+                    const Uint32 operand = SnesPPUProbeUnpack(fixedColor);
+                    if (h) SnesPPUProbeMath8FixedRGBA<Subtract,true>(out+x,main+x,lut,operand);
+                    else SnesPPUProbeMath8FixedRGBA<Subtract,false>(out+x,main+x,lut,operand);
+                }
                 continue;
             }
 #endif

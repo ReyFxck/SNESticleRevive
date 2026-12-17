@@ -224,6 +224,15 @@ def stop(proc):
 def read_log(path):
     return path.read_text(errors="replace") if path.is_file() else ""
 
+def linear_rom_identity(path):
+    # SNRom uses the remainder modulo 8 KiB to recognize a 512-byte
+    # copier header. State identity is the guest ROM, not its file wrapper.
+    data = path.read_bytes()
+    if len(data) & 0x1fff == 512:
+        data = data[512:]
+    return binascii.crc32(data), len(data)
+
+
 def inject_checkpoint(card, template, checkpoint, rom_crc, rom_size):
     """Copy a private PCSX2 folder-memory-card template into the sandbox.
 
@@ -273,12 +282,13 @@ def _run_one(args, variant, out, scratch):
         shutil.copyfile(args.rom, rom)
     else:
         subprocess.run([sys.executable, str(ASSETS/"make_audio_rom.py"), str(rom)], check=True)
-    expected_crc = f"{binascii.crc32(rom.read_bytes()):08X}"
+    rom_crc, rom_size = linear_rom_identity(rom)
+    expected_crc = f"{rom_crc:08X}"
     shutil.copyfile(args.ps2_bios, data/"bios"/"lab-bios.bin")
     ini = (ASSETS / "PCSX2.ini").read_text()
     if args.checkpoint:
         inject_checkpoint(data/"memcards"/"Mcd001.ps2", args.card_template,
-                          args.checkpoint, int(expected_crc, 16), rom.stat().st_size)
+                          args.checkpoint, rom_crc, rom_size)
         ini = ini.replace("L2 = Keyboard/1", "L2 = Keyboard/L")
         ini = ini.replace("[EmuCore]", "[EmuCore]\nMcdFolderAutoManage = false")
         ini = ini.replace("[UI]", "[UI]\nMcdFolderAutoManage = false")
