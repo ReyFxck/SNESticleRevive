@@ -3076,12 +3076,11 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 rema
     return remaining-consumed;
 }
 
-SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold)
+SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot)
 {
     const Uint16 pc=m_R[15];
-    const Uint32 token=jitHint[pc];
     const unsigned hint=token&8191u;
-    if(JitHintMatches(token,m_Pipeline,remaining)) {
+    if(hot) {
         JitEntry &e=jitCache[(hint-1)/JitWays][(hint-1)&(JitWays-1)];
         Uint32 prefix;memcpy(&prefix,&m_Sreg,4);
         const unsigned clock=2-(m_CLSR&1);
@@ -3102,6 +3101,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired
             // guards: neither is a cache mutation.
             const bool proved = jitValidationActive && e.cacheOff!=0xffff &&
                 e.validationEpoch==jitValidationEpoch && e.cacheOff==off &&
+                (m_CacheValid&e.lineMask)==e.lineMask &&
                 e.key.fetch==clock && !(m_RomDelay && m_RamDelay);
             const Uint8 *bytes=nullptr;
             if(!proved) {
@@ -3163,7 +3163,8 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired
 }
 
 Int32 SNGSU::RunNativeBlock(Int32 remaining,Uint32 &retired) {
-    return TryNativeBlock(remaining, retired, true);
+    const Uint32 token=jitHint[m_R[15]];
+    return TryNativeBlock(remaining, retired, true, token, JitHintMatches(token,m_Pipeline,remaining));
 }
 
 __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &retired)
@@ -3385,9 +3386,24 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #if SNGSU_JIT_ACTIVE
         // Exact loops still run first. Re-enter compiled blocks at proven
         // hot branch targets without adding a lookup to every guest opcode.
-        const bool probe = allowCold ||
-            (remaining >= 4 && JitHintMatches(jitHint[m_R[15]], m_Pipeline, remaining));
-        if (probe) {
+        const Uint16 pc=m_R[15];
+        const Uint32 token=remaining>=4 ? jitHint[pc] : 0;
+        const bool hot=JitHintMatches(token,m_Pipeline,remaining);
+#if !SNGSU_JIT_FORCE
+        // Known negative cold admissions vastly outnumber real probes in
+        // Star Fox. Consume their cooldown here, before entering the
+        // native dispatcher or sampling the profiling counter. A matching
+        // hot hint must still get all normal live-state guards.
+        if(allowCold && !hot && jitCooldown[pc]) {
+            --jitCooldown[pc];
+            allowCold=false;
+#if SNDBG_LOG
+            ++m_JitProbes;
+            ++m_JitThrottled;
+#endif
+        }
+#endif
+        if (allowCold || hot) {
 #if SNDBG_LOG
             ++m_JitProbes;
 #if !SNGSU_JIT_TEST
@@ -3395,7 +3411,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
             const Uint32 t=sampled?ProfCtrGetCycle():0;
 #endif
 #endif
-            const Int32 next=TryNativeBlock(remaining, retired, allowCold);
+            const Int32 next=TryNativeBlock(remaining, retired, allowCold, token, hot);
             allowCold = false;
 #if SNDBG_LOG && !SNGSU_JIT_TEST
             if(sampled) {

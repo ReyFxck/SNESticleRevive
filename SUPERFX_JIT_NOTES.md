@@ -25,9 +25,9 @@ The generated code is never included in savestates.
 
 ## Build and test
 
-CI defaults: **diag1 enables JIT**; release and diag2 remain reference builds.
-`CI_GSU_JIT=0` disables JIT in CI; `CI_GSU_JIT=1` also enables it for
-release (deep diagnostic builds always disable it). Local make defaults
+Current CI defaults: release, diag1 and diag2 use the interpreter;
+**diag1-jit** is a separate experimental native build. See the strict
+PCSX2 comparison in `tools/superfxtest/README.md`. Local make defaults
 to `SNGSU_JIT=0`; pass `SNGSU_JIT=1` to enable it on the EE.
 
 Host validation:

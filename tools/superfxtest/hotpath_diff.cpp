@@ -620,8 +620,22 @@ static void compareWideBlockEdges()
         g.RunCycles(budget); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
         // The host trace metadata is not architectural state and must
         // never survive changed instruction bytes as a stale program.
-        if (variant == 5) g.m_Cache[off] ^= 0x20;
-        if (variant == 6) g.m_CacheValid &= ~(1u << (off >> 4));
+        if (variant == 5) {
+            // Exercise the real CPU-facing cache write, which notifies
+            // derived host proofs. Restore the original line-valid bits
+            // to preserve the old fixture's synthetic byte-only mutation.
+            const Uint32 valid = g.m_CacheValid;
+            const Uint16 reg = (Uint16)(0x3100+((off-(g.m_CBR&511))&511));
+            g.WriteReg(reg,g.m_Cache[off]^0x20);
+            g.m_CacheValid = valid;
+        }
+        if (variant == 6) {
+            // A synthetic one-line invalidation: go through the real
+            // invalidation hook, then restore the unaffected valid lines.
+            const Uint32 valid = g.m_CacheValid & ~(1u << (off >> 4));
+            g.FlushCodeCache();
+            g.m_CacheValid = valid;
+        }
         g.RunCycles(23); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
         g.Run(1); state(g, ram, sizeof(ram)); digest(rom, sizeof(rom));
         ++cases;

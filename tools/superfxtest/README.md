@@ -80,3 +80,38 @@ strict PCSX2 preset and cartridge from reset, not host instruction-model
 timing. No emulator code from another project's license is incorporated.
 Native performance and commercial-game compatibility still determine
 whether the JIT should ever be the default.
+
+### First strict PCSX2 comparison (2026-12-17)
+
+Compare interpreter `c52e299` against the persistent-proof build
+`64a83ec` (Diag1, private Star Fox cartridge, reset, no controller input,
+strict PCSX2 lab preset). Exclude the initial 120-frame startup window;
+compare the identical 1,320 guest frames through checkpoint 1440. EE
+counter measurements are not host throughput or physical-console FPS.
+
+| Measure | Interpreter | JIT proof |
+|---|---:|---:|
+| Mean core time / frame | 22.378 ms | 22.567 ms |
+| Mean GSU time / frame (motion counter) | 9.555 ms | 9.925 ms |
+| GSU share of core time | 42.70% | 43.98% |
+| Guest GSU retirements | 36,298,912 | 36,298,912 |
+| Matching sampled core checkpoints | 11/11 | 11/11 |
+
+Thus the new experimental build is still slower (+0.85% core,
++3.87% GSU time); it must not replace the default interpreter. Across
+all 1,440 frames including startup, JIT compiled 438 leaves, ran
+244,443 blocks, retired 2,897,376 guest instructions of 36,730,876
+(7.89% coverage), used 186,308 persistent cache proof hits, and saw
+489,160 throttled admissions. Neither PLOT nor native repeat loops
+were executed in these windows. The next experimental dispatcher
+consumes known-negative cold cooldowns directly at the slice entry
+before expensive probe/sampling work, without changing hot eligibility
+or the number of guest clocks. Its timing needs a separate native A/B;
+a host differential pass alone cannot establish a performance gain.
+The wide-case regression now simulates post-execution cache writes
+through the chip's register/flush interfaces instead of modifying
+private cache bytes without notifying derived proofs.
+
+No physical PS2, Corneria gameplay, or Yoshi's Island validation is
+claimed for this run. Private cartridge, BIOS, logs and screenshots
+are not part of the repository.
