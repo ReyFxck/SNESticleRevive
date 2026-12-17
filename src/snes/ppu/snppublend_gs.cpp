@@ -370,6 +370,10 @@ void SNPPUBlendGS::End()
             (unsigned)m_ProbePairCache.totalProbes, (unsigned)m_ProbePairCache.totalMisses,
             (unsigned)m_ProbePairCache.skipped);
         m_ProbePairCache.totalProbes = m_ProbePairCache.totalMisses = m_ProbePairCache.skipped = 0;
+        DLog("[snes-gs-cell] lookups/misses/skipped=%u/%u/%u",
+            (unsigned)m_ProbePairCache.totalCellProbes, (unsigned)m_ProbePairCache.totalCellMisses,
+            (unsigned)m_ProbePairCache.cellSkipped);
+        m_ProbePairCache.totalCellProbes = m_ProbePairCache.totalCellMisses = m_ProbePairCache.cellSkipped = 0;
         DLog("[snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=%u/%u/%u/%u/%u lut-repairs=%u example y/x=%u/%u main/sub=%02X/%02X flags=%02X pal0/fixed/expected/output=%08X/%08X/%08X/%08X dark-backdrop-blue=%u",
             (unsigned)_SNPPUGSDiag.PixelSamples, (unsigned)_SNPPUGSDiag.PixelMismatch,
             (unsigned)_SNPPUGSDiag.BackdropSamples, (unsigned)_SNPPUGSDiag.BackdropBlue,

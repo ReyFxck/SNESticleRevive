@@ -154,6 +154,12 @@ _INLINE void SnesPPUMode7Fill(Uint8 *pLine, Uint8 value, Int32 nPixels)
     while (nPixels-- > 0) *pLine++ = value;
 }
 
+_INLINE Uint8 SnesPPUMode7WidePixel(const Uint8 *pVram, Uint64 xy)
+{
+    const Uint32 tile=((xy >> 35)&0x7F00u)|((xy >> 10)&0xFEu);
+    const Uint32 chr=(Uint32)pVram[tile]<<7;
+    return pVram[chr|((xy >> 7)&0x0Eu)|((xy >> 36)&0x70u)|1u];
+}
 _INLINE void SnesPPUMode7FetchRepeat(
 	Uint8 *pLine, Int32 nPixels, const Uint8 *pVram,
 	Int32 x, Int32 y, Int32 dx, Int32 dy)
@@ -163,6 +169,33 @@ _INLINE void SnesPPUMode7FetchRepeat(
     {
         const Uint32 base = (Uint32)pVram[SnesPPUMode7TileByteAddress(x, y)] << 7;
         SnesPPUMode7Fill(pLine, pVram[base | SnesPPUMode7PixelByteOffset(x, y)], nPixels);
+        return;
+    }
+    // At least one axis advances by a complete tile at each dot.
+    // In the 16-bit affine matrix range consecutive pixels cannot
+    // return to the same wrapped tile. Skip tile-ID comparisons.
+    if (nPixels <= 256 && (Uint32)dx + 32768u <= 65536u &&
+        (Uint32)dy + 32768u <= 65536u &&
+        (dx >= 2048 || dx <= -2048 || dy >= 2048 || dy <= -2048) &&
+        (Uint32)x + 0x20000000u < 0x40000000u)
+    {
+        Uint64 xy = ((Uint64)(Uint32)y << 32) | ((Uint32)x + 0x40000000u);
+        Uint64 step = ((Uint64)(Uint32)(dy - (dx < 0)) << 32) | (Uint32)dx;
+        while (nPixels >= 4) {
+#if defined(__GNUC__)
+            __asm__ __volatile__("" : "+r"(xy));
+#endif
+            const Uint64 p1=xy+step,p2=p1+step,p3=p2+step;
+            pLine[0]=SnesPPUMode7WidePixel(pVram,xy);
+            pLine[1]=SnesPPUMode7WidePixel(pVram,p1);
+            pLine[2]=SnesPPUMode7WidePixel(pVram,p2);
+            pLine[3]=SnesPPUMode7WidePixel(pVram,p3);
+            xy=p3+step; pLine+=4; nPixels-=4;
+        }
+        while (nPixels-- > 0) {
+            *pLine++=SnesPPUMode7WidePixel(pVram,xy);
+            xy+=step;
+        }
         return;
     }
 	Uint32 uLastTileAddr = 0xFFFFFFFFu;
