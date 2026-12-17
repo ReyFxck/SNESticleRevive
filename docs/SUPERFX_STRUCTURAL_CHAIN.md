@@ -54,9 +54,19 @@ establishes that speed.
 
 ## Build and measurement
 
-Make defaults to SNGSU_STRUCTURAL=0 and SNGSU_JIT=0 for stable builds.
-CI diag1-gsu selects structural interpreter only; diag1-jit selects the
-structural interpreter and linked JIT. Host tests default to exercising
-the candidate. Release/Diag1 promotion requires a native EE A/B comparison
-with unchanged retired instructions and frame checkpoints. No physical
-PS2 performance or other commercial cartridge coverage is claimed.
+The initial candidate commit 8bd15aa delivered diag1-gsu as an opt-in
+structural interpreter. Native EE A/B (same 1,320 frames):
+
+| Backend | Core ms/frame | GSU ms/frame | GSU retired |
+| --- | ---: | ---: | ---: |
+| Corrected reference | 27.508 | 13.948 | 59,583,592 |
+| Structural interpreter | 26.995 | 13.392 | 59,583,592 |
+
+All 12 reported CPU/SPC checkpoints match. GSU time decreased 3.99%,
+total core time decreased 1.86%. This is a measured improvement but
+still far from a 16.67 ms frame budget. Make and normal CI variants
+now default to SNGSU_STRUCTURAL=1 and SNGSU_JIT=0; diag1-gsu-ref
+disables both for future comparisons; diag1-jit selects the structural
+interpreter and linked JIT. Host tests exercise the structural path.
+No physical PS2 performance, full native gameplay, or other commercial
+cartridge coverage is claimed.

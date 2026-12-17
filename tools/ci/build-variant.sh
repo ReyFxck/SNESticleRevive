@@ -5,9 +5,9 @@ case "${1:-}" in
     release) diagnostics=0; target_profile=${CI_TARGET_PROFILE:-0}; filename=SNESticle.elf ;;
     diag1) diagnostics=1; target_profile=0; filename=SNESticle-diag1.elf ;;
     diag2) diagnostics=2; target_profile=0; filename=SNESticle-diag2.elf ;;
-    diag1-gsu) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu.elf ;;
+    diag1-gsu-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-ref.elf ;;
     diag1-jit) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit.elf ;;
-    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-gsu|diag1-jit' >&2; exit 2 ;;
+    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-gsu-ref|diag1-jit' >&2; exit 2 ;;
 esac
 if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
     echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
@@ -33,9 +33,9 @@ start=$SECONDS
 jit_default=0
 jit_setting="${CI_GSU_JIT:-$jit_default}"
 if [[ "$1" == diag1-jit ]]; then jit_setting=1; fi
-structural_setting="${CI_GSU_STRUCTURAL:-0}"
-if [[ "$1" == diag1-gsu || "$1" == diag1-jit ]]; then structural_setting=1; fi
-if [[ "$1" == diag1-gsu ]]; then jit_setting=0; fi
+structural_setting="${CI_GSU_STRUCTURAL:-1}"
+if [[ "$1" == diag1-jit ]]; then structural_setting=1; fi
+if [[ "$1" == diag1-gsu-ref ]]; then structural_setting=0; jit_setting=0; fi
 vu0_shadow=0
 if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin

@@ -34,8 +34,8 @@ jobs:
           - variant: diag2
             elf: SNESticle-diag2.elf
           # Separate native A/B artifact; never silently changes Release.
-          - variant: diag1-gsu
-            elf: SNESticle-diag1-gsu.elf
+          - variant: diag1-gsu-ref
+            elf: SNESticle-diag1-gsu-ref.elf
           - variant: diag1-jit
             elf: SNESticle-diag1-jit.elf
     # Each variant has its own runner and clean object directory.

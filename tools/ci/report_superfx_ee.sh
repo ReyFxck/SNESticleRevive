@@ -2,8 +2,8 @@
 # Keep native EE evidence separate from the downloadable packed ELF.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-variant=${1:?usage: report_superfx_ee.sh release|diag1|diag2|diag1-gsu|diag1-jit}
-case "$variant" in release|diag1|diag2|diag1-gsu|diag1-jit) ;; *) exit 2;; esac
+variant=${1:?usage: report_superfx_ee.sh release|diag1|diag2|diag1-gsu-ref|diag1-jit}
+case "$variant" in release|diag1|diag2|diag1-gsu-ref|diag1-jit) ;; *) exit 2;; esac
 build="$PWD/build/ci-$variant"
 out="$PWD/ee-report/$variant"
 mkdir -p "$out"

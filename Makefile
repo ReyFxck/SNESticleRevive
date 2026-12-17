@@ -92,8 +92,8 @@ SNGSU_JIT ?= 0
 ifeq ($(filter $(SNGSU_JIT),0 1),)
 $(error SNGSU_JIT must be 0 or 1)
 endif
-# Structural GSU interpreter experiment: opt in until native EE A/B.
-SNGSU_STRUCTURAL ?= 0
+# Structural GSU interpreter: enabled after matching native PCSX2 A/B.
+SNGSU_STRUCTURAL ?= 1
 ifeq ($(filter $(SNGSU_STRUCTURAL),0 1),)
 $(error SNGSU_STRUCTURAL must be 0 or 1)
 endif
