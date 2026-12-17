@@ -131,7 +131,7 @@ public:
 
     // Executa o GSU por quantidade de instrucoes (harness legado).
     void  Run(Int32 nInstructions);
-    void  RunCycles(Int32 nClocks); // scheduler host-side em clocks GSU
+    void  RunCycles(Int32 nClocks); // master-clock budget; CLSR scales individual costs
     // Advance complete GO poll loops, stopping at the first CPU opcode
     // boundary that observes STOP. Returns retired CPU opcodes (1..3*loops).
     Int32 RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch);
@@ -139,36 +139,23 @@ public:
     // Optional precomputed master span from the scheduler (same boundaries).
     Int32 RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch,
                         Int32 knownMasterSpan = -1);
-    // Inline the master-clock conversion at the CPU synchronization boundary.
+    // Code fetch, data transfers and ALU latency already use the
+    // 21.4 MHz master-clock domain (CLSR=0: cached fetch=2, ROM/RAM=6).
+    // Dividing the incoming budget by two would apply CLSR twice.
     void RunMasterCycles(Int32 clocks)
     {
         if (clocks <= 0) return;
-        const Uint8 speed = m_CLSR & 1;
-        if (speed != m_LastClockSelect)
-        {
-            m_MasterClockRemainder = 0;
-            m_LastClockSelect = speed;
-        }
-        if (!speed)
-        {
-            const Uint32 total = (Uint32)clocks + m_MasterClockRemainder;
-            m_MasterClockRemainder = (Uint8)(total & 1);
-            clocks = (Int32)(total >> 1);
-        }
-        if (clocks > 0)
-        {
-            // Budget debt from a previous instruction is paid before the
-            // next instruction can begin. No event advances during debt.
-            const Int32 budget = m_nCycleBudget + clocks;
-            if (budget <= 0) m_nCycleBudget = budget;
-            else if (m_bGo) RunActiveBudget(budget);
-            else if (!(m_RomDelay | m_RamDelay)) {
-                // Idle, with no pending bus event: exactly the same accounting
-                // as AdvanceClocks(budget), without an out-of-line call.
-                m_LastStepClocks += budget;
-                m_nCycleBudget = 0;
-            } else RunIdleBudget(budget);
-        }
+        // Budget debt from a previous instruction is paid before the
+        // next instruction can begin. No event advances during debt.
+        const Int32 budget = m_nCycleBudget + clocks;
+        if (budget <= 0) m_nCycleBudget = budget;
+        else if (m_bGo) RunActiveBudget(budget);
+        else if (!(m_RomDelay | m_RamDelay)) {
+            // Idle, with no pending bus event: exactly the same accounting
+            // as AdvanceClocks(budget), without an out-of-line call.
+            m_LastStepClocks += budget;
+            m_nCycleBudget = 0;
+        } else RunIdleBudget(budget);
     }
 
     Bool  IsRunning() const { return m_bGo; }
@@ -328,8 +315,8 @@ private:
     Int32  m_PipelineFetchClocks; // custo do byte atualmente no pipeline
     Int32  m_LastStepClocks; // clocks consumidos pela instrucao atual
     Int32  m_nCycleBudget;   // saldo temporal; negativo preserva overshoot entre sincronizacoes
-    Uint8  m_LastClockSelect; // CLSR usado na ultima conversao de clocks mestres
-    Uint8  m_MasterClockRemainder; // meio ciclo pendente no modo GSU lento
+    Uint8  m_LastClockSelect; // legacy layout; no scheduler clock conversion
+    Uint8  m_MasterClockRemainder; // legacy layout; budgets are integer master clocks
 
     // One-shot long-job diagnostic. Execution is bounded by Run's slice,
     // so this counter never forces STOP or an emulated interrupt.

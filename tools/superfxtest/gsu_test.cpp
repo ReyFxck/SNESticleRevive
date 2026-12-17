@@ -282,14 +282,30 @@ int main()
         g.RunCycles(1);
         CHECK("ROM buffer slow conclui", g.ReadReg(0x3030) & 0x40, 0x00);
 
-        // RunMasterCycles recebe o dominio do S-CPU: em CLSR lento, dois
-        // master clocks equivalem a um clock GSU. O prefetch de 6 clocks
-        // deve continuar pendente apos 10 master clocks e concluir em 12.
+        // Nintendo Book II, 7.1.1: ROM reads take 3 GSU cycles
+        // at 10.7 MHz, i.e. six 21.4 MHz master clocks (not twelve).
         g.WriteReg(0x301C, 0x00); g.WriteReg(0x301D, 0x90);
-        g.RunMasterCycles(10);
-        CHECK("master->GSU slow 10 clocks pendente", g.ReadReg(0x3030) & 0x40, 0x40);
-        g.RunMasterCycles(2);
-        CHECK("master->GSU slow 12 clocks conclui", g.ReadReg(0x3030) & 0x40, 0x00);
+        g.RunMasterCycles(5);
+        CHECK("master slow ROM pending at 5", g.ReadReg(0x3030) & 0x40, 0x40);
+        g.RunMasterCycles(1);
+        CHECK("master slow ROM ready at 6", g.ReadReg(0x3030) & 0x40, 0x00);
+    }
+
+    // Book II 1.1.1/4.16: one cached simple instruction takes one
+    // chip cycle, i.e. 2 master clocks at 10.7 MHz, 1 at 21.4 MHz.
+    // Warm the pipeline with the initial NOP before measuring INC.
+    for (unsigned speed=0; speed<2; ++speed)
+    {
+        memset(g_rom, 0, sizeof(g_rom));
+        SNGSU g; g.SetMemory(g_rom,sizeof(g_rom),g_ram,sizeof(g_ram)); g.Reset();
+        g.WriteReg(0x3039, speed);
+        for (unsigned i=0; i<16; ++i) g.WriteReg(0x3100+i, 0xd1);
+        g.WriteReg(0x301e,0); g.WriteReg(0x301f,0);
+        g.Run(1);
+        const unsigned before = g.GetReg(1);
+        g.RunMasterCycles(8);
+        CHECK(speed ? "master fast cached INC x8" : "master slow cached INC x4",
+              g.GetReg(1)-before, speed ? 8 : 4);
     }
 
     printf("\n--- RAM write buffer ---\n");

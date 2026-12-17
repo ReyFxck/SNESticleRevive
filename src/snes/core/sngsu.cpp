@@ -3484,19 +3484,12 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
     const Int32 checkPrefix = first == 0 ? 0 : first == 1 ? load : load + alu;
     ASSERT(maxMaster == GoPollPrefixClocks(first + count, load, alu, checkPeriod) - checkPrefix);
 #endif
-    const Uint8 speed = m_CLSR & 1;
-    if (speed != m_LastClockSelect)
-    {
-        m_MasterClockRemainder = 0;
-        m_LastClockSelect = speed;
-    }
-    const Int32 fraction = m_MasterClockRemainder;
-    const Int32 maxClocks = speed ? maxMaster : ((maxMaster + fraction) >> 1);
-    Int32 remaining = m_nCycleBudget + maxClocks;
+    // Same unit as RunMasterCycles and individual instruction costs.
+    // CLSR affects the cost of each fetch/event, not the incoming budget.
+    Int32 remaining = m_nCycleBudget + maxMaster;
     if (remaining > 0 && m_bGo) remaining = RunActiveCycles(remaining);
     if (m_bGo)
     {
-        if (!speed) m_MasterClockRemainder = (Uint8)((maxMaster + fraction) & 1);
         m_nCycleBudget = remaining;
         return count;
     }
@@ -3507,23 +3500,21 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
         const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;
         // Invert the instruction-entry rule: overshoot belongs to the
         // boundary that started STOP, not its nominal completion time.
-        const Int32 required = maxClocks - remaining - m_LastStepClocks + 1;
-        const Int32 need = prefix + (speed ? required : 2 * required - fraction);
+        const Int32 required = maxMaster - remaining - m_LastStepClocks + 1;
+        const Int32 need = prefix + required;
         const Int32 before = (need - 1) / period;
         const Int32 within = need - before * period;
         const Int32 phase = within <= load ? 1 : within <= load + alu ? 2 : 3;
         ops = before * 3 + phase - first;
         master = before * period + (phase == 1 ? load :
                                    phase == 2 ? load + alu : period) - prefix;
-        const Int32 actualClocks = speed ? master : ((master + fraction) >> 1);
-        remaining -= maxClocks - actualClocks;
+        remaining -= maxMaster - master;
         if (remaining > 0)
         {
             AdvanceClocks(remaining);
             remaining = 0;
         }
     }
-    if (!speed) m_MasterClockRemainder = (Uint8)((master + fraction) & 1);
     m_nCycleBudget = remaining;
     return ops;
 }

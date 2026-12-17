@@ -81,7 +81,7 @@ int main()
 #if SNGSU_BOUND_CODE
         b.BindProgramBank();
 #endif
-        // Include odd clock boundaries to verify the half-cycle carry.
+        // Include odd master-clock boundaries, with no duplicate CLSR division.
         const Int32 periods[3] = {24 + (Int32)(rnd() % 9),
                                   12 + (Int32)(rnd() % 9),
                                   18 + (Int32)(rnd() % 9)};
