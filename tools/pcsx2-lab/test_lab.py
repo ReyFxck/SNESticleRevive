@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import sys
 import unittest
+import tempfile
 import copy
 
 HERE = Path(__file__).resolve().parent
@@ -46,6 +47,36 @@ class LabTests(unittest.TestCase):
         for bad in (["nan:k"], ["0:Escape"], ["4:k:3"], ["2:k", "2.1:l"], ["1:k:inf"], ["2"], ["2:k", "1:l"]):
             with self.assertRaises(ValueError):
                 lab.parse_events(bad, 6)
+
+    def test_checkpoint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            template = root / "template"
+            name = "host_000-workload.s1a"
+            directory = template / "SNESticle/SNES"
+            (directory / "_pcsx2_meta").mkdir(parents=True)
+            (template / "_pcsx2_superblock").write_bytes(bytes(8192))
+            meta = bytearray(512)
+            meta[64:85] = b"host:000-workload.s1a"
+            (directory / "_pcsx2_meta" / name).write_bytes(meta)
+            (directory / name).write_bytes(b"old save")
+            state = root / "checkpoint.state"
+            payload = b"synthetic payload"
+            header = b"SNRSTATE" + struct.pack("<14I", 1, 64, len(payload),
+                0, 1234, 32768, 0, 0, 1, 0, 0, 0, 0, 0)
+            state.write_bytes(header + payload)
+            card = root / "card"
+            lab.inject_checkpoint(card, template, state, 1234, 32768)
+            self.assertEqual((card / "SNESticle/SNES" / name).read_bytes(), header + payload)
+            new_meta = (card / "SNESticle/SNES/_pcsx2_meta" / name).read_bytes()
+            self.assertEqual(struct.unpack_from("<I", new_meta, 4)[0], len(header + payload))
+            self.assertEqual(new_meta[64:85], b"host:000-workload.s1a")
+            self.assertEqual((directory / name).read_bytes(), b"old save")
+            with self.assertRaisesRegex(ValueError, "different ROM"):
+                lab.inject_checkpoint(root / "wrong", template, state, 5678, 32768)
+            state.write_bytes(header)
+            with self.assertRaisesRegex(ValueError, "payload size"):
+                lab.inject_checkpoint(root / "short", template, state, 1234, 32768)
 
     def test_compare(self):
         a = {"variant":"diag1", "rom_sha256":"private", "workload":"external", "status":"observed-frame-progress",

@@ -161,3 +161,28 @@ calculates `cpu_ms` and `cpu_no_sync_ms` from actual average EE cycles. The
 second excludes nested PPU synchronization, not other nested device work.
 The comparator also sums the WRAM/VBlank folded iteration counts over the
 same common windows, keeping an absent legacy metric distinct from zero.
+
+## Checkpoints de cena (privados, dezembro de 2026)
+
+Para comparar a mesma cena sem percorrer toda a abertura novamente, o
+runner aceita um checkpoint SNRSTATE v1 do slot 1 e um modelo local de
+memory card em pasta do PCSX2 (criado pelo próprio SNESticle ao salvar
+no slot 1, usando o nome do ROM do lab `000-workload.sfc` ou `.smc`).
+O runner copia esse cartão para o diretório temporário, preserva o nome
+PS2 original na metadata do arquivo e corrige o tamanho gravado.
+
+```sh
+# Acrescentar às opções normais, com caminhos exclusivamente privados:
+--rom /dados/rom.sfc --checkpoint /dados/cena.state \
+--card-template /dados/cartao-modelo --variants diag1 --seconds 24 \
+--capture-periodic --snapshot-every 3
+```
+
+Por padrão, L2/Cross dispara a carga do slot 1 após dois segundos;
+`--events 2:l:0.5 ...` permite acrescentar movimentos do personagem.
+O CRC32 e tamanho do ROM precisam coincidir com o cabeçalho do state.
+O cartão original não é modificado. O resultado guarda somente o hash
+do checkpoint, não seu conteúdo. Confirme visualmente a cena carregada
+e compare as janelas após a carga; a solicitação de quickload sozinha
+não comprova que o state foi aceito. Não publique os checkpoints, o
+cartão, ROMs, BIOS ou capturas de material privado.

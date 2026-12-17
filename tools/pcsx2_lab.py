@@ -15,6 +15,7 @@ import re
 import shutil
 import signal
 import subprocess
+import struct
 import sys
 import tempfile
 import time
@@ -223,6 +224,34 @@ def stop(proc):
 def read_log(path):
     return path.read_text(errors="replace") if path.is_file() else ""
 
+def inject_checkpoint(card, template, checkpoint, rom_crc, rom_size):
+    """Copy a private PCSX2 folder-memory-card template into the sandbox.
+
+    The raw folder filename sanitizes a colon; the PS2 directory entry
+    must retain the original colon and correct file length in its metadata.
+    """
+    state = checkpoint.read_bytes()
+    if len(state) < 64 or state[:8] != b"SNRSTATE":
+        raise ValueError("invalid checkpoint signature")
+    version, header_size, payload_size, _, crc, size = struct.unpack_from("<6I", state, 8)
+    if version != 1 or header_size != 64 or payload_size != len(state) - 64:
+        raise ValueError("invalid checkpoint header or payload size")
+    if crc != rom_crc or size != rom_size:
+        raise ValueError("checkpoint belongs to a different ROM")
+    name = "host_000-workload.s1a"
+    relative = Path("SNESticle/SNES")
+    metadata_path = relative / "_pcsx2_meta" / name
+    metadata = bytearray((template / metadata_path).read_bytes())
+    if len(metadata) != 512 or metadata[64:85] != b"host:000-workload.s1a":
+        raise ValueError("template must contain a native quicksave for host:000-workload")
+    if not (template / "_pcsx2_superblock").is_file():
+        raise ValueError("not a PCSX2 folder memory card")
+    struct.pack_into("<I", metadata, 4, len(state))
+    shutil.copytree(template, card)
+    (card / relative / name).write_bytes(state)
+    (card / metadata_path).write_bytes(metadata)
+
+
 def run_one(args, variant, out):
     out.mkdir(mode=0o700)
     # BIOS, memory cards and ROM copies never enter the result directory,
@@ -237,7 +266,7 @@ def _run_one(args, variant, out, scratch):
     guest = scratch / "guest"
     guest.mkdir()
     elf = args.builds / VARIANTS[variant]
-    boot = guest / elf.name
+    boot = guest / ("SNESticle.elf" if args.checkpoint else elf.name)
     shutil.copyfile(elf, boot)
     rom = guest / ("000-workload" + args.rom.suffix.lower() if args.rom else "audio-lab.sfc")
     if args.rom:
@@ -247,6 +276,13 @@ def _run_one(args, variant, out, scratch):
     expected_crc = f"{binascii.crc32(rom.read_bytes()):08X}"
     shutil.copyfile(args.ps2_bios, data/"bios"/"lab-bios.bin")
     ini = (ASSETS / "PCSX2.ini").read_text()
+    if args.checkpoint:
+        inject_checkpoint(data/"memcards"/"Mcd001.ps2", args.card_template,
+                          args.checkpoint, int(expected_crc, 16), rom.stat().st_size)
+        ini = ini.replace("L2 = Keyboard/1", "L2 = Keyboard/L")
+        ini = ini.replace("[EmuCore]", "[EmuCore]\nMcdFolderAutoManage = false")
+        ini = ini.replace("[UI]", "[UI]\nMcdFolderAutoManage = false")
+        ini += "\n[MemoryCards]\nSlot1_Enable = true\nSlot1_Filename = Mcd001.ps2\nMcdFolderAutoManage = false\n"
     (data/"inis"/"PCSX2.ini").write_text(ini)
     log = out / "emulog.txt"
     cmd = [str(args.pcsx2), "-nogui", "-batch", "-nofullscreen",
@@ -255,6 +291,7 @@ def _run_one(args, variant, out, scratch):
     result = {"variant": variant, "elf_sha256": sha(elf), "rom_sha256": sha(rom),
               "status": "not-started", "workload": "external" if args.rom else "audio-fixture",
               "heartbeat": [], "distinct_screen_samples": 0, "rom_crc32": expected_crc,
+              "checkpoint_sha256": sha(args.checkpoint) if args.checkpoint else None,
               "input_events": [], "screen_observations": [], "longest_static_sample_seconds": 0.0}
     with (out/"stdout.txt").open("wb") as stdout:
         proc = subprocess.Popen(cmd, cwd=guest, stdout=stdout, stderr=subprocess.STDOUT,
@@ -355,6 +392,8 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
     p.add_argument("--rom", type=Path, help="Optional user-supplied SNES ROM (observation only)")
+    p.add_argument("--checkpoint", type=Path, help="Private SNRSTATE slot-1 checkpoint matching --rom")
+    p.add_argument("--card-template", type=Path, help="Private PCSX2 folder memory card containing a native slot-1 save")
     p.add_argument("--capture", action="store_true", help="Keep the final virtual screen in the private result folder")
     p.add_argument("--capture-periodic", action="store_true", help="Keep periodic virtual screens privately")
     p.add_argument("--snapshot-every", type=float, default=5, help="Screen hash observation interval in host seconds")
@@ -374,6 +413,15 @@ def main():
         if (not args.rom.is_file() or args.rom.suffix.lower() not in (".sfc", ".smc")
                 or not 32768 <= args.rom.stat().st_size <= 16*1024*1024):
             p.error("provide a local SNES .sfc/.smc ROM (32 KiB–16 MiB)")
+    if bool(args.checkpoint) != bool(args.card_template):
+        p.error("--checkpoint and --card-template must be supplied together")
+    if args.checkpoint:
+        args.checkpoint = args.checkpoint.resolve()
+        args.card_template = args.card_template.resolve()
+        if not args.rom or not args.checkpoint.is_file() or not args.card_template.is_dir():
+            p.error("checkpoint mode requires a local ROM, state file and folder card template")
+        if not args.events:
+            args.events = ["2:l:0.5"]  # L2+Cross: load slot 1
     if not math.isfinite(args.seconds) or not math.isfinite(args.snapshot_every) or not 1 <= args.snapshot_every <= 300:
         p.error("finite duration and snapshot interval of 1–300 seconds required")
     try:

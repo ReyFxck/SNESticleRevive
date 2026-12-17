@@ -394,6 +394,22 @@ static inline void SnesPPUProbeMath4RGBA(Uint32 *out,
     out[3] = SnesPPUProbeBlendPixel(a3,b3,true,true,Half,Subtract,15);
 }
 
+template<bool Subtract, bool Half>
+static inline void SnesPPUProbeMath8RGBA(Uint32 *, const Uint8 *,
+    const Uint8 *, const Uint32 *, Uint32, bool, Uint32);
+
+template<bool Subtract, bool Half>
+static inline bool SnesPPUProbeCheckFlatMath8RGBA(const Uint32 *a, const Uint32 *b)
+{
+    const Uint8 indices[8] = {0,1,2,3,3,1,0,2};
+    Uint32 output[8] _ALIGN(16);
+    SnesPPUProbeMath8RGBA<Subtract,Half>(output,indices,indices,a,b[1],true,b[1]);
+    for (unsigned j=0;j<8;++j)
+        if (output[j] != SnesPPUProbeBlendPixel(a[indices[j]],b[1],true,true,Half,Subtract,15))
+            return false;
+    return true;
+}
+
 /* Test actual EE lane order, signed/unsigned saturation and quantization
    when the renderer is constructed. A compiler/assembler/toolchain change
    can never silently activate an incorrect native color math path. */
@@ -447,7 +463,11 @@ static inline bool SnesPPUProbeCheckNativeMath()
             !SnesPPUProbeCheckMath4RGBA<false,false>(a,b) ||
             !SnesPPUProbeCheckMath4RGBA<false,true>(a,b) ||
             !SnesPPUProbeCheckMath4RGBA<true,false>(a,b) ||
-            !SnesPPUProbeCheckMath4RGBA<true,true>(a,b))
+            !SnesPPUProbeCheckMath4RGBA<true,true>(a,b) ||
+            !SnesPPUProbeCheckFlatMath8RGBA<false,false>(a,b) ||
+            !SnesPPUProbeCheckFlatMath8RGBA<false,true>(a,b) ||
+            !SnesPPUProbeCheckFlatMath8RGBA<true,false>(a,b) ||
+            !SnesPPUProbeCheckFlatMath8RGBA<true,true>(a,b))
             return false;
     }
     return true;
@@ -482,6 +502,66 @@ static inline void SnesPPUProbeMath8RGBA(Uint32 *out, const Uint8 *main,
     const Uint8 *sub, const Uint32 *rgba, Uint32 fixedColor, bool flatSub,
     Uint32 flatOperand)
 {
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    if (flatSub && !((unsigned long)out & 15u))
+    {
+        // One broadcast operand and one mask setup serve both qwords.
+        // All source pixels are independently indexed; no alpha or color
+        // assumption is made about CGRAM. Half math floors both operands.
+        static const Uint32 masks[3][4] _ALIGN(16) = {
+            {0x7f7f7f7fu,0x7f7f7f7fu,0x7f7f7f7fu,0x7f7f7f7fu},
+            {0x00ffffffu,0x00ffffffu,0x00ffffffu,0x00ffffffu},
+            {0x80000000u,0x80000000u,0x80000000u,0x80000000u}
+        };
+        const Uint32 b = Half ? ((flatOperand >> 1) & 0x007f7f7fu) : flatOperand;
+        __asm__ __volatile__(
+            "pextlw $8,%[b],%[b]\n\t"
+            "pcpyld $8,$8,$8\n\t"
+            "lq $11,16(%[m])\n\t"
+            "lq $12,32(%[m])\n\t"
+            ".if %[half]\n\t"
+            "lq $13,0(%[m])\n\t"
+            ".endif\n\t"
+            "pextlw $9,%[a1],%[a0]\n\t"
+            "pextlw $10,%[a3],%[a2]\n\t"
+            "pcpyld $9,$10,$9\n\t"
+            ".if %[half]\n\t"
+            "psrlw $9,$9,1\n\t"
+            "pand $9,$9,$13\n\t"
+            ".endif\n\t"
+            ".if %[sub]\n\t"
+            "psubub $9,$9,$8\n\t"
+            ".else\n\t"
+            "paddub $9,$9,$8\n\t"
+            ".endif\n\t"
+            "pand $9,$9,$11\n\t"
+            "por $9,$9,$12\n\t"
+            "sq $9,0(%[out])\n\t"
+            "pextlw $9,%[a5],%[a4]\n\t"
+            "pextlw $10,%[a7],%[a6]\n\t"
+            "pcpyld $9,$10,$9\n\t"
+            ".if %[half]\n\t"
+            "psrlw $9,$9,1\n\t"
+            "pand $9,$9,$13\n\t"
+            ".endif\n\t"
+            ".if %[sub]\n\t"
+            "psubub $9,$9,$8\n\t"
+            ".else\n\t"
+            "paddub $9,$9,$8\n\t"
+            ".endif\n\t"
+            "pand $9,$9,$11\n\t"
+            "por $9,$9,$12\n\t"
+            "sq $9,16(%[out])"
+            : : [out] "r"(out), [m] "r"(masks), [b] "r"(b),
+                [a0] "r"(rgba[main[0]]), [a1] "r"(rgba[main[1]]),
+                [a2] "r"(rgba[main[2]]), [a3] "r"(rgba[main[3]]),
+                [a4] "r"(rgba[main[4]]), [a5] "r"(rgba[main[5]]),
+                [a6] "r"(rgba[main[6]]), [a7] "r"(rgba[main[7]]),
+                [half] "i"(Half), [sub] "i"(Subtract)
+            : "$8","$9","$10","$11","$12","$13","memory");
+        return;
+    }
+#endif
     for (unsigned j=0; j<8; j+=4)
     {
         const unsigned s0 = flatSub ? 0 : sub[j];
@@ -871,6 +951,16 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
            mask decoding or subscreen reads. Select the half rule once. */
         if (FixedSub && m == 255 && b == 255 && (h == 0 || h == 255))
         {
+            if (FullIntensity && h == 0 && fixedColor == 0)
+            {
+                // Adding/subtracting black without halving is identity,
+                // but still canonicalize alpha (including backdrop).
+                if (SnesPPUProbeFlat8(main+x))
+                    SnesPPUProbeFill8(out+x,lut[main[x]]|alpha);
+                else
+                    for (unsigned j=0;j<8;++j) out[x+j]=lut[main[x+j]]|alpha;
+                continue;
+            }
             // Flat backgrounds and large tiles often use the same index
             // for the entire cell. One cache lookup, two EE qword stores.
             if (SnesPPUProbeFlat8(main + x))
