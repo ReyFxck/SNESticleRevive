@@ -167,6 +167,7 @@ void SNPPUBlendGS::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint
 	if (pPal->Color32[uAddr] != uData)
 	{
 		pPal->Color32[uAddr] = uData;
+        m_ProbePairCache.Invalidate();
         if (m_bProbeLutReady) {
             unsigned i = (uAddr & ~0x18u) | ((uAddr & 0x10u) >> 1) | ((uAddr & 8u) << 1);
             ProbeTables().Set(i, uData, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache);
@@ -184,6 +185,7 @@ void SNPPUBlendGS::UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 
 
 	m_bProbeLutReady = FALSE;
     m_DimLut.Reset();
+    m_ProbePairCache.Invalidate();
 	pPal->Color32[0] = SNPPUColorConvert15to32(pCGRam[0]);
 	for (iEntry=1; iEntry < 256; iEntry++)
 	{
@@ -364,6 +366,10 @@ void SNPPUBlendGS::End()
 			(unsigned)_SNPPUGSDiag.KickCycles,
 			(unsigned)_SNPPUGSDiag.SyncCalls,
             (unsigned)_SNPPUGSDiag.DimDirectLines);
+        DLog("[snes-gs-pair] lookups/misses/skipped=%u/%u/%u",
+            (unsigned)m_ProbePairCache.totalProbes, (unsigned)m_ProbePairCache.totalMisses,
+            (unsigned)m_ProbePairCache.skipped);
+        m_ProbePairCache.totalProbes = m_ProbePairCache.totalMisses = m_ProbePairCache.skipped = 0;
         DLog("[snes-gs-pixels] samples/mismatch/backdrop/backdrop-blue/blue=%u/%u/%u/%u/%u lut-repairs=%u example y/x=%u/%u main/sub=%02X/%02X flags=%02X pal0/fixed/expected/output=%08X/%08X/%08X/%08X dark-backdrop-blue=%u",
             (unsigned)_SNPPUGSDiag.PixelSamples, (unsigned)_SNPPUGSDiag.PixelMismatch,
             (unsigned)_SNPPUGSDiag.BackdropSamples, (unsigned)_SNPPUGSDiag.BackdropBlue,
@@ -400,6 +406,7 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uOutAddr)
       m_nRawLines(0), m_iRawFirstLine(0), m_bProbeLutReady(FALSE)
 {
     m_ProbeFixedCache.Reset();
+    m_ProbePairCache.Reset();
 #if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
     // Check the actual MMI instructions once per renderer construction;
     // retain the bit-exact scalar path if a native check fails.
@@ -434,6 +441,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
     if (!m_bProbeLutReady)
     {
         tables.Rebuild(pInfo->Pal->Color32, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache);
+        m_ProbePairCache.Invalidate();
         m_bProbeLutReady = TRUE;
     }
     // The raw carrier uses two independent representations of CGRAM.
@@ -442,6 +450,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
     if (tables.RepairBackdrop(backdrop, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache))
     {
         m_DimLut.Set(0, tables.packed[0]);
+        m_ProbePairCache.Invalidate();
 #if SNDBG_LOG
         ++_SNPPUGSDiag.BackdropLutRepairs;
 #endif
@@ -458,7 +467,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
             pColorMask ? pColorMask[1].uMask8 : NULL,
             pColorMask ? pColorMask[2].uMask8 : NULL,
             SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
-            bAddSub, uIntensity, &m_ProbeFixedCache);
+            bAddSub, uIntensity, &m_ProbeFixedCache, &m_ProbePairCache);
 #if SNDBG_LOG
     _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
     if (bDirectMain && !bApplyIntensity) ++_SNPPUGSDiag.DirectMainLines;

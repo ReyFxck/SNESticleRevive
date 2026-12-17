@@ -439,6 +439,7 @@ private:
     Uint8  RamReadByte(Uint32 uAddr) const;
     void   RamWriteByte(Uint32 uAddr, Uint8 v);
     Uint32 RamLinear(Uint16 uAddr) const;     // RAMBR:addr -> offset linear
+    template<bool Byte> Uint16 RamLoadTimed(Uint16 addr, Int32 latency);
     Uint16 RamReadWordReady(Uint16 uAddr);   // caller drained write buffer
     Uint16 RamReadWord(Uint16 uAddr);        // com swap em endereco impar; drena writes pendentes
     void   RamWriteWord(Uint16 uAddr, Uint16 v);

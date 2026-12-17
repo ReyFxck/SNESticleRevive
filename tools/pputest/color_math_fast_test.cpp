@@ -104,6 +104,57 @@ static bool CheckPartialMath()
     return true;
 }
 
+template<bool Carrier16>
+static bool CheckPairCache()
+{
+    Uint8 main[256] _ALIGN(16), sub[256] _ALIGN(16), m[32], b[32], h[32];
+    Uint32 palette[256], expected[256] _ALIGN(16), actual[256] _ALIGN(16);
+    SnesPPUProbePaletteTables tables;
+    SnesPPUProbeFixedCache cache;
+    SnesPPUProbePairCache pairs;
+    cache.Reset(); pairs.Reset();
+    for (unsigned i=0;i<256;++i) palette[i]=Next();
+    tables.Rebuild(palette,Carrier16,cache);
+    Uint32 fc=0;
+    unsigned denseLines=0;
+    for (unsigned n=0;n<8192;++n)
+    {
+        if (!(n%31)) {
+            unsigned idx=(n%62) ? 0 : Next()&15;
+            unsigned slot=(idx&~0x18u)|((idx&0x10u)>>1)|((idx&8u)<<1);
+            palette[slot]=Next();
+            tables.Set(idx,palette[slot],Carrier16,cache);
+            pairs.Invalidate();
+        }
+        if (!(n%61)) fc=Next();
+        if (n==4096) { pairs.epoch=0xfffe0000u; pairs.Invalidate(); }
+        bool subtract=(n/55)&1;
+        unsigned intensity=(n/37)&15;
+        bool dense=(n/512)&1;
+        for (unsigned g=0;g<32;++g) {
+            m[g]=g%5 ? 255 : Next()&255;
+            b[g]=g%7 ? 255 : Next()&255;
+            h[g]=g%6 ? ((g&1)?0:255) : Next()&255;
+            unsigned ss=Next()&15;
+            for(unsigned j=0;j<8;++j) {
+                main[g*8+j]=Next()&(dense?255:15);
+                sub[g*8+j]=(g%3==0)?ss:Next()&(dense?255:15);
+            }
+        }
+        const bool fixed=(n/128)%4 == 3;
+        SnesPPUProbeCompose(expected,main,sub,palette,m,b,h,fc,fixed,subtract,intensity,Carrier16);
+        SnesPPUProbeComposeFast<Carrier16,true>(actual,main,sub,tables.lut,tables.packed,
+            m,b,h,fc,fixed,subtract,intensity,&cache,&pairs);
+        if (fixed && cache.denseReady) ++denseLines;
+        if (memcmp(actual,expected,sizeof(actual))) {
+            printf("FAIL pair cache carrier=%d iteration=%u\n",Carrier16,n); return false;
+        }
+    }
+    if (!pairs.totalProbes || pairs.totalMisses >= pairs.totalProbes || !pairs.skipped || !denseLines)
+        return false;
+    return true;
+}
+
 template<bool Subtract, bool Half, bool Carrier16>
 static bool CheckMath8()
 {
@@ -139,6 +190,8 @@ int main()
         std::puts("FAIL 8-pixel indexed math"); return 1;
     }
     if (!CheckCompose<false>() || !CheckCompose<true>()) return 1;
+    if (!CheckPairCache<false>() || !CheckPairCache<true>()) return 1;
+    puts("PASS 4194304 adaptive pair/fixed LUT pixels with CGRAM/effect changes and generation wrap");
     if (!CheckPartialMath<false>() || !CheckPartialMath<true>()) return 1;
     puts("PASS 4161536 partial math pixels (all 254 mask patterns, all brightness levels)");
     std::puts("PASS 4096 math vectors, 65536 indexed math pixels and 4194304 composed/direct pixels, exact RGBA and native carrier");

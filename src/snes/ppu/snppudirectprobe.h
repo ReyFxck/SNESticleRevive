@@ -519,19 +519,39 @@ struct SnesPPUProbeFixedCache
     // index, instead of loading and comparing a 64-bit RGB/effect key
     // for every pixel. Generic callers retain self-validating tags.
     Uint32 boundEpoch, boundEffect;
+    unsigned denseLines;
+    bool denseReady;
     Uint32 boundSource[256], boundTag[512], boundPixel[512];
     void BindPaletteEntry(unsigned i, Uint32 source) {
         if (boundSource[i] == source) return;
         boundSource[i] = source;
+        denseLines = 0; denseReady = false;
         boundTag[i] = boundTag[i+256] = 0;
     }
     void PrepareBound() {
         if (boundEffect == effect) return;
         boundEffect = effect;
+        denseLines = 0; denseReady = false;
         if (++boundEpoch == 0) {
             memset(boundTag, 0, sizeof(boundTag));
             boundEpoch = 1;
         }
+    }
+    // Stable fixed effects can expand an entire palette once instead of
+    // checking the per-index generation for every blended pixel. CGRAM
+    // changes or an HDMA effect change restart admission immediately.
+    template<bool Subtract, bool FullIntensity, bool Carrier16>
+    void PrepareDense(const Uint32 *packed, Uint32 fixedColor, unsigned brightness) {
+        if (denseReady || ++denseLines < 8) return;
+        for (unsigned i=0;i<256;++i) {
+            const Uint32 source=packed[i];
+            boundPixel[i]=SnesPPUProbeFinishPacked<FullIntensity,Carrier16>(
+                SnesPPUProbePackedMath<Subtract>(source,fixedColor,false),brightness);
+            boundPixel[i+256]=SnesPPUProbeFinishPacked<FullIntensity,Carrier16>(
+                SnesPPUProbePackedMath<Subtract>(source,fixedColor,true),brightness);
+            boundTag[i]=boundTag[i+256]=boundEpoch;
+        }
+        denseReady=true;
     }
     Uint64 key[512];
     Uint32 pixel[512];
@@ -540,6 +560,7 @@ struct SnesPPUProbeFixedCache
     void Reset() {
         effect = boundEffect = 0xffffffffu;
         boundEpoch = 1;
+        denseLines = 0; denseReady = false;
         memset(boundSource, 0, sizeof(boundSource));
         memset(boundTag, 0, sizeof(boundTag));
         for (unsigned i=0;i<512;++i) key[i]=~(Uint64)0;
@@ -552,6 +573,63 @@ struct SnesPPUProbeFixedCache
         if (e == effect) return;
         effect = e;
         // Old entries are rejected by their complete effect/source tag.
+    }
+};
+
+/* Real subscreen color math often combines the same few palette pairs
+   over many neighboring pixels/lines. Index keys are valid only within
+   one palette/effect generation; the owner invalidates at CGRAM changes.
+   Keep this optional working set at 4 KiB (half of the EE D-cache).
+   Back off on high-entropy scenes rather than thrashing the cache. */
+struct SnesPPUProbePairCache
+{
+    enum { Slots = 512, KeyBits = 17 };
+    struct Entry { Uint32 tag, pixel; };
+    Entry entries[Slots];
+    Uint32 epoch, effect, probes, misses, lines, cooldown;
+    Uint32 totalProbes, totalMisses, skipped;
+    bool dirty;
+
+    void Reset() {
+        memset(entries, 0, sizeof(entries));
+        epoch = 0; effect = ~0u; dirty = true;
+        probes = misses = lines = cooldown = 0;
+        totalProbes = totalMisses = skipped = 0;
+    }
+    void Invalidate() { dirty = true; }
+    bool Prepare(Uint32 fixedColor, unsigned intensity, bool subtract, bool carrier16) {
+        const Uint32 e = (fixedColor & 0xffffffu) | (intensity << 24) |
+            (Uint32(subtract) << 28) | (Uint32(carrier16) << 29);
+        if (dirty || e != effect) {
+            effect = e; dirty = false;
+            epoch += 1u << KeyBits;
+            if (!epoch) {
+                memset(entries, 0, sizeof(entries));
+                epoch = 1u << KeyBits;
+            }
+        }
+        if (cooldown) { --cooldown; ++skipped; return false; }
+        return true;
+    }
+    void EndLine() {
+        if (++lines < 16) return;
+        totalProbes += probes; totalMisses += misses;
+        if (probes >= 128 && misses * 2 > probes) cooldown = 64;
+        probes = misses = lines = 0;
+    }
+    template<bool Subtract, bool FullIntensity, bool Carrier16>
+    Uint32 Get(unsigned mi, unsigned si, bool half, const Uint32 *packed,
+               Uint32 fixedColor, unsigned brightness) {
+        const Uint32 key = (mi << 9) | (si << 1) | unsigned(half);
+        const Uint32 tag = epoch | key;
+        Entry &e = entries[((mi * 33u) ^ (si * 17u) ^ (half ? 256u : 0)) & (Slots-1)];
+        if (e.tag == tag) return e.pixel;
+        ++misses;
+        e.pixel = SnesPPUProbeFinishPacked<FullIntensity, Carrier16>(
+            SnesPPUProbePackedMath<Subtract>(packed[mi],
+                si ? packed[si] : fixedColor, half), brightness);
+        e.tag = tag;
+        return e.pixel;
     }
 };
 
@@ -669,8 +747,9 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
     const Uint8 *halfMask, Uint32 fixedColor, unsigned brightness,
-    SnesPPUProbeFixedCache *cache)
+    SnesPPUProbeFixedCache *cache, SnesPPUProbePairCache *pairs)
 {
+    const Uint32 *dense = FixedSub && Bound && cache->denseReady ? cache->boundPixel : 0;
     for (unsigned group = 0; group < 32; ++group)
     {
         unsigned m = mainMask ? mainMask[group] : 255u;
@@ -732,6 +811,12 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
            mask decoding or subscreen reads. Select the half rule once. */
         if (FixedSub && m == 255 && b == 255 && (h == 0 || h == 255))
         {
+            if (dense) {
+                const Uint32 *row=dense+(h ? 256 : 0);
+                if (SnesPPUProbeFlat8(main+x)) SnesPPUProbeFill8(out+x,row[main[x]]);
+                else for (unsigned j=0;j<8;++j) out[x+j]=row[main[x+j]];
+                continue;
+            }
             // Flat backgrounds and large tiles often use the same index
             // for the entire cell. One cache lookup, two EE qword stores.
             if (SnesPPUProbeFlat8(main + x))
@@ -781,6 +866,13 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                         SnesPPUProbePackedMath<Subtract>(packed[main[x]],operand,half), brightness));
                     continue;
                 }
+                if (pairs) {
+                    pairs->probes += 8;
+                    for (unsigned j=0;j<8;++j)
+                        out[x+j] = pairs->Get<Subtract,FullIntensity,Carrier16>(
+                            main[x+j],si,half,packed,fixedColor,brightness);
+                    continue;
+                }
                 // The operand no longer needs eight palette lookups or
                 // transparent-index checks on a uniform subscreen cell.
 #if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
@@ -796,6 +888,13 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                     out[x+j] = SnesPPUProbeFinishPacked<FullIntensity, Carrier16>(
                         SnesPPUProbePackedMath<Subtract>(packed[main[x+j]],operand,half), brightness);
                 }
+                continue;
+            }
+            if (pairs) {
+                pairs->probes += 8;
+                for (unsigned j=0;j<8;++j)
+                    out[x+j] = pairs->Get<Subtract,FullIntensity,Carrier16>(
+                        main[x+j],sub[x+j],half,packed,fixedColor,brightness);
                 continue;
             }
 #if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
@@ -815,6 +914,16 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             }
             continue;
         }
+        if (dense && FullIntensity && m == 255 && (h == 0 || h == b))
+        {
+            // Shadow/window edges: both branches select a prepared palette.
+            const Uint32 *row=dense+(h ? 256 : 0);
+            for (unsigned j=0;j<8;++j) {
+                const unsigned i=main[x+j];
+                out[x+j]=(b & (1u << j)) ? row[i] : (lut[i] | alpha);
+            }
+            continue;
+        }
         for (unsigned j = 0; j < 8; ++j, ++x)
         {
             unsigned bit = 1u << j;
@@ -829,8 +938,15 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             if (FixedSub && (m & bit) && (b & bit))
             {
                 unsigned index = main[x];
-                out[x] = SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16,Bound>(
+                out[x] = dense ? dense[index+((h & bit) ? 256 : 0)] :
+                    SnesPPUProbeFixedPixel<Subtract,FullIntensity,Carrier16,Bound>(
                     cache,index,packed,fixedColor,(h & bit) != 0,brightness);
+                continue;
+            }
+            if (!FixedSub && pairs && (m & bit) && (b & bit)) {
+                ++pairs->probes;
+                out[x] = pairs->Get<Subtract,FullIntensity,Carrier16>(
+                    main[x],sub[x],(h & bit) != 0,packed,fixedColor,brightness);
                 continue;
             }
             Uint32 a = (m & bit) ? packed[main[x]] : 0;
@@ -848,22 +964,27 @@ static inline void SnesPPUProbeComposeFastBrightness(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
     const Uint8 *halfMask, Uint32 fixedColor, unsigned intensity,
-    SnesPPUProbeFixedCache *cache)
+    SnesPPUProbeFixedCache *cache, SnesPPUProbePairCache *pairs = 0)
 {
     const unsigned brightness = intensity * 128u / 15u;
+    if (FixedSub && Bound && mainMask) {
+        if (intensity == 15) cache->PrepareDense<Subtract,true,Carrier16>(packed,fixedColor,brightness);
+        else cache->PrepareDense<Subtract,false,Carrier16>(packed,fixedColor,brightness);
+    }
     if (intensity == 15)
         SnesPPUProbeComposeFastImpl<FixedSub,Subtract,true,Carrier16,Bound>(
-            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache);
+            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache,pairs);
     else
         SnesPPUProbeComposeFastImpl<FixedSub,Subtract,false,Carrier16,Bound>(
-            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache);
+            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache,pairs);
 }
 template<bool Carrier16, bool Bound = false>
 static inline void SnesPPUProbeComposeFast(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
     const Uint8 *halfMask, Uint32 fixedColor, bool fixedSub,
-    bool subtract, unsigned intensity, SnesPPUProbeFixedCache *cache = 0)
+    bool subtract, unsigned intensity, SnesPPUProbeFixedCache *cache = 0,
+    SnesPPUProbePairCache *pairs = 0)
 {
     // Unmasked dim lines do not need to visit 32 groups or decode masks.
     // Keep alpha semantics identical to the scalar compositor.
@@ -883,13 +1004,17 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
         cache->Prepare(fixedColor, intensity, subtract, Carrier16);
         if (Bound) cache->PrepareBound();
     }
+    if (fixedSub || !mainMask || !pairs ||
+        !pairs->Prepare(fixedColor,intensity,subtract,Carrier16))
+        pairs = 0;
     fixedColor = SnesPPUProbePack(fixedColor);
     if (fixedSub) {
         if (subtract) SnesPPUProbeComposeFastBrightness<true,true,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
         else SnesPPUProbeComposeFastBrightness<true,false,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
     } else {
-        if (subtract) SnesPPUProbeComposeFastBrightness<false,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
-        else SnesPPUProbeComposeFastBrightness<false,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
+        if (subtract) SnesPPUProbeComposeFastBrightness<false,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,pairs);
+        else SnesPPUProbeComposeFastBrightness<false,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,pairs);
+        if (pairs) pairs->EndLine();
     }
 }
 

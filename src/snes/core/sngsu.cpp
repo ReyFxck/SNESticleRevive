@@ -508,6 +508,37 @@ Uint16 SNGSU::RamReadWord(Uint16 uAddr)
     return RamReadWordReady(uAddr);
 }
 
+// Timed LMS/LM/LDW/LDB. A mapped RAM-only load drains the old
+// pending byte and accounts for the read latency in a single operation.
+// A ROM event must still use the original event ordering.
+template<bool Byte>
+SNGSU_ALWAYS_INLINE Uint16 SNGSU::RamLoadTimed(Uint16 addr, Int32 latency)
+{
+    if (!m_RomDelay && m_pRamFast)
+    {
+        const Int32 pending = m_RamDelay;
+        m_LastStepClocks += pending + latency;
+        if (pending > 0)
+        {
+            if (m_RamBufValid)
+            {
+                m_pRamFast[m_RamPendingAddr & m_uRamMask] = m_RamPendingData;
+#if SNDBG_DEEP
+                ++m_Diag.RamWrites;
+#endif
+            }
+            m_RamDelay = 0;
+            m_RamBufValid = FALSE;
+        }
+        if (Byte) return m_pRamFast[RamLinear(addr) & m_uRamMask];
+        return RamReadWordReady(addr);
+    }
+    SyncRamBuffer();
+    AdvanceClocks(latency);
+    if (Byte) return RamReadByte(RamLinear(addr));
+    return RamReadWordReady(addr);
+}
+
 void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
 {
     GSU_PROFILE(GSU_PROF_WORD_STORE);
@@ -1520,9 +1551,8 @@ fetch_normal:
         m_LastStepClocks = instructionClocks;
         if (m_bAlt1) {                        // LMS Rn,(yy): Rn = word[ramb:kk*2]
             Uint16 addr = (Uint16)(Pipe(cacheClocks) * 2);
-            SyncRamBuffer();
-            AdvanceClocks(2 * (cacheClocks + 4));
-            Uint16 v = RamReadWordReady(addr); m_LastRamAddr = addr;
+            Uint16 v = RamLoadTimed<false>(addr, 2 * (cacheClocks + 4));
+            m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SMS (yy),Rn: word[ramb:kk*2] = Rn
             Uint16 addr = (Uint16)(Pipe(cacheClocks) * 2);
@@ -1540,9 +1570,8 @@ fetch_normal:
         m_LastStepClocks = instructionClocks;
         if (m_bAlt1) {                        // LM Rn,(hilo)
             Uint16 addr = PipeWord(cacheClocks);
-            SyncRamBuffer();
-            AdvanceClocks(2 * (cacheClocks + 4));
-            Uint16 v = RamReadWordReady(addr); m_LastRamAddr = addr;
+            Uint16 v = RamLoadTimed<false>(addr, 2 * (cacheClocks + 4));
+            m_LastRamAddr = addr;
             WriteRegister(n, v);
         } else if (m_bAlt2) {                 // SM (hilo),Rn
             Uint16 addr = PipeWord(cacheClocks);
@@ -1616,10 +1645,9 @@ fetch_normal:
     {
         m_LastStepClocks = instructionClocks;
         Uint16 addr = m_R[n];
-        SyncRamBuffer();
         const Int32 latency = cacheClocks + 4;
-        if (m_bAlt1) { AdvanceClocks(latency); WriteRegister(m_Dreg, (Uint16)RamReadByte(RamLinear(addr))); } // LDB
-        else { AdvanceClocks(2 * latency); WriteRegister(m_Dreg, RamReadWordReady(addr)); } // LDW
+        if (m_bAlt1) WriteRegister(m_Dreg, RamLoadTimed<true>(addr, latency)); // LDB
+        else WriteRegister(m_Dreg, RamLoadTimed<false>(addr, 2 * latency)); // LDW
         m_LastRamAddr = addr;
         instructionClocks = m_LastStepClocks;
     }
