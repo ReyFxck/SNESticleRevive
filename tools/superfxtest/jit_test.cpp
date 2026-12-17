@@ -272,6 +272,70 @@ static void repeatMemory()
     printf("JIT RAM read/write/steady pending and BRA: %u extra native-loop instructions; PASS\n",repeat);
 }
 
+// Two hot cached BRA blocks, outside each other's decode window. Warm
+// both entries in one instance, then require a fused native IR pair to
+// run, including delayed RAM writes, invalidation of the second half and
+// both clock selects. Check each slice against single-op execution.
+static void nativeChain()
+{
+    unsigned compiled=0,runs=0,ops=0,cases=0;
+    for(unsigned mode=0;mode<3;++mode)
+    for(unsigned speed=0;speed<2;++speed)
+    {
+        alignas(4) Uint8 rom[1024],otherRom[1024],ram[1024]={},otherRam[1024]={};
+        memset(rom,1,sizeof(rom));
+        for(unsigned i=0;i<10;++i){rom[0x20+i]=(Uint8)(0xd2+i%6);rom[0x70+i]=(Uint8)(0xd3+i%5);}
+        rom[0x2a]=5;rom[0x2b]=0x70-0x2c;rom[0x2c]=1;
+        rom[0x7a]=5;rom[0x7b]=(Uint8)(0x20-0x7c);rom[0x7c]=1;
+        if(mode) {rom[0x20]=0x31;rom[0x70]=0x41;}
+        if(mode==2)rom[0x29]=0x31;
+        memcpy(otherRom,rom,sizeof(rom));
+        SNGSU g,r;
+        g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));
+        r.SetMemory(otherRom,sizeof(otherRom),otherRam,sizeof(otherRam));
+        for(SNGSU *chip:{&g,&r}) {
+            chip->Reset();chip->m_CBR=(Uint16)(0xd000+mode*0x200);
+            chip->m_CLSR=speed;chip->m_CacheValid=~0u;
+            memcpy(chip->m_Cache,rom,sizeof(chip->m_Cache));
+        }
+        for(unsigned i=0;i<640;++i) {
+            const bool second=i&1;
+            // Both cold entries are observed repeatedly, at the precise
+            // pending-delay boundary expected after the first BRA.
+            for(SNGSU *chip:{&g,&r}) {
+                chip->m_R[15]=(Uint16)(chip->m_CBR+(second?0x70:0x20));
+                chip->m_Pipeline=1;chip->m_PipelineFetchClocks=2-speed;
+                chip->m_bGo=TRUE;chip->m_Sreg=chip->m_Dreg=0;chip->m_bAlt1=chip->m_bAlt2=chip->m_bB=FALSE;chip->m_R[1]=0x100;
+                // Store has one byte pending; BRA consumes two fetches.
+                chip->m_RamDelay=mode==2 && second?(6-speed)-2*(2-speed):0;
+                chip->m_RamBufValid=chip->m_RamDelay!=0;
+                chip->m_RamPendingAddr=0x101;chip->m_RamPendingData=0x67;
+            }
+            if(i==320){
+                const Uint16 address=(Uint16)(0x3100+((0x75-(g.m_CBR&511))&511));
+                g.WriteReg(address,0xe5);r.WriteReg(address,0xe5);
+            }
+            if(i==480){g.FlushCodeCache();r.FlushCodeCache();}
+            const Int32 budget=128;
+            const Int32 left=g.RunActiveCycles(budget);
+            Int32 old=budget;
+            while(old>0 && r.IsRunning()){r.Run(1);old-=r.m_LastStepClocks;}
+            assert(left==old && g.IsRunning()==r.IsRunning());
+            hash=14695981039346656037ULL;state(g,ram,sizeof(ram));
+            const Uint64 actual=hash;
+            hash=14695981039346656037ULL;state(r,otherRam,sizeof(otherRam));
+            if(actual!=hash){
+                fprintf(stderr,"native chain mismatch mode=%u speed=%u slice=%u\n",mode,speed,i);
+                abort();
+            }
+            ++cases;
+        }
+        compiled+=g.JitChainCompiles();runs+=g.JitChainRuns();ops+=g.JitChainRetired();
+    }
+    assert(compiled>0 && runs>0 && ops>100);
+    printf("JIT native linked IR: %u slices, %u builds, %u runs, %u retired; PASS\n",cases,compiled,runs,ops);
+}
+
 static void branchTrace()
 {
     unsigned runs=0,ops=0;
@@ -384,6 +448,7 @@ int main()
     persistentCacheProof();
     repeatLoop();
     repeatMemory();
+    nativeChain();
     branchTrace();
     plotInteriorCases();
 #if SNGSU_JIT_FORCE

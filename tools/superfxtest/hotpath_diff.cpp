@@ -709,6 +709,87 @@ static void compareExactKernelEdges()
            (unsigned long long)hash);
 }
 
+// Reach an exact kernel part way through a slice, not at its entry.
+static void compareKernelReentry()
+{
+    Uint8 rom[1024], ram[512];
+    const Uint8 store[] = {0x31,0xd1,0x3c,0xd1};
+    const Uint8 plot[] = {0x3c,0x4c};
+    unsigned cases=0;
+    for (unsigned kind : {0u,1u})
+    for (unsigned speed : {0u,1u})
+    for (unsigned off : {16u,29u,31u,480u,508u})
+    for (unsigned count : {0u,1u,2u,3u,8u,65535u})
+    for (unsigned budget : {5u,17u,35u,73u,132u,257u})
+    for (unsigned v=0; v<8; ++v)
+    {
+        memset(rom,1,sizeof(rom)); memset(ram,0x5a,sizeof(ram));
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)] = {};
+        SNGSU &g=*new(storage) SNGSU();
+        g.SetMemory(rom,sizeof(rom),ram,v==6?1:sizeof(ram));
+        g.Reset();
+        g.m_CBR=0x8000;g.m_R[13]=(Uint16)(0x8000+off);
+        g.m_R[15]=(Uint16)(g.m_R[13]-10); // start outside slice-entry span
+        g.m_R[12]=count;g.m_R[0]=0x1234;g.m_R[1]=(Uint16)(0xfff8+v);
+        g.m_R[2]=v*17;g.m_CLSR=speed;g.m_RAMBR=v&1;
+        g.m_SCMR=0x18|(v&3);g.m_POR=v;g.m_Color=v<2?0:0x37;
+        g.m_Pipeline=1;g.m_PipelineFetchClocks=2-speed;g.m_bGo=TRUE;
+        memset(g.m_Cache,1,512); memcpy(g.m_Cache+off,kind?plot:store,kind?2:4);
+        g.m_CacheValid=~0u;
+        if(v==5)g.m_CacheValid&=~(1u<<(off>>4));
+        if(v==7){g.m_RomDelay=6;g.m_RomPendingAddr=0x8010;g.m_bRomRead=TRUE;}
+        g.m_RamDelay=v;g.m_RamBufValid=v!=0;g.m_RamPendingAddr=3;
+        g.m_RamPendingData=0x9a;
+#if SNDBG_LOG
+        if(v==4)g.m_Runaway=1999989;
+#endif
+        g.RunCycles(budget);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        g.RunCycles(51);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        ++cases;
+    }
+    printf("mid-slice kernels: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
+}
+
+// CACHE and LJMP can change the mapping even when the next fetch has
+// the same guest line address. A prefetched byte still belongs to its
+// original mapping; subsequent ones must come from the new one.
+static void compareFetchLineProof()
+{
+    Uint8 rom[65536], ram[512];
+    unsigned cases=0;
+    for(unsigned mode=0;mode<3;++mode)
+    for(unsigned speed=0;speed<2;++speed)
+    for(unsigned budget : {1u,4u,8u,17u,35u,128u,257u})
+    {
+        memset(rom,1,sizeof(rom));memset(ram,1,sizeof(ram));
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)]={};
+        SNGSU &g=*new(storage) SNGSU();
+        g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CLSR=speed;g.m_Pipeline=1;g.m_PipelineFetchClocks=2-speed;g.m_bGo=TRUE;
+        g.m_CBR=0x8000;g.m_R[15]=0x8010;
+        memset(g.m_Cache,0xd1,512);g.m_CacheValid=~0u;
+        if(mode==0) {
+            g.m_Cache[16]=2; // CACHE relocates to 8010, invalidating old line
+            rom[0x12]=0xd3;rom[0x13]=0;
+        } else if(mode==1) {
+            g.m_Cache[16]=0x3d;g.m_Cache[17]=0x98;
+            g.m_R[0]=0x8010;g.m_R[8]=1;
+            rom[0x8010]=0xd3;rom[0x8011]=0;
+        } else {
+            g.m_PBR=0x70;g.m_CBR=0x4000;g.m_R[15]=0x0010;
+#if SNGSU_BOUND_CODE
+            g.BindProgramBank();
+#endif
+            g.m_RamBufValid=TRUE;g.m_RamDelay=5;
+            g.m_RamPendingAddr=0x12;g.m_RamPendingData=0;
+        }
+        g.RunCycles(budget);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        g.RunCycles(129);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        ++cases;
+    }
+    printf("local fetch proof: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
+}
+
 // Fast ROM bank metadata is derived from actual SetMemory bindings,
 // never from a cached PBR. Exercise all banks, revisions, rebinds and
 // LoROM half-bank/16-bit wrap boundaries.
@@ -850,7 +931,7 @@ static void benchmark()
 int main(int argc, char **argv)
 {
     guestStateOnly = argc == 2 && strcmp(argv[1], "--guest-state") == 0;
-    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareRomBankEdges(); compareProgramBinding(); }
+    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareKernelReentry(); compareFetchLineProof(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
     return 0;
 }

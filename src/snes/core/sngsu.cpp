@@ -57,6 +57,17 @@ static inline void InvalidateJitCacheProof(const SNGSU *chip)
 
 #include <string.h>
 
+// Within a single Step decode loop, mapped code lines remain stable
+// until CACHE/LJMP changes the mapping. The byte itself is always read
+// live, including uncached program RAM; no instruction bytes are cached
+// in host metadata. The reference path remains available for A/B.
+#ifndef SNGSU_STRUCTURAL
+#define SNGSU_STRUCTURAL 1
+#endif
+#ifndef SNGSU_HOT_FETCH
+#define SNGSU_HOT_FETCH SNGSU_STRUCTURAL
+#endif
+
 extern "C" void DLog(const char *fmt, ...);
 #if SNDBG_DEEP
 #include "../../common/debug/profctr.h"
@@ -194,6 +205,7 @@ void SNGSU::Reset()
     m_JitSampleTicks = m_JitHitTicks = 0;
     m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
     m_JitRamRuns=m_JitPendingRuns=m_JitPlotRuns=m_JitPlotRefused=m_JitValidatedHits=0;
+    m_JitChainRuns=m_JitChainRetired=m_JitChainCompiles=0;
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -444,6 +456,7 @@ void SNGSU::ClearDiagWindow()
     m_JitSampleTicks = m_JitHitTicks = 0;
     m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
     m_JitRamRuns=m_JitPendingRuns=m_JitPlotRuns=m_JitPlotRefused=m_JitValidatedHits=0;
+    m_JitChainRuns=m_JitChainRetired=m_JitChainCompiles=0;
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -1267,6 +1280,14 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
     ++m_Profile.opcode[m_Pipeline];
     GSU_PROFILE(GSUOpStage(m_Pipeline));
 #endif
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP
+    // A proof is local to a continuous interpreter invocation. CPU MMIO
+    // can only mutate the chip between invocations; CACHE/LJMP explicitly
+    // clear it. No global proof table, memory allocation or hash lookup.
+    Uint32 provedLine = 0x10000u;
+    const Uint8 *lineBytes = nullptr;
+    Int32 lineClocks = 0;
+#endif
 #if !SNDBG_DEEP
 fetch_normal:
 #endif
@@ -1293,7 +1314,44 @@ fetch_normal:
     // esse byte como delay slot e muda somente a proxima origem de fetch.
     if (fetch > 0) AdvanceFetchEvents(fetch);
     Uint8 op = m_Pipeline;
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP
+    const Uint16 fetchPC = m_R[15];
+    const Uint32 line = fetchPC >> 4;
+    if (line == provedLine)
+    {
+        m_Pipeline = lineBytes[fetchPC & 15];
+        m_PipelineFetchClocks = lineClocks;
+#if SNDBG_LOG
+        if (lineClocks != cacheClocks) ++m_OutsideFetches;
+#endif
+    }
+    else
+    {
+        m_Pipeline = CodeRead(fetchPC, m_PipelineFetchClocks, cacheClocks);
+        // The miss path has validated/filled the cache line already. Cost
+        // of that first fetch remains intact; reuse only subsequent reads.
+        const Uint16 off = (Uint16)(fetchPC - m_CBR);
+        if (!(m_CBR & 15))
+        {
+            if (off < 512)
+            {
+                lineBytes = m_Cache + (off & ~15u);
+                lineClocks = cacheClocks;
+                provedLine = line;
+            }
+            else if (m_CodeFast.base && (m_CodeFast.mask & 15) == 15)
+            {
+                // The aligned 16-byte span cannot straddle a mapping
+                // mirror, and every read observes live program RAM.
+                lineBytes = m_CodeFast.base + ((fetchPC & ~15u) & m_CodeFast.mask);
+                lineClocks = cacheClocks + 4;
+                provedLine = line;
+            }
+        }
+    }
+#else
     m_Pipeline = CodeRead(m_R[15], m_PipelineFetchClocks, cacheClocks);
+#endif
 
     Uint8 n;
     Bool take; // branch condition, assigned only by branch opcodes
@@ -1631,6 +1689,59 @@ fetch_normal:
         m_Diag.Branches++;
         if (m_R[12] != 0) m_Diag.BranchesTaken++;
 #endif
+#if SNGSU_CACHED_BLOCKS && SNGSU_STRUCTURAL
+        // A taken LOOP can reach a known cached kernel *inside* a long
+        // scheduler slice. Enter at the prefetched delay slot rather than
+        // interpreting the rest of the loop until the next CPU boundary.
+        // Only the two exact, measured signatures merit this extra check.
+        if ((Uint16)(m_R[12] - 1) >= 2 && m_R[12] &&
+            m_PipelineFetchClocks == cacheClocks &&
+            remaining - instructionClocks >= 4 * cacheClocks &&
+            (m_Pipeline == 0xd1 || m_Pipeline == 0x4c))
+        {
+            const Uint32 off = (Uint16)(m_R[13] - m_CBR);
+            const Uint32 width = m_Pipeline == 0xd1 ? 4u : 2u;
+            if (off <= 512u - width &&
+                (m_CacheValid & (1u << (off >> 4))) &&
+                (m_CacheValid & (1u << ((off + width - 1) >> 4))))
+            {
+                const Uint8 *const code = m_Cache + off;
+                const bool store = width == 4 && !m_RomDelay && m_pRamFast &&
+                    remaining - instructionClocks >= 2 * (cacheClocks == 1 ? 10 : 14) &&
+                    code[0] == 0x31 && code[1] == 0xd1 && code[2] == 0x3c && code[3] == 0xd1;
+                const bool plot = width == 2 && code[0] == 0x3c && code[1] == 0x4c;
+                if (store || plot)
+                {
+                    // Publish exactly the state after LOOP, before the
+                    // slot fetch. The existing kernels own all subsequent
+                    // events, clocks, clipping and terminal branch guards.
+                    ResetPrefix();
+                    ++m_R[15];
+                    m_LastStepClocks = instructionClocks;
+#if SNDBG_LOG
+                    m_Runaway = retired;
+#endif
+                    const Int32 budget = remaining - instructionClocks;
+                    const Int32 tail = store ? RunExactStoreKernel(budget, 3, cacheClocks)
+                        : RunExactPlotKernel(budget, cacheClocks, TRUE);
+#if SNDBG_LOG
+                    retired = m_Runaway;
+#endif
+                    if (tail != budget)
+                    {
+                        // Kernel already debited its own work. Preserve
+                        // Step's caller contract (one final clock debit).
+#if !SNDBG_DEEP
+                        if (tail > 0) { remaining = tail; goto fetch_normal; }
+#endif
+                        remaining = tail + m_LastStepClocks;
+                    }
+                    // A refused kernel still retired LOOP normally.
+                    return TRUE;
+                }
+            }
+        }
+#endif
         // Execute INC in the delay slot, fetching from the resolved target
         // (or the fall-through address) before incrementing R1.
         if ((m_Pipeline == 0xd1 || m_Pipeline == 0x4c || m_Pipeline == 0x01) &&
@@ -1687,6 +1798,9 @@ fetch_normal:
             m_R[15] = m_R[m_Sreg];
             m_CBR = (Uint16)(m_R[15] & 0xFFF0);
             FlushCodeCache();
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP
+            provedLine = 0x10000u;
+#endif
         } else {                               // JMP: R15=Rn
             m_R[15] = m_R[n];
         }
@@ -1719,7 +1833,12 @@ fetch_normal:
     {
         Uint16 next = (Uint16)(m_R[15] & 0xFFF0);
         // Keep existing cache lines when the aligned base has not changed.
-        if (next != m_CBR) { m_CBR = next; FlushCodeCache(); }
+        if (next != m_CBR) {
+            m_CBR = next; FlushCodeCache();
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP
+            provedLine = 0x10000u;
+#endif
+        }
     }
         break;
     case 0x00: // STOP
@@ -2816,6 +2935,12 @@ struct alignas(64) JitEntry {
     Uint32 lineMask,hotPrefix,validationEpoch;
     Uint32 codeOffset, repeatReciprocal;
     alignas(4) Uint8 guest[MaxBytes];
+    // Optional fused pair of already admitted cached leaves. Keep the
+    // normal translation entry at 128 bytes; the code lives in a separate
+    // bounded arena so linking cannot starve ordinary leaves.
+    Uint32 chainOffset,chainTargetOffset;
+    Uint16 chainSlot,chainWords,chainCost,staticNextPc;
+    Uint8 chainProbe,staticExit,pendingEnd;
 };
 static_assert(sizeof(JitEntry)==128, "JIT cache entry footprint");
 // Shared, bounded, pointer-free translation cache. Generated code is
@@ -2825,6 +2950,9 @@ static JitEntry jitCache[JitSets][JitWays];
 static Uint8 jitVictim[JitSets];
 alignas(64) static Uint32 jitArena[JitArenaWords];
 static Uint32 jitUsed;
+enum { JitChainWords=32*1024 };
+alignas(64) static Uint32 jitChainArena[JitChainWords];
+static Uint32 jitChainUsed;
 static_assert((JitArenaWords & 15)==0,"cache alignment");
 static inline bool EqualBase(const JitKey &a,const JitKey &b) {
     return a.prefix==b.prefix && a.sig==b.sig && a.pc==b.pc &&
@@ -2979,6 +3107,11 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
             return false;
         }
         e->validationEpoch=0;
+        e->chainSlot=e->chainWords=e->chainCost=0;
+        e->chainOffset=e->chainTargetOffset=0;
+        e->chainProbe=0;e->pendingEnd=plan.pendingEnd;
+        e->staticExit=plan.flow==0 || plan.flow==5;
+        e->staticNextPc=plan.flow==5?plan.target:plan.pc;
         e->codeOffset=jitUsed;jitUsed+=aligned;
         Uint32 *const code=jitArena+e->codeOffset;
         e->repeat=repeat;
@@ -2999,6 +3132,56 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         return true;
 }
 
+// Recreate the exact IR of each admitted leaf from its already-validated
+// byte window. A static join can then use one register allocator, one flag
+// liveness walk and one native prologue/epilogue; it is not two leaf calls
+// hidden behind a C++ wrapper.
+static bool ReconstructPlan(Plan &p,const JitEntry &e)
+{
+    const JitKey &k=e.key;
+    const Prefix pre={(Uint8)(k.prefix&15),(Uint8)((k.prefix>>4)&15),
+        (Uint8)((k.prefix>>8)&1),(Uint8)((k.prefix>>9)&1),(Uint8)((k.prefix>>10)&1)};
+    if(!Decode(p,k.op,e.guest,e.bytes,k.pc,pre,k.initial,k.fetch,k.budget,k.fetch,k.fast,
+        k.ready&1,k.ready&2,k.ready&4,e.count,k.delay))return false;
+    return p.count==e.count && p.bytes==e.bytes && p.cost==e.cost && p.last==e.last &&
+        p.next==e.next && p.pendingEnd==e.pendingEnd && !memcmp(&p.end,&e.end,sizeof(Prefix)) &&
+        (p.flow==0 || p.flow==5)==bool(e.staticExit) &&
+        (!e.staticExit || (p.flow==5?p.target:p.pc)==e.staticNextPc);
+}
+
+static __attribute__((noinline)) bool CompileChain(JitEntry &a,const JitEntry &b,
+                                                   unsigned slot,Layout layout)
+{
+    if(a.count+b.count>MaxOps || jitChainUsed+MaxWords>JitChainWords)return false;
+    Plan p,q;
+    if(!ReconstructPlan(p,a) || !ReconstructPlan(q,b))return false;
+    // A's exit PC is static, and its prefixes and latched opcode have
+    // already been matched to B's key. A's unconditional BRA is emitted
+    // as a no-op: every subsequent PC operand is known in the merged IR.
+    memcpy(p.ops+p.count,q.ops,q.count*sizeof(Op));
+    p.count+=q.count;p.cost+=q.cost;p.last=q.last;
+    p.end=q.end;p.next=q.next;p.pc=q.pc;p.flow=q.flow;p.target=q.target;
+    p.usesRam|=q.usesRam;p.writesRam|=q.writesRam;
+    p.usesRom|=q.usesRom;p.usesPlot|=q.usesPlot;p.pendingEnd=q.pendingEnd;
+    unsigned live=AllFlags;
+    for(int i=p.count-1;i>=0;--i) {
+        Op &o=p.ops[i];o.live=o.flags&live;live=(live&~o.flags)|o.reads;
+    }
+    Compiler assembler(layout);
+    if(!assembler.finish(p,a.key.fetch+4,false))return false;
+    const unsigned aligned=(assembler.size+15u)&~15u;
+    if(jitChainUsed+aligned>JitChainWords)return false;
+    Uint32 *code=jitChainArena+jitChainUsed;
+    memcpy(code,assembler.code,assembler.size*4);
+#if !SNGSU_JIT_TEST
+    SyncDCache(code,code+assembler.size);FlushCache(2);
+#endif
+    a.chainOffset=jitChainUsed;jitChainUsed+=aligned;
+    a.chainWords=assembler.size;a.chainCost=p.cost;a.chainTargetOffset=b.codeOffset;
+    a.chainSlot=slot; // publish only after executable words and metadata
+    return true;
+}
+
 }
 
 static void AdvanceJitValidationEpoch()
@@ -3016,12 +3199,92 @@ static void ResetNativeCache()
     memset(jitVictim,0,sizeof(jitVictim));
     memset(jitHint,0,sizeof(jitHint));
     memset(jitCooldown,0,sizeof(jitCooldown));
-    jitUsed=0;
+    jitUsed=0;jitChainUsed=0;
 }
 #endif
-SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(const void *entry,Int32 remaining,Uint32 &retired)
+// Only cached, non-repeating, static-exit leaves can form the first half.
+// No PLOT or ROM bus events: both halves' buffered RAM timing is handled
+// by the same emitted IR, with the exact pending delay at the join.
+__attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remaining,Uint32 &retired)
 {
-    const JitEntry &e=*static_cast<const JitEntry *>(entry);
+    JitEntry &a=*static_cast<JitEntry *>(entry);
+    const unsigned clock=2-(m_CLSR&1);
+    if(!jitValidationActive || a.validationEpoch!=jitValidationEpoch ||
+       a.cacheOff==0xffff || a.key.fetch!=clock || m_RomDelay ||
+       m_RamDelay!=a.key.delay || (a.key.delay && !m_RamBufValid))
+        return remaining;
+    unsigned slot=a.chainSlot;
+    if(!slot) {
+        a.chainProbe=63;
+        const Uint32 hint=jitHint[a.staticNextPc];
+        if(!JitHintMatches(hint,a.next,remaining-a.cost))return remaining;
+        slot=hint&8191u;
+    }
+    if(!slot || slot>JitSets*JitWays)return remaining;
+    JitEntry &b=jitCache[(slot-1)/JitWays][(slot-1)&(JitWays-1)];
+    if(&a==&b || b.status!=2 || (a.chainSlot && b.codeOffset!=a.chainTargetOffset)) {
+        a.chainSlot=0;a.chainProbe=63;return remaining;
+    }
+    const unsigned prefix=a.end.s|(a.end.d<<4)|(a.end.a1<<8)|(a.end.a2<<9)|(a.end.b<<10);
+    if(b.repeat || (b.requirements&10) || b.key.pc!=a.staticNextPc ||
+       b.key.op!=a.next || b.key.initial!=a.key.fetch || b.key.fetch!=clock ||
+       b.key.fast!=a.key.fast || b.key.prefix!=prefix || b.key.delay!=a.pendingEnd ||
+       b.cost>remaining-a.cost || b.cacheOff==0xffff ||
+       b.cacheOff!=(Uint16)(b.key.pc-m_CBR) ||
+       b.validationEpoch!=jitValidationEpoch || (m_CacheValid&b.lineMask)!=b.lineMask ||
+       ((a.requirements|b.requirements)&1 && (!m_pRamFast || !m_uRamMask ||
+         (reinterpret_cast<uintptr_t>(m_pRamFast)&1))))
+        return remaining;
+    const unsigned count=a.count+b.count;
+#if SNDBG_LOG
+    if((retired<=2000000u && count>2000000u-retired) ||
+       count>0xffffffffu-retired)return remaining;
+#endif
+    if(!a.chainSlot) {
+        if(!CompileChain(a,b,slot,{offsetof(SNGSU,m_R),offsetof(SNGSU,m_ZS),
+            offsetof(SNGSU,m_bCY),offsetof(SNGSU,m_bOV),offsetof(SNGSU,m_uRamMask),
+            offsetof(SNGSU,m_RAMBR),offsetof(SNGSU,m_LastRamAddr),offsetof(SNGSU,m_RomBuffer),
+            offsetof(SNGSU,m_Color),offsetof(SNGSU,m_POR),offsetof(SNGSU,m_RamDelay),
+            offsetof(SNGSU,m_RamBufValid),offsetof(SNGSU,m_RamPendingAddr),offsetof(SNGSU,m_RamPendingData),
+            offsetof(SNGSU,m_SCMR),offsetof(SNGSU,m_PixColor),offsetof(SNGSU,m_PixFlags)}))
+            return remaining;
+#if SNDBG_LOG
+        ++m_JitChainCompiles;
+#endif
+    }
+#if SNGSU_JIT_TEST
+    ExecuteWords(jitChainArena+a.chainOffset,a.chainWords,this,sizeof(*this),m_pRamFast,m_uRamSize,1);
+#else
+    typedef void (*NativeLeaf)(SNGSU *,Uint8 *,unsigned);
+    reinterpret_cast<NativeLeaf>(jitChainArena+a.chainOffset)(this,m_pRamFast,1);
+#endif
+    // No ROM event is pending and any RAM event is emitted in the joined
+    // plan. A's intermediate pipeline and flags have no external observer.
+    m_Pipeline=b.next;m_PipelineFetchClocks=b.key.fetch;m_LastStepClocks=b.last;
+    memcpy((Uint8 *)this+offsetof(SNGSU,m_Sreg),&b.end,sizeof(Uint32));
+    m_bB=b.end.b;
+#if SNDBG_LOG
+    retired+=count;m_JitRetired+=count;++m_JitRuns;
+    ++m_JitChainRuns;m_JitChainRetired+=count;
+    if((a.requirements|b.requirements)&1)++m_JitRamRuns;
+    if(a.key.delay||b.key.delay)++m_JitPendingRuns;
+#endif
+    return remaining-a.chainCost;
+}
+
+SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired)
+{
+    JitEntry &e=*static_cast<JitEntry *>(entry);
+    if(e.staticExit && !e.repeat && !(e.requirements&10) && e.cacheOff!=0xffff &&
+       jitValidationActive && remaining>=e.cost+(e.chainSlot?e.chainCost-e.cost:16)) {
+        // A failed cold link is retried only once per 64 useful entries.
+        // Existing compiled links need only live guards and one leaf call.
+        if(e.chainSlot || !e.chainProbe) {
+            if(!e.chainSlot)e.chainProbe=63;
+            const Int32 next=TryNativeChain(&e,remaining,retired);
+            if(next!=remaining)return next;
+        } else --e.chainProbe;
+    }
     if(e.requirements&8) {
         const unsigned x=m_R[1]&255,y=m_R[2]&255;
         if(m_PixOffset[0]!=(y*32+(x>>3)) ||
@@ -3227,7 +3490,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     unsigned set=(hash^(hash>>13))&(JitSets-1);
 #if SNGSU_JIT_FORCE
     if(jitUsed+MaxWords>JitArenaWords) {
-        memset(jitCache,0,sizeof(jitCache));memset(jitHint,0,sizeof(jitHint));jitUsed=0;
+        memset(jitCache,0,sizeof(jitCache));memset(jitHint,0,sizeof(jitHint));jitUsed=0;jitChainUsed=0;
     }
 #endif
     JitEntry *e=nullptr;

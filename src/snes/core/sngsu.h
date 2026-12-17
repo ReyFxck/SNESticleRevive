@@ -245,6 +245,9 @@ public:
     Uint32 JitPlotRuns() const { return m_JitPlotRuns; }
     Uint32 JitPlotRefused() const { return m_JitPlotRefused; }
     Uint32 JitValidatedHits() const { return m_JitValidatedHits; }
+    Uint32 JitChainRuns() const { return m_JitChainRuns; }
+    Uint32 JitChainRetired() const { return m_JitChainRetired; }
+    Uint32 JitChainCompiles() const { return m_JitChainCompiles; }
     Uint32 JitSamples() const { return m_JitSamples; }
     Uint32 JitHitSamples() const { return m_JitHitSamples; }
     Uint32 JitCompileTicks() const { return m_JitCompileTicks; }
@@ -389,6 +392,7 @@ private:
     Uint32 m_JitProbes, m_JitSamples, m_JitHitSamples, m_JitCompileTicks;
     Uint32 m_JitHotHits,m_JitColdProbes,m_JitThrottled,m_JitRepeatRuns,m_JitRepeatOps;
     Uint32 m_JitRamRuns,m_JitPendingRuns,m_JitPlotRuns,m_JitPlotRefused,m_JitValidatedHits;
+    Uint32 m_JitChainRuns,m_JitChainRetired,m_JitChainCompiles;
     Uint64 m_JitSampleTicks, m_JitHitTicks;
     Uint32 m_OutsideFetches, m_LineFills;
 #if SNDBG_DEEP
@@ -462,7 +466,8 @@ private:
     Int32 RunNativeBlock(Int32 remaining, Uint32 &retired);
     Int32 TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot);
     Int32 FindNativeBlock(Int32 remaining, Uint32 &retired);
-    Int32 ExecuteNativeBlock(const void *entry,Int32 remaining,Uint32 &retired);
+    Int32 ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired);
+    Int32 TryNativeChain(void *entry,Int32 remaining,Uint32 &retired);
 #endif
     Int32  TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op);
     Int32  RunCachedLoop(Int32 remaining);
