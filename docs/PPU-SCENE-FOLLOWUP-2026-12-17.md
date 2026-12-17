@@ -33,3 +33,22 @@ pixels, partial masks and native carrier comparisons; Mode 7 scalar
 reference covers signed extreme steps, flips, wrapping and clamp/black.
 No new audio, RF-AUDS2, DSP-4, frameskip or guest clock changes.
 Native scene measurement is required before declaring a gain.
+
+Native follow-up (bf88af2, Diag1, same PCSX2 configuration):
+
+- EarthBound at f960: 22.80 -> 19.08 ms/core frame (-16.3%);
+  f960–1440 matched five sampled states, median 18.895 -> 18.803 ms
+  (-0.49%), with zero sampled GS pixel mismatches. Full brightness is
+  back near the original MMI throughput. Group-cache miss rate was
+  about 82%, so the admission controller correctly backs off.
+- Tales star intro: same wall-timed input schedule and visual scene,
+  not the same sampled CPU/SPC state at the report boundaries. The
+  common 2640–3360 windows were 20.182 -> 19.953 ms (-1.13%),
+  GS copy 6656 -> 6423 ticks/line; both stayed near 30 presented FPS.
+  This is observational, not a fully state-matched A/B.
+- Portable replay reaches the village and can save a checkpoint inside
+  the shadow of a tree; this is not a native PS2 timing measurement.
+
+Host video CI uses -Werror, unlike the PPU differential fixture.
+Mark the native-only RGBA LUT argument used on the scalar build;
+both screen-blit and PPU suites pass locally. No change in math.

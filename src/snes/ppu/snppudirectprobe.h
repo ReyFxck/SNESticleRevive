@@ -659,6 +659,7 @@ struct SnesPPUProbePairCache
     void ComposeCell(Uint32 *out,const Uint8 *main,const Uint8 *sub,
         const Uint32 *lut,const Uint32 *packed,Uint32 fixedColor,
         bool half,bool flatSub,Uint32 flatOperand) {
+        (void)lut; // Native MMI uses the RGBA palette; scalar builds use packed RGB.
         Cell *c=ProbeCell(out,main,sub,half);
         if (!c) return;
 #if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
