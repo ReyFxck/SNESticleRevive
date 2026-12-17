@@ -34,11 +34,19 @@ static inline bool JitHintMatches(Uint32 h,Uint8 op,Int32 remaining) {
 }
 static Uint8 jitCooldown[65536];
 static Uint8 jitSelfState;
-// A cached-byte proof is valid only within this uninterrupted cycle slice,
-// and only until an instruction cache fill/invalidate/write.
+// A cached-byte proof is tied to the current chip instance and its
+// actual instruction-cache contents, not the scheduler's slice length.
+// Every cache mutation, CBR relocation and Reset invalidates the proof.
+// Uncached program bytes (including writable cartridge RAM) still compare
+// their contents on every native entry.
 static Uint32 jitValidationEpoch;
+static const SNGSU *jitValidationOwner;
 static bool jitValidationActive;
 static void AdvanceJitValidationEpoch();
+static inline void InvalidateJitCacheProof(const SNGSU *chip)
+{
+    if (jitValidationOwner == chip) AdvanceJitValidationEpoch();
+}
 #if SNDBG_LOG && !SNGSU_JIT_TEST
 #include "../../common/debug/profctr.h"
 #endif
@@ -143,6 +151,10 @@ void SNGSU::SetVersion(Uint8 uVersion)
 
 void SNGSU::Reset()
 {
+#if SNGSU_JIT_ACTIVE
+    // Includes construction at a reused address and explicit reset.
+    InvalidateJitCacheProof(this);
+#endif
     memset(m_R, 0, sizeof(m_R));
     m_ZS = 1; m_bCY = m_bOV = FALSE;
     m_bGo = FALSE;
@@ -408,7 +420,7 @@ inline void SNGSU::RamBufferWrite(Uint32 uAddr, Uint8 v)
 void SNGSU::FlushCodeCache()
 {
 #if SNGSU_JIT_ACTIVE
-    if(jitValidationActive)AdvanceJitValidationEpoch();
+    InvalidateJitCacheProof(this);
 #endif
     m_CacheValid = 0;
 }
@@ -650,7 +662,7 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
                 dst[i] = RawCodeRead((Uint16)(base + i));
     }
 #if SNGSU_JIT_ACTIVE
-    if(jitValidationActive)AdvanceJitValidationEpoch();
+    InvalidateJitCacheProof(this);
 #endif
     m_CacheValid |= (Uint32)1 << line;
     nFetchClocks = 16 * nMemClocks;
@@ -788,7 +800,7 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
     {
         Uint32 off = ((a - 0x3100) + (m_CBR & 0x01FF)) & 0x01FF;
 #if SNGSU_JIT_ACTIVE
-        if(jitValidationActive)AdvanceJitValidationEpoch();
+        InvalidateJitCacheProof(this);
 #endif
         m_Cache[off] = uData;
         if ((off & 15) == 15) m_CacheValid |= (Uint32)1 << (off >> 4);
@@ -3085,27 +3097,34 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired
         if(current && e.key.initial==m_PipelineFetchClocks &&
            e.hotPrefix==prefix && ((e.key.prefix>>10)&1)==m_bB &&
            e.key.fast==((m_CFGR&0x20)!=0)) {
+            // The previous proof covers the cache offset, validity mask
+            // and all fetched bytes. Keep the live speed and pending-event
+            // guards: neither is a cache mutation.
+            const bool proved = jitValidationActive && e.cacheOff!=0xffff &&
+                e.validationEpoch==jitValidationEpoch && e.cacheOff==off &&
+                e.key.fetch==clock && !(m_RomDelay && m_RamDelay);
             const Uint8 *bytes=nullptr;
-            if(off<512) {
-                if(off==e.cacheOff && e.key.fetch==clock &&
-                   (m_CacheValid&e.lineMask)==e.lineMask && !(m_RomDelay && m_RamDelay))
-                    bytes=m_Cache+off;
-            } else if(e.cacheOff==0xffff && e.key.fetch==clock+4 &&
-                      !(m_RomDelay|m_RamDelay) && m_CodeFast.base) {
-                const unsigned index=pc&m_CodeFast.mask;
-                if(e.bytes<=m_CodeFast.mask+1-index && e.bytes<=65536u-pc && e.bytes<=65536u-off)
-                    bytes=m_CodeFast.base+index;
+            if(!proved) {
+                if(off<512) {
+                    if(off==e.cacheOff && e.key.fetch==clock &&
+                       (m_CacheValid&e.lineMask)==e.lineMask && !(m_RomDelay && m_RamDelay))
+                        bytes=m_Cache+off;
+                } else if(e.cacheOff==0xffff && e.key.fetch==clock+4 &&
+                          !(m_RomDelay|m_RamDelay) && m_CodeFast.base) {
+                    const unsigned index=pc&m_CodeFast.mask;
+                    if(e.bytes<=m_CodeFast.mask+1-index && e.bytes<=65536u-pc && e.bytes<=65536u-off)
+                        bytes=m_CodeFast.base+index;
+                }
             }
-            if(bytes && (!(e.requirements&1) || (m_pRamFast && m_uRamMask &&
+            if((proved || bytes) && (!(e.requirements&1) || (m_pRamFast && m_uRamMask &&
                    !(reinterpret_cast<uintptr_t>(m_pRamFast)&1) &&
                    m_RamDelay==e.key.delay && (!e.key.delay || m_RamBufValid))) &&
                (!(e.requirements&2) || (!m_RomDelay && m_RomBufValid)) &&
                (!(e.requirements&4) || !m_RomDelay) &&
-               ((off<512 && jitValidationActive && e.validationEpoch==jitValidationEpoch) ||
-                 SameBytes(e.guest,bytes,e.bytes))) {
-                if(off<512 && jitValidationActive) {
+               (proved || SameBytes(e.guest,bytes,e.bytes))) {
+                if(e.cacheOff!=0xffff && jitValidationActive) {
 #if SNDBG_LOG
-                    if(e.validationEpoch==jitValidationEpoch)++m_JitValidatedHits;
+                    if(proved)++m_JitValidatedHits;
 #endif
                     e.validationEpoch=jitValidationEpoch;
                 }
@@ -3302,6 +3321,9 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     jitHint[pc]=(Uint32)(set*JitWays+(e-jitCache[set])+1)|
         ((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|((Uint32)e->requirements<<29);
     e->cacheOff=off<512?off:0xffff;
+    // The cold search/compilation has matched the actual guest bytes.
+    // Rebinding must never preserve a proof for another location.
+    e->validationEpoch=off<512 && jitValidationActive ? jitValidationEpoch : 0;
     if(off<512) {
         const unsigned first=off>>4,last=(off+e->bytes-1)>>4;
         e->lineMask=((~0u>> (31-last)) & (~0u<<first));
@@ -3316,7 +3338,10 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
     // slice uses the same cache latency even when its instruction stalls.
     const Int32 cacheClocks = 2 - (m_CLSR & 1);
 #if SNGSU_JIT_ACTIVE
-    AdvanceJitValidationEpoch();
+    if (jitValidationOwner != this) {
+        jitValidationOwner = this;
+        AdvanceJitValidationEpoch();
+    }
     jitValidationActive=true;
 #endif
     // Both callers guarantee a positive budget and GO at entry.

@@ -153,6 +153,72 @@ static void slicedDispatch()
            nativeRuns,hotHits);
 }
 
+// Persistent byte proofs must survive scheduler slices, but never a
+// different chip instance, a reset at the same address, CPU cache writes
+// or refill after invalidation. Use identical PCs with differing operands.
+static void persistentCacheProof()
+{
+    unsigned validated=0, samples=0;
+    for(unsigned speed=0;speed<2;++speed) {
+        Uint8 rom[2][1024]={}, refRom[2][1024]={};
+        Uint8 ram[2][1024]={}, refRam[2][1024]={};
+        SNGSU chip[2], ref[2];
+        auto setup=[&](unsigned n, Uint8 immediate) {
+            const Uint8 body[]={0xd1,0xd2,0xd3,0xd4,0xf0,immediate,0x12,
+                                0xd5,0xd6,0xd7,0xd8,0xd9,0x05,0xf2,0x01};
+            memset(rom[n],1,sizeof(rom[n]));
+            memcpy(rom[n]+1,body,sizeof(body));
+            memcpy(refRom[n],rom[n],sizeof(rom[n]));
+            chip[n].SetMemory(rom[n],1024,ram[n],1024);
+            ref[n].SetMemory(refRom[n],1024,refRam[n],1024);
+            for(SNGSU *g:{&chip[n],&ref[n]}) {
+                g->Reset();g->m_CLSR=speed;g->m_CBR=0xe800;
+                g->m_CacheValid=~0u;g->m_R[15]=0xe801;
+                g->m_Pipeline=1;g->m_PipelineFetchClocks=2-speed;
+                g->m_bGo=TRUE;
+                memcpy(g->m_Cache,rom[n],sizeof(g->m_Cache));
+            }
+        };
+        setup(0,0x34);setup(1,0x67);
+        for(unsigned i=0;i<640;++i) {
+            const unsigned n=(i/80)&1;
+            SNGSU &g=chip[n], &r=ref[n];
+            // Reset the same live object, with changed code at the same PC.
+            if(i==190 || i==510) {
+                validated+=g.JitValidatedHits();
+                setup(n,(Uint8)(i+speed));
+            }
+            if(i%80==40) {
+                const Uint16 reg=0x3100+((6-(g.m_CBR&511))&511);
+                g.WriteReg(reg,(Uint8)(0x99+i));
+                r.WriteReg(reg,(Uint8)(0x99+i));
+            }
+            // Invalidate and refill from the guest ROM (which still has
+            // the old immediate rather than the CPU-written cache byte).
+            if(i%80==60) {g.FlushCodeCache();r.FlushCodeCache();}
+            const Int32 budgets[]={128,64,32,4,7,96,16,1};
+            const Int32 budget=budgets[i%8];
+            const Int32 left=g.RunActiveCycles(budget);
+            Int32 old=budget;
+            while(old>0 && r.IsRunning()) {
+                r.Run(1);old-=r.m_LastStepClocks;
+            }
+            assert(left==old && g.IsRunning()==r.IsRunning());
+            hash=14695981039346656037ULL;state(g,ram[n],sizeof(ram[n]));
+            const Uint64 actual=hash;
+            hash=14695981039346656037ULL;state(r,refRam[n],sizeof(refRam[n]));
+            if(actual!=hash) {
+                fprintf(stderr,"persistent JIT proof mismatch speed=%u chip=%u slice=%u\n",speed,n,i);
+                abort();
+            }
+            ++samples;
+        }
+        validated+=chip[0].JitValidatedHits()+chip[1].JitValidatedHits();
+    }
+    assert(validated>0);
+    printf("JIT persistent cache proof: %u states, %u validated hits; PASS\n",samples,validated);
+}
+
 static void repeatLoop()
 {
     unsigned runs=0,ops=0,repeat=0;
@@ -315,6 +381,7 @@ int main()
     repeatDivision();
     warmAndModify();
     slicedDispatch();
+    persistentCacheProof();
     repeatLoop();
     repeatMemory();
     branchTrace();

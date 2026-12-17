@@ -58,3 +58,25 @@ input/checkpoints show a real improvement over the optimized interpreter.
 ### Diagnostic parity
 
 `bash tools/superfxtest/test_diag_parity.sh` builds the same optimized GSU with diagnostics 0, 1 and 2, and compares canonical guest state and benchmark digests (not timing or diagnostic counters). This is also run by `build.sh`. No commercial ROM is needed; native PS2 and real-cartridge replay remain separate checks.
+
+### Persistent native cache proof and isolated EE build
+
+A cached native leaf now retains its byte/line proof across scheduler
+slices on the same GSU instance. Reset, cache-window relocation, line
+refill, CPU-facing cache writes and a switch of instance invalidate the
+proof. Live prefix, cycle, clock-select, RAM/ROM readiness and delay
+guards still run. Uncached ROM/RAM bytes continue to be compared on
+every native entry; writable cartridge RAM is not treated as immutable.
+A cold admission/rebinding establishes a new proof for the matched
+location. The host regression runs 1,280 scheduled state comparisons per
+admission mode, switching instances with different code at identical PCs,
+resetting the live instance, changing a cached operand via the CPU
+register interface, and invalidating/refilling the code cache.
+
+The Main Builds workflow now publishes **SNESticle-diag1-jit** separately.
+It forces the experimental GSU JIT on, while the usual Release, Diag1
+and Diag2 defaults are unchanged. Compare it to Diag1 using the same
+strict PCSX2 preset and cartridge from reset, not host instruction-model
+timing. No emulator code from another project's license is incorporated.
+Native performance and commercial-game compatibility still determine
+whether the JIT should ever be the default.

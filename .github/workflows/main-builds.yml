@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
       matrix:
         include:
           - variant: release
@@ -33,6 +33,9 @@ jobs:
             elf: SNESticle-diag1.elf
           - variant: diag2
             elf: SNESticle-diag2.elf
+          # Separate native A/B artifact; never silently changes Release.
+          - variant: diag1-jit
+            elf: SNESticle-diag1-jit.elf
     # Each variant has its own runner and clean object directory.
     timeout-minutes: 90
     steps:

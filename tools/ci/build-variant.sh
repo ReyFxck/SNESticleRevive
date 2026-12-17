@@ -5,7 +5,8 @@ case "${1:-}" in
     release) diagnostics=0; target_profile=${CI_TARGET_PROFILE:-0}; filename=SNESticle.elf ;;
     diag1) diagnostics=1; target_profile=0; filename=SNESticle-diag1.elf ;;
     diag2) diagnostics=2; target_profile=0; filename=SNESticle-diag2.elf ;;
-    *) echo 'usage: build-variant.sh release|diag1|diag2' >&2; exit 2 ;;
+    diag1-jit) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit.elf ;;
+    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-jit' >&2; exit 2 ;;
 esac
 if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
     echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
@@ -29,13 +30,15 @@ start=$SECONDS
 # frames): the JIT increased GSU ticks by 11.33% and core ticks by 5.03%.
 # Keep all default variants on the interpreter; JIT remains an opt-in experiment.
 jit_default=0
+jit_setting="${CI_GSU_JIT:-$jit_default}"
+if [[ "$1" == diag1-jit ]]; then jit_setting=1; fi
 vu0_shadow=0
 if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
 make -j"$jobs" --output-sync=target OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}" strip \
     SNES_DIAGNOSTICS="$diagnostics" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0 \
     SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="${CI_GSU_OPT_LEVEL:-2}" \
-    SNGSU_JIT="${CI_GSU_JIT:-$jit_default}" SNGSU_MMI_STORE="${CI_GSU_MMI_STORE:-0}" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0
+    SNGSU_JIT="$jit_setting" SNGSU_MMI_STORE="${CI_GSU_MMI_STORE:-0}" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0
 
 echo "[ci] compile/link/strip: $((SECONDS-start))s"
 make OBJ_DIR="$build_dir" COLOR=0 JOBS="$jobs" build-summary
