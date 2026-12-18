@@ -34,16 +34,12 @@ jobs:
           - variant: diag2
             elf: SNESticle-diag2.elf
           # Separate native A/B artifact; never silently changes Release.
-          - variant: diag1-gsu-size
-            elf: SNESticle-diag1-gsu-size.elf
-          - variant: diag1-gsu-o3
-            elf: SNESticle-diag1-gsu-o3.elf
+          - variant: diag1-gsu-range
+            elf: SNESticle-diag1-gsu-range.elf
+          - variant: diag1-gsu-texture
+            elf: SNESticle-diag1-gsu-texture.elf
           - variant: diag1-jit
             elf: SNESticle-diag1-jit.elf
-          - variant: diag1-gsu-prefix
-            elf: SNESticle-diag1-gsu-prefix.elf
-          - variant: diag1-jit-direct
-            elf: SNESticle-diag1-jit-direct.elf
     # Each variant has its own runner and clean object directory.
     timeout-minutes: 90
     steps:
@@ -203,6 +199,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify GSU fetch ranges and texture raster variants
+        run: bash tools/superfxtest/test_raster_variants.sh
 
       - name: Verify GNU make parallelism and variant flag isolation
         run: python3 tools/ci/test_build_parallel.py

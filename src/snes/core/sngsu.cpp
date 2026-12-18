@@ -109,6 +109,9 @@ static inline void InvalidateJitCacheProof(const SNGSU *chip)
 #ifndef SNGSU_LOCAL_PIPELINE
 #define SNGSU_LOCAL_PIPELINE 0
 #endif
+#ifndef SNGSU_FETCH_RANGE
+#define SNGSU_FETCH_RANGE 0
+#endif
 #ifndef SNGSU_HOT_FETCH
 #define SNGSU_HOT_FETCH SNGSU_STRUCTURAL
 #endif
@@ -242,6 +245,9 @@ void SNGSU::Reset()
     m_WideBlockInstructions = m_WideBlockRuns = 0;
     m_StoreBlockInstructions = m_StoreBlockRuns = 0;
     m_ExactStoreInstructions = m_ExactStoreRuns = 0;
+#if SNGSU_TEXTURE_KERNEL
+    m_TextureRuns = m_TextureRetired = 0;
+#endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
     m_FusedInstructions = m_FusedSlowFetches = 0;
     m_RegisterSpanInstructions = m_RegisterSpanRuns = 0;
@@ -496,6 +502,9 @@ void SNGSU::ClearDiagWindow()
     m_WideBlockInstructions = m_WideBlockRuns = 0;
     m_StoreBlockInstructions = m_StoreBlockRuns = 0;
     m_ExactStoreInstructions = m_ExactStoreRuns = 0;
+#if SNGSU_TEXTURE_KERNEL
+    m_TextureRuns = m_TextureRetired = 0;
+#endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
     m_FusedInstructions = m_FusedSlowFetches = 0;
     m_RegisterSpanInstructions = m_RegisterSpanRuns = 0;
@@ -1460,7 +1469,14 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
     // A proof is local to a continuous interpreter invocation. CPU MMIO
     // can only mutate the chip between invocations; CACHE/LJMP explicitly
     // clear it. No global proof table, memory allocation or hash lookup.
+#if SNGSU_FETCH_RANGE
+    Uint16 proofBase=0;
+    Uint32 proofLength=0;
+#define GSU_INVALIDATE_FETCH_PROOF() (proofLength=0)
+#else
     Uint32 provedLine = 0x10000u;
+#define GSU_INVALIDATE_FETCH_PROOF() (provedLine=0x10000u)
+#endif
     const Uint8 *lineBytes = nullptr;
     Int32 lineClocks = 0;
 #endif
@@ -1494,10 +1510,17 @@ fetch_normal:
     Uint8 op = pipeline;
 #if SNGSU_HOT_FETCH && !SNDBG_DEEP
     const Uint16 fetchPC = m_R[15];
+#if SNGSU_FETCH_RANGE
+    const Uint32 delta=(Uint16)(fetchPC-proofBase);
+    if(delta<proofLength)
+    {
+        pipeline=lineBytes[delta];
+#else
     const Uint32 line = fetchPC >> 4;
     if (line == provedLine)
     {
         pipeline = lineBytes[fetchPC & 15];
+#endif
         pipelineClocks = lineClocks;
 #if SNDBG_LOG
         if (lineClocks != cacheClocks) ++m_OutsideFetches;
@@ -1509,6 +1532,37 @@ fetch_normal:
         // The miss path has validated/filled the cache line already. Cost
         // of that first fetch remains intact; reuse only subsequent reads.
         const Uint16 off = (Uint16)(fetchPC - m_CBR);
+#if SNGSU_FETCH_RANGE
+        proofLength=0;
+        if (!(m_CBR & 15))
+        {
+            if(off<512) {
+                // Grow the live-byte proof only over already valid lines.
+                // The common fully populated cache needs no bit scanning.
+                unsigned start=off&~15u,length=16;
+                if(m_CacheValid==~0u) { start=0;length=512; }
+                else {
+                    const unsigned group=off&~63u;
+                    const Uint32 bits=15u<<(group>>4);
+                    if((m_CacheValid&bits)==bits){start=group;length=64;}
+                }
+                proofBase=(Uint16)(m_CBR+start);proofLength=length;
+                lineBytes=m_Cache+start;lineClocks=cacheClocks;
+            } else if(m_CodeFast.base && (m_CodeFast.mask&15)==15) {
+                // The mapped power-of-two mirror and the complement of
+                // the guest cache are both intervals around this fetch.
+                // Intersect them: even backwards branches can reuse a
+                // live ROM/RAM pointer, without crossing CBR or a mirror.
+                const Uint32 index=fetchPC&m_CodeFast.mask;
+                const Uint32 before=index<off-512u?index:off-512u;
+                Uint32 after=m_CodeFast.mask+1-index;
+                const Uint32 cacheDistance=(Uint16)(m_CBR-fetchPC);
+                if(after>cacheDistance)after=cacheDistance;
+                proofBase=(Uint16)(fetchPC-before);proofLength=before+after;
+                lineBytes=m_CodeFast.base+index-before;lineClocks=cacheClocks+4;
+            }
+        }
+#else
         if (!(m_CBR & 15))
         {
             if (off < 512)
@@ -1526,6 +1580,7 @@ fetch_normal:
                 provedLine = line;
             }
         }
+#endif
     }
 #else
     pipeline = CodeRead(m_R[15], pipelineClocks, cacheClocks);
@@ -1888,7 +1943,13 @@ fetch_normal:
                     remaining - instructionClocks >= 2 * (cacheClocks == 1 ? 10 : 14) &&
                     code[0] == 0x31 && code[1] == 0xd1 && code[2] == 0x3c && code[3] == 0xd1;
                 const bool plot = width == 2 && code[0] == 0x3c && code[1] == 0x4c;
-                if (store || plot)
+#if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
+                const bool texture = pipeline == 0x4c && code[0] == 0x70 &&
+                    remaining - instructionClocks >= 11 * cacheClocks && IsTextureLoop(off);
+#else
+                const bool texture = false;
+#endif
+                if (store || plot || texture)
                 {
                     // Publish exactly the state after LOOP, before the
                     // slot fetch. The existing kernels own all subsequent
@@ -1901,7 +1962,11 @@ fetch_normal:
 #endif
                     const Int32 budget = remaining - instructionClocks;
                     publishState();
-                    const Int32 tail = store ? RunExactStoreKernel(budget, 3, cacheClocks)
+                    const Int32 tail =
+#if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
+                        texture ? RunTextureLoop(budget, cacheClocks) :
+#endif
+                        store ? RunExactStoreKernel(budget, 3, cacheClocks)
                         : RunExactPlotKernel(budget, cacheClocks, TRUE);
                     reloadState();
 #if SNDBG_LOG
@@ -1984,7 +2049,7 @@ fetch_normal:
             m_CBR = (Uint16)(m_R[15] & 0xFFF0);
             FlushCodeCache();
 #if SNGSU_HOT_FETCH && !SNDBG_DEEP
-            provedLine = 0x10000u;
+            GSU_INVALIDATE_FETCH_PROOF();
 #endif
         } else {                               // JMP: R15=Rn
             m_R[15] = m_R[n];
@@ -2021,7 +2086,7 @@ fetch_normal:
         if (next != m_CBR) {
             m_CBR = next; FlushCodeCache();
 #if SNGSU_HOT_FETCH && !SNDBG_DEEP
-            provedLine = 0x10000u;
+            GSU_INVALIDATE_FETCH_PROOF();
 #endif
         }
     }
@@ -2154,6 +2219,7 @@ retire_pc:
 #undef pipeline
 #undef pipelineClocks
 #undef GSU_PIPE_ARGS
+#undef GSU_INVALIDATE_FETCH_PROOF
 #undef source
 #undef dest
 #undef alt1
@@ -2280,6 +2346,11 @@ Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
 {
     // The slice gate verified the anchor, cache line, clock and count.
     const Uint8 *code = m_Cache + off;
+#if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
+    if (!distance && m_Pipeline == 0x4c && code[0] == 0x70 &&
+        remaining >= (Int32)(11 * clock) && IsTextureLoop(off))
+        return RunTextureLoop(remaining, clock);
+#endif
     if (code[0] == 0x3c)
     {
         if (off > 510 || !(m_CacheValid & (1u << ((off + 1) >> 4))))
@@ -2541,6 +2612,84 @@ inline Uint32 SNGSU::PlotInterior(Uint32 maxPairs)
 #endif
     return n;
 }
+
+#if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
+// A cached raster loop: generate a texture address with MERGE/AND/ADD,
+// advance two register accumulators, fetch its color, then LOOP/PLOT.
+// Decode the register operands from live cache. Reject PC, counter and
+// ROM address destinations that would change the assumed control flow.
+Bool SNGSU::IsTextureLoop(Uint32 off) const
+{
+    if (off > 501 || !(m_CacheValid & (1u << (off >> 4))) ||
+        !(m_CacheValid & (1u << ((off + 10) >> 4)))) return FALSE;
+    const Uint8 *c = m_Cache + off;
+    return c[0] == 0x70 && c[1] >= 0x71 && c[1] <= 0x7e &&
+        c[2] == 0x1e && c[3] >= 0x50 && c[3] <= 0x5e &&
+        c[4] >= 0x20 && c[4] <= 0x2b && c[5] >= 0x50 && c[5] <= 0x5e &&
+        c[6] >= 0x20 && c[6] <= 0x2b && c[7] >= 0x50 && c[7] <= 0x5e &&
+        c[8] == 0xdf && c[9] == 0x3c && c[10] == 0x4c;
+}
+
+Int32 SNGSU::RunTextureLoop(Int32 remaining, Uint32 clock)
+{
+    if (m_Sreg || m_Dreg || m_bAlt1 || m_bAlt2 || m_bB ||
+        m_Pipeline != 0x4c || m_R[15] != m_R[13] || !m_R[12] ||
+        !m_pRom || !m_uRomSize) return remaining;
+    const Uint8 *c = m_Cache + (Uint16)(m_R[13] - m_CBR);
+    const unsigned maskReg=c[1]&15, baseReg=c[3]&15;
+    const unsigned xReg=c[4]&15, xStep=c[5]&15, yReg=c[6]&15, yStep=c[7]&15;
+    Uint32 retired=0;
+    // Advance only over instructions without bus effects. If two events
+    // overlap, maintain the reference's ROM-before-RAM order per fetch.
+    const auto advance = [&](unsigned count) {
+        while (count && m_RomDelay && m_RamDelay) {
+            AdvanceFetchEvents((Int32)clock); --count;
+        }
+        if (count) AdvanceFetchEvents((Int32)(count * clock));
+    };
+    while (m_R[12] > 1 && remaining >= (Int32)(11*clock))
+    {
+#if SNDBG_LOG
+        if (m_Runaway <= 2000000u && 2000000u-m_Runaway < retired+11) break;
+        if (0xffffffffu-m_Runaway < retired+11) break;
+#endif
+        m_LastStepClocks=(Int32)clock;
+        AdvanceFetchEvents((Int32)clock);
+        Plot();
+        ++retired;
+        remaining-=m_LastStepClocks;
+        m_Pipeline=0x70;
+        m_R[15]=(Uint16)(m_R[13]+1);
+        // PLOT can wait for a pending pixel write. If the budget changed,
+        // publish the exact next prefetched MERGE and let Step continue.
+        if (remaining <= (Int32)(9*clock)) break;
+        advance(4); // MERGE, AND, TO, ADD -> R14
+        m_R[0]=(Uint16)(((m_R[7]&0xff00)|(m_R[8]>>8)) & m_R[maskReg]);
+        m_R[14]=(Uint16)(m_R[0]+m_R[baseReg]);
+        UpdateRomBuffer();
+        m_R[xReg]=(Uint16)(m_R[xReg]+m_R[xStep]);
+        const Uint32 a=m_R[yReg], b=m_R[yStep], sum=a+b;
+        m_R[yReg]=(Uint16)sum;
+        m_bCY=sum>0xffffu;
+        m_bOV=((~(a^b))&(a^sum)&0x8000)!=0;
+        advance(5); // WITH, ADD, WITH, ADD, GETC: ROM latency has elapsed
+        ColorWrite(m_RomBuffer);
+        AdvanceFetchEvents((Int32)clock); // LOOP
+        --m_R[12]; SetZSfromWord(m_R[12]);
+        m_Pipeline=0x4c; m_R[15]=m_R[13];
+        m_LastStepClocks=(Int32)clock;
+        remaining-=(Int32)(10*clock);
+        retired+=10;
+    }
+#if SNDBG_LOG
+    if (retired) {
+        m_Runaway+=retired; m_TextureRetired+=retired; ++m_TextureRuns;
+        m_BlockInstructions+=retired; ++m_BlockRuns;
+    }
+#endif
+    return remaining;
+}
+#endif
 
 Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
 {

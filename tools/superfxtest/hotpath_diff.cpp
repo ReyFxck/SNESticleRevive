@@ -825,6 +825,96 @@ static void compareFetchLineProof()
     printf("local fetch proof: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
 }
 
+// Multi-line cached and full mirror range proofs must preserve the exact
+// first refill cost, live program-RAM bytes, and circular 16-bit PCs.
+static void compareFetchRanges()
+{
+    static Uint8 rom[65536], ram[65536];
+    const Uint8 code[]={0xd1,0xd2,1,0x3d,4,0xde,0x05,6,0xd1,0x01,0x95};
+    unsigned cases=0;
+    for(unsigned bank:{0u,0x40u,0x70u})
+    for(unsigned size:{16u,64u,511u,512u,0x8000u,0x10000u})
+    for(unsigned base:{0u,0x10u,0x1f0u,0x7ff0u,0xfff0u})
+    for(unsigned off:{0u,15u,16u,63u,64u,511u,512u,513u,65533u})
+    for(unsigned pattern=0;pattern<3;++pattern)
+    {
+        for(unsigned i=0;i<size;++i){rom[i]=code[i%sizeof(code)];ram[i]=code[(i+3)%sizeof(code)];}
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)]={};
+        SNGSU &g=*new(storage) SNGSU();
+        g.SetMemory(rom,size,ram,size);g.Reset();
+        g.m_PBR=bank;
+#if SNGSU_BOUND_CODE
+        g.BindProgramBank();
+#endif
+        g.m_CBR=base;g.m_CLSR=(pattern&1);g.m_bGo=TRUE;
+        g.m_R[15]=(Uint16)(base+off);g.m_Pipeline=1;g.m_PipelineFetchClocks=2-g.m_CLSR;
+        for(unsigned j=0;j<512;++j)g.m_Cache[j]=code[(j+5)%sizeof(code)];
+        g.m_CacheValid=pattern==0?~0u:pattern==1?0x0f0f0f0fu:0u;
+        if(bank==0x70 && pattern==1) {
+            g.m_RamDelay=5;g.m_RamBufValid=TRUE;
+            g.m_RamPendingAddr=(Uint16)(g.m_R[15]+3);g.m_RamPendingData=0xd8;
+        }
+        g.RunCycles(157);state(g,ram,size);digest(rom,size);
+        g.RunCycles(89);state(g,ram,size);digest(rom,size);++cases;
+    }
+    printf("fetch range boundaries: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
+}
+
+// Raster loop proof: independently vary register aliases, cache boundaries,
+// pixel modes, ROM/RAM aliasing, incoming prefix and slice boundaries.
+static void compareTextureLoops()
+{
+    Uint8 rom[1024], ram[1024];
+    unsigned cases=0, hits=0;
+    for(unsigned speed:{0u,1u})
+    for(unsigned entry:{0u,1u,2u})
+    for(unsigned off:{0u,13u,29u,490u,501u})
+    for(unsigned count:{0u,1u,2u,4u,20u,65535u})
+    for(unsigned budget:{1u,11u,22u,41u,81u,207u})
+    for(unsigned trial=0;trial<8;++trial)
+    {
+        for(auto &v:rom)v=(Uint8)next();
+        for(auto &v:ram)v=(Uint8)next();
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)]={}; SNGSU &g=*new(storage) SNGSU();
+        g.SetMemory(rom,trial==7?1021:sizeof(rom),trial==6?rom:ram,trial==7?509:sizeof(ram));g.Reset();
+        for(auto &v:g.m_R)v=(Uint16)next();
+        g.m_CBR=trial&1?0xfff0:0x8000;g.m_R[13]=(Uint16)(g.m_CBR+off);
+        g.m_CLSR=speed;g.m_bGo=TRUE;g.m_SCMR=0x18|(trial&3);g.m_POR=next()&31;
+        g.m_Color=(Uint8)next();g.m_RAMBR=trial&1;g.m_ROMBR=trial&1?0x70:0;
+        g.m_R[12]=count;g.m_PipelineFetchClocks=2-speed;
+        g.m_Pipeline=entry==0?0x4c:entry==1?0x70:0x3c;
+        g.m_R[15]=(Uint16)(g.m_R[13]+(entry==0?0:entry==1?1:10));
+        const Uint8 c[]={0x70,(Uint8)(0x71+next()%14),0x1e,(Uint8)(0x50+next()%15),
+            (Uint8)(0x20+next()%12),(Uint8)(0x50+next()%15),
+            (Uint8)(0x20+next()%12),(Uint8)(0x50+next()%15),0xdf,0x3c,0x4c};
+        memset(g.m_Cache,0,512);memcpy(g.m_Cache+off,c,sizeof(c));
+        g.m_CacheValid=~0u;
+        if(trial==3)g.m_CacheValid&=~(1u<<((off+10)>>4));
+        if(trial==4){g.m_bAlt1=TRUE;g.m_Sreg=1;g.m_Dreg=2;}
+        if(trial==5)g.m_Cache[off+7]=0x5f;
+        g.m_PixOffset[0]=next()&8191;g.m_PixOffset[1]=next()&8191;
+        g.m_PixFlags[0]=next()&255;g.m_PixFlags[1]=next()&255;
+        for(auto &row:g.m_PixColor)for(auto &v:row)v=(Uint8)next();
+        g.UpdateRomBuffer();g.m_RomDelay=trial%7;
+        g.m_RamDelay=(trial+3)%7;g.m_RamBufValid=g.m_RamDelay!=0;
+        g.m_RamPendingAddr=next()&1023;g.m_RamPendingData=(Uint8)next();
+#if SNDBG_LOG
+        if(trial==2)g.m_Runaway=1999992;
+#endif
+        g.RunCycles(budget);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        g.RunCycles(63);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+#if SNGSU_TEXTURE_KERNEL && SNDBG_LOG && !SNDBG_DEEP
+        hits+=g.TextureRuns();
+#endif
+        ++cases;
+    }
+#if SNGSU_TEXTURE_KERNEL && SNDBG_LOG && !SNDBG_DEEP
+    if(!hits)abort();
+#endif
+    (void)hits;
+    printf("texture raster edges: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
+}
+
 // Fast ROM bank metadata is derived from actual SetMemory bindings,
 // never from a cached PBR. Exercise all banks, revisions, rebinds and
 // LoROM half-bank/16-bit wrap boundaries.
@@ -966,7 +1056,7 @@ static void benchmark()
 int main(int argc, char **argv)
 {
     guestStateOnly = argc == 2 && strcmp(argv[1], "--guest-state") == 0;
-    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareRomBankEdges(); compareProgramBinding(); }
+    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareFetchRanges(); compareTextureLoops(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
     return 0;
 }

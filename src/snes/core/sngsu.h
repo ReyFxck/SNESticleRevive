@@ -34,6 +34,9 @@
 #ifndef SNGSU_REGISTER_SPAN
 #define SNGSU_REGISTER_SPAN 0
 #endif
+#ifndef SNGSU_TEXTURE_KERNEL
+#define SNGSU_TEXTURE_KERNEL 0
+#endif
 #ifndef SNGSU_CACHED_BLOCKS
 #define SNGSU_CACHED_BLOCKS 1
 #endif
@@ -228,6 +231,10 @@ public:
     Uint32 StoreBlockInstructions() const { return m_StoreBlockInstructions; }
     Uint32 StoreBlockRuns() const { return m_StoreBlockRuns; }
     Uint32 ExactStoreInstructions() const { return m_ExactStoreInstructions; }
+#if SNGSU_TEXTURE_KERNEL
+    Uint32 TextureRuns() const { return m_TextureRuns; }
+    Uint32 TextureRetired() const { return m_TextureRetired; }
+#endif
     Uint32 ExactStoreRuns() const { return m_ExactStoreRuns; }
     Uint32 PlotBlockInstructions() const { return m_PlotBlockInstructions; }
     Uint32 PlotBlockRuns() const { return m_PlotBlockRuns; }
@@ -397,6 +404,9 @@ private:
     Uint32 m_WideBlockInstructions, m_WideBlockRuns;
     Uint32 m_StoreBlockInstructions, m_StoreBlockRuns;
     Uint32 m_ExactStoreInstructions, m_ExactStoreRuns;
+#if SNGSU_TEXTURE_KERNEL
+    Uint32 m_TextureRuns, m_TextureRetired;
+#endif
     Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
     Uint32 m_FusedInstructions, m_FusedSlowFetches;
     Uint32 m_RegisterSpanInstructions, m_RegisterSpanRuns;
@@ -497,6 +507,10 @@ private:
     Int32  RunExactCachedKernel(Int32 remaining, Uint32 off, Uint32 distance, Uint32 clock);
     Int32  RunRepeatedStoreKernel(Int32 remaining, Uint32 clock, Uint8 reg, Bool slotFirst);
     Int32  RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock);
+#if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
+    Bool IsTextureLoop(Uint32 off) const;
+    Int32 RunTextureLoop(Int32 remaining, Uint32 clock);
+#endif
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);

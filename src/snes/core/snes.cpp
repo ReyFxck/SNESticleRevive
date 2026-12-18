@@ -4937,6 +4937,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 DLog("[snes-gsu-kernels] exact-store-runs=%u exact-store-retired=%u plot-runs=%u plot-retired=%u",
                      (unsigned)m_GSU.ExactStoreRuns(), (unsigned)m_GSU.ExactStoreInstructions(),
                      (unsigned)m_GSU.PlotBlockRuns(), (unsigned)m_GSU.PlotBlockInstructions());
+#if SNGSU_TEXTURE_KERNEL
+                DLog("[snes-gsu-texture] runs=%u retired=%u",
+                     (unsigned)m_GSU.TextureRuns(), (unsigned)m_GSU.TextureRetired());
+#endif
                 DLog("[snes-gsu-dispatch] fused=%u fused-slow-fetch=%u outside-fetch=%u line-fills=%u",
                      (unsigned)m_GSU.FusedInstructions(), (unsigned)m_GSU.FusedSlowFetches(),
                      (unsigned)m_GSU.OutsideFetches(), (unsigned)m_GSU.LineFills());
