@@ -246,6 +246,7 @@ struct Compiler : Asm {
     unsigned age[8], seq=0, slots=8, latency=6;
     Uint16 touched=0;
     bool dirty[8], carryLoaded=false, carryDirty=false, ramRegs=false, zsDirty=false;
+    bool romStarted=false, romCompleted=false;
     explicit Compiler(Layout v):l(v) {
         for(unsigned i=0;i<8;++i){guest[i]=-1;age[i]=0;dirty[i]=false;}
     }
@@ -493,16 +494,17 @@ struct Compiler : Asm {
         if(o.romComplete) {
             // r15=ROM base, r14=mask. Read the *pending* address,
             // which can differ from the current R14 register.
-            load(0x25,A,l.romPendingAddr);
+            if(romStarted)get(A,14,o.pc);
+            else load(0x25,A,l.romPendingAddr);
             r(0x24,A,A,14);r(0x21,A,A,15);
             i(0x24,T,A,0);store(0x28,T,l.romByte);
-            li(A,1);store(0x28,A,l.romValid);
+            romCompleted=true;
         }
         emitBody(o);
-        if(o.romStart) {
-            get(A,14,o.pc);store(0x29,A,l.romPendingAddr);
-            load(0x24,A,l.romBank);store(0x28,A,l.romPendingBank);
-        }
+        // A newer R14 write replaces the pending address. No instruction
+        // in this region can otherwise mutate R14 or the data ROM bank.
+        // Retain the live guest register until completion or final exit.
+        romStarted|=o.romStart!=0;
     }
     void commit() {
         for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
@@ -603,6 +605,11 @@ struct Compiler : Asm {
             i(5,0,counter,displacement);put(0);
         }
         if(p.romManaged) {
+            if(romStarted) {
+                get(A,14,p.pc);store(0x29,A,l.romPendingAddr);
+                load(0x24,A,l.romBank);store(0x28,A,l.romPendingBank);
+            }
+            if(romCompleted){li(A,1);store(0x28,A,l.romValid);}
             li(A,p.romPendingEnd);store(0x2b,A,l.romDelay);
             li(A,p.romPendingEnd!=0);store(0x28,A,l.romRead);
         }

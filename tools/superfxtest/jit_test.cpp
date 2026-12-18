@@ -458,22 +458,24 @@ static void romRegions()
     // signed/merged reads, GETC, multiply delay, and a final pending event.
     const Uint8 body[]={0xde,0xef,0xde,0x3d,0xef,0x2e,0x11,0x3e,0xef,
         0xde,0xdf,0x3f,0xef,0xde,0xde,0x9f,0xef,0x2e,0x11,0xde,0,1};
+    for(unsigned cached=0;cached<2;++cached)
     for(unsigned speed=0;speed<2;++speed)
     for(unsigned delay=0;delay<=6-speed;++delay)
     for(unsigned trial=0;trial<96;++trial) {
         Uint8 rom[1024],ram[1024];
         for(auto &v:rom)v=(Uint8)next();for(auto &v:ram)v=(Uint8)next();
         SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
-        g.m_CLSR=speed;g.m_CBR=0x9000;g.m_CacheValid=~0u;
-        g.m_R[15]=(Uint16)(0x9001+delay*32);g.m_Pipeline=0xef;
-        g.m_PipelineFetchClocks=2-speed;g.m_bGo=TRUE;
+        g.m_CLSR=speed;g.m_CBR=cached?0x9000:0x4000;g.m_CacheValid=~0u;
+        g.m_R[15]=(Uint16)((cached?0x9001:0x9201)+delay*32);g.m_Pipeline=0xef;
+        g.m_PipelineFetchClocks=(cached?2:6)-speed;g.m_bGo=TRUE;
         g.m_ROMBR=(trial&1)?0x40:0x00;
         g.m_R[14]=(trial&2)?0xffff:(Uint16)next();
         g.m_RomBuffer=next();g.m_RomBufValid=!delay || (trial&4);
         g.m_RomDelay=delay;g.m_bRomRead=delay!=0;
         g.m_RomPendingBank=g.m_ROMBR;g.m_RomPendingAddr=(Uint16)next();
         g.m_POR=trial&31;g.m_CFGR=trial&32;
-        memcpy(g.m_Cache+1+delay*32,body,sizeof(body));
+        Uint8 *code=cached?g.m_Cache+1+delay*32:rom+(g.m_R[15]&1023);
+        memcpy(code,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),128,runs,ops);
         regionRuns+=g.JitRomRegionRuns();regionOps+=g.JitRomRegionRetired();
     }

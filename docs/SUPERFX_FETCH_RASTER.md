@@ -297,3 +297,43 @@ CI emits a separate `diag1-jit-rom-region` artifact with the compact
 dispatcher. The measured-unprofitable slice/compact matrix artifacts
 remain manually buildable. No EE performance result is inferred from
 the portable tests.
+
+Native A/B, CI 50388896441 (5478bc4), same 1,200 Corneria source
+frames 7501–8700, 58,631,938 retired instructions and ten matching
+CPU/SPC checkpoints:
+
+| Backend | Core ms/frame | GSU ms/frame | JIT coverage |
+| --- | ---: | ---: | ---: |
+| Interpreter | 30.377 | 15.237 | 0% |
+| Compact JIT (previous experiment) | 31.535 | 16.417 | 7.83% |
+| Compact + timed ROM regions | 31.473 | 16.358 | 9.09% |
+
+The new regions retired 784,359 instructions in 48,700 entries (1.34%
+of all GSU instructions). Overall there were 1,575,459 probes. GSU
+time improves 0.36% relative to compact JIT, but remains 7.35% worse
+than the default interpreter. Do not promote it.
+
+### Wider immutable ROM regions and admission fix
+
+Extend the managed ROM plan to uncached program fetches only when the
+existing immutable program-ROM mapping guard succeeds. It still
+refuses program RAM outside the cache, every RAM/PLOT opcode and
+changing data ROM banks. Because each internal R14 write replaces the
+pending address, a completion can read the live mapped R14 and the
+architectural pending address/bank need only be written once on
+exit. ROM-valid publication is likewise deferred until leaf exit.
+The timed latch byte itself remains available to subsequent GETB/GETC.
+
+The first wider-region differential run exposed an admission bug:
+a short R14-ending leaf could pass the ordinary 7-op threshold but be
+replaced by a slightly longer ROM region that failed the 10-op
+threshold. The compiler now first checks that a candidate region can
+actually be admitted. Ordinary leaves also share their original entry
+contract across managed ROM delays; only managed leaves require matching
+delay/eligibility bits. The original coverage assertions remain intact.
+
+All twelve host configurations passed including 2,496 forced managed
+regions (51,296 instructions), 800 normal managed regions (16,331
+instructions) and all preceding terminal-R14 coverage tests. The entire
+portable replay suite (8,700 + 1,200 + 1,200 frames) and self-test pass.
+Native EE performance for the wider variant is pending.

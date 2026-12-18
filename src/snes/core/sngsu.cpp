@@ -3644,15 +3644,20 @@ static Uint32 jitChainUsed;
 static_assert((JitArenaWords & 15)==0,"cache alignment");
 static inline bool EqualBase(const JitKey &a,const JitKey &b) {
     return a.prefix==b.prefix && a.sig==b.sig && a.pc==b.pc &&
-        a.initial==b.initial && a.op==b.op && a.fetch==b.fetch && a.fast==b.fast && a.delay==b.delay && ((a.ready^b.ready)&(SNGSU_JIT_ROM_REGION?0xf8:8))==0;
+        a.initial==b.initial && a.op==b.op && a.fetch==b.fetch && a.fast==b.fast && a.delay==b.delay && ((a.ready^b.ready)&8)==0;
 }
 static inline bool EqualKey(const JitKey &a,const JitKey &b) {
     return EqualBase(a,b) && a.budget==b.budget && a.available==b.available && a.ready==b.ready;
 }
+// Ordinary leaves have no dependency on a managed ROM-entry delay.
+static inline bool LiveReady(const JitEntry &c,const JitKey &key) {
+    return (c.requirements&(key.ready&7))==(c.requirements&7) &&
+        (!(c.requirements&32) || ((c.key.ready^key.ready)&0xf0)==0);
+}
 static inline bool Usable(const JitEntry &c,const JitKey &key,const Uint8 *bytes,
                           unsigned remaining) {
     return c.status==2 && EqualBase(c.key,key) && c.cost<=remaining &&
-        c.bytes<=key.available && (c.requirements&(key.ready&7))==(c.requirements&7) &&
+        c.bytes<=key.available && LiveReady(c,key) &&
         memcmp(c.guest,bytes,c.bytes)==0;
 }
 // Fast validation uses only the bytes this leaf will actually fetch, not
@@ -3826,7 +3831,11 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
             Plan region;
             if(Decode(region,key.op,bytes,key.available,key.pc,pre,key.initial,key.fetch,
                       key.budget,clock,key.fast,false,true,false,MaxOps,0,false,true,(key.ready>>4)&7) &&
-               (region.usesRom || region.romStarted) && (!admitted || region.count>plan.count)) {
+               (region.usesRom || region.romStarted) && (!admitted || region.count>plan.count)
+#if !SNGSU_JIT_FORCE
+               && region.count>=10 // never replace an admissible short R14 leaf by a rejected region
+#endif
+               ) {
                 plan=region;admitted=true;
             }
         }
@@ -4355,7 +4364,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     Uint8 ready=(readyRam && (!m_RamDelay || delay)?1:0) | (!m_RomDelay && m_RomBufValid ? 2:0);
     if((ready&1) && !m_RomDelay)ready|=4;
     if(immutable)ready|=8;
-    if(off<512 && CanNativeRomRegion(clock))ready|=0x80|(m_RomDelay<<4);
+    if((off<512 || immutable) && CanNativeRomRegion(clock))ready|=0x80|(m_RomDelay<<4);
     JitKey key={prefix,sig,pc,(Uint16)budget,(Uint16)m_PipelineFetchClocks,
         m_Pipeline,(Uint8)fetch,(Uint8)((m_CFGR&0x20)!=0),(Uint8)available,ready,delay};
     Uint32 hash=sig^(sig>>16)^((Uint32)pc*0x9e3779b1u)^
@@ -4471,7 +4480,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         // A different prefix/clock/mapping must replace it instead.
         preferOld=old.status==2 && old.cost>e->cost && EqualBase(old.key,key) &&
             old.cacheOff==(off<512?off:0xffff) && old.bytes<=available &&
-            (old.requirements&(ready&7))==(old.requirements&7) &&
+            LiveReady(old,key) &&
             SameBytes(old.guest,bytes,old.bytes);
     }
 #endif
