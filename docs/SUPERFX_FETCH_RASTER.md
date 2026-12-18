@@ -337,3 +337,38 @@ regions (51,296 instructions), 800 normal managed regions (16,331
 instructions) and all preceding terminal-R14 coverage tests. The entire
 portable replay suite (8,700 + 1,200 + 1,200 frames) and self-test pass.
 Native EE performance for the wider variant is pending.
+
+Wider ROM-region native A/B, CI 50390168023 (f221f4e), exact same
+1,200 source frames and 58,631,938 instructions, all ten CPU/SPC
+checkpoints matched:
+
+| Backend | Core ms/frame | GSU ms/frame | JIT coverage |
+| --- | ---: | ---: | ---: |
+| Interpreter | 30.377 | 15.237 | 0% |
+| Cached ROM region | 31.473 | 16.358 | 9.09% |
+| Wider ROM region | 31.446 | 16.344 | 9.25% |
+
+Managed ROM regions now retire 873,897 instructions in 56,265 entries
+(1.49%), not the 3.02% observed on the portable model. A small reduction
+in the overhead of a slower experimental backend is not a meaningful
+speedup to the default interpreter. Keep it optional.
+
+### Register-resident prefetch PC (interpreter experiment)
+
+The continuous decoder currently fetches and increments the architectural
+R15 from memory for every instruction. `SNGSU_LOCAL_PC=1` retains
+the live 16-bit prefetch PC in a host scalar across the decoder slice,
+including resolved branches and writes to R15. Every register operand
+that can name R15 reads the local PC; operand fetch helpers explicitly
+publish/reload it, as do exact kernels, watchdog and exits. No serialized
+state, guest cycles, cache validity or bus timing change. Deep profiling
+continues to use the reference implementation.
+
+Three diagnostic levels passed exact differential hashes (including
+32,768 opcode/prefix/clock/revision fixtures, 56,320 operand-edge cases,
+165,888 pair-edge cases, and 5,760 mid-slice kernel cases). ROM Lab
+self-test and all 11,100 replayed Star Fox source frames matched the
+reference. CI builds the extra interpreter backend separately as
+`diag1-gsu-local-pc`; the previous ordinary JIT remains manually
+buildable. Default Release and Diag1 are unchanged until measuring
+the native EE result.

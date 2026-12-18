@@ -38,8 +38,8 @@ jobs:
             elf: SNESticle-diag1-jit-rom-region.elf
           - variant: diag1-gsu-texture-ref
             elf: SNESticle-diag1-gsu-texture-ref.elf
-          - variant: diag1-jit
-            elf: SNESticle-diag1-jit.elf
+          - variant: diag1-gsu-local-pc
+            elf: SNESticle-diag1-gsu-local-pc.elf
     # Each variant has its own runner and clean object directory.
     timeout-minutes: 90
     steps:
