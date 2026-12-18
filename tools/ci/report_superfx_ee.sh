@@ -2,8 +2,8 @@
 # Keep native EE evidence separate from the downloadable packed ELF.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-variant=${1:?usage: report_superfx_ee.sh release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice}
-case "$variant" in release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice) ;; *) exit 2;; esac
+variant=${1:?usage: report_superfx_ee.sh release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region}
+case "$variant" in release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region) ;; *) exit 2;; esac
 build="$PWD/build/ci-$variant"
 out="$PWD/ee-report/$variant"
 mkdir -p "$out"

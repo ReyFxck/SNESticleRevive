@@ -450,6 +450,38 @@ static void terminalRomWrites()
     assert(runs>500);printf("JIT terminal R14 timed writes: %u native blocks, %u retired; PASS\n",runs,ops);
 }
 
+#if SNGSU_JIT_ROM_REGION
+static void romRegions()
+{
+    unsigned runs=0,ops=0,regionRuns=0,regionOps=0;
+    // Multiple overlapping R14 requests; immediate and delayed GETB,
+    // signed/merged reads, GETC, multiply delay, and a final pending event.
+    const Uint8 body[]={0xde,0xef,0xde,0x3d,0xef,0x2e,0x11,0x3e,0xef,
+        0xde,0xdf,0x3f,0xef,0xde,0xde,0x9f,0xef,0x2e,0x11,0xde,0,1};
+    for(unsigned speed=0;speed<2;++speed)
+    for(unsigned delay=0;delay<=6-speed;++delay)
+    for(unsigned trial=0;trial<96;++trial) {
+        Uint8 rom[1024],ram[1024];
+        for(auto &v:rom)v=(Uint8)next();for(auto &v:ram)v=(Uint8)next();
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CLSR=speed;g.m_CBR=0x9000;g.m_CacheValid=~0u;
+        g.m_R[15]=(Uint16)(0x9001+delay*32);g.m_Pipeline=0xef;
+        g.m_PipelineFetchClocks=2-speed;g.m_bGo=TRUE;
+        g.m_ROMBR=(trial&1)?0x40:0x00;
+        g.m_R[14]=(trial&2)?0xffff:(Uint16)next();
+        g.m_RomBuffer=next();g.m_RomBufValid=!delay || (trial&4);
+        g.m_RomDelay=delay;g.m_bRomRead=delay!=0;
+        g.m_RomPendingBank=g.m_ROMBR;g.m_RomPendingAddr=(Uint16)next();
+        g.m_POR=trial&31;g.m_CFGR=trial&32;
+        memcpy(g.m_Cache+1+delay*32,body,sizeof(body));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),128,runs,ops);
+        regionRuns+=g.JitRomRegionRuns();regionOps+=g.JitRomRegionRetired();
+    }
+    assert(regionRuns>100 && regionOps>regionRuns*10);
+    printf("JIT timed ROM regions: %u native regions, %u retired; PASS\n",regionRuns,regionOps);
+}
+#endif
+
 // Pending writes are allowed across immutable ROM fetches, never across
 // writable program RAM. All bus clocks and the pending final byte match.
 static void uncachedRamEvents()
@@ -558,6 +590,9 @@ int main()
 #if SNGSU_JIT_WIDE
     alternateBudgetHints();
     terminalRomWrites();
+#if SNGSU_JIT_ROM_REGION
+    romRegions();
+#endif
     uncachedRamEvents();
 #endif
 #if SNGSU_JIT_FORCE

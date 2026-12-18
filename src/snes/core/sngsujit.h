@@ -14,6 +14,9 @@ namespace GsuJit {
 #ifndef SNGSU_JIT_WIDE
 #define SNGSU_JIT_WIDE 1
 #endif
+#ifndef SNGSU_JIT_ROM_REGION
+#define SNGSU_JIT_ROM_REGION 0
+#endif
 #ifndef SNGSU_JIT_DIRECT_TRACE
 #define SNGSU_JIT_DIRECT_TRACE 0
 #endif
@@ -40,7 +43,7 @@ struct Prefix { Uint8 s,d,a1,a2,b; };
 struct Op {
     Uint8 op, s,d,a1,a2,b, flags, reads, live;
     Uint16 pc, imm;
-    Uint8 drain;
+    Uint8 drain, romComplete, romStart;
 };
 struct Plan {
     Op ops[MaxOps];
@@ -48,7 +51,8 @@ struct Plan {
     Uint16 pc;
     Uint8 count, bytes, next, flow;
     bool usesRam, writesRam, usesRom, usesPlot, writesR14;
-    Uint8 pendingEnd;
+    Uint8 pendingEnd, romPendingEnd;
+    bool romManaged, romStarted;
     Uint16 target;
     Uint16 cost, last;
 };
@@ -62,12 +66,14 @@ inline bool Eligible(Uint8 op) {
 }
 inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
                    Uint16 pc, Prefix pre, unsigned initial, unsigned fetch,
-                   unsigned budget, unsigned clock, bool fastMult, bool ramReady, bool romReady, bool storeReady, unsigned maxOps, unsigned initialPending=0, bool immutableCode=false)
+                   unsigned budget, unsigned clock, bool fastMult, bool ramReady, bool romReady, bool storeReady, unsigned maxOps, unsigned initialPending=0, bool immutableCode=false,
+                   bool manageRom=false, unsigned initialRomPending=0)
 {
     p.count=p.bytes=p.cost=p.last=p.flow=0; p.target=0; p.usesRam=p.writesRam=p.usesRom=p.usesPlot=p.writesR14=false;
     unsigned pos=0, span=0, pending=initialPending;
     if(initialPending){p.usesRam=p.writesRam=true;}
-    p.pendingEnd=0;
+    p.pendingEnd=0; p.romManaged=manageRom; p.romStarted=false;
+    unsigned romPending=initialRomPending; p.romPendingEnd=0;
     while (pos<available && p.count<MaxOps && p.count<maxOps && p.cost<budget) {
         if (!Eligible(op)) break;
         const unsigned n=op&15, hi=op>>4;
@@ -139,13 +145,18 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         else if (op!=1) break;
         if (writeDest && (pre.d>=15 || (pre.d==14 && !SNGSU_JIT_WIDE))) break;
         writeR14|=writeDest && pre.d==14;
+        // The region has a single immutable ROM data mapping and no RAM
+        // or pixel events. Bank-changing instructions are never admitted.
+        if(manageRom && (ram || op==0x4c))break;
         const unsigned fetchCost=(p.count?fetch:initial)+operands*fetch;
         // A write starts its latency at opcode completion. Cached fetches
         // and ALU clocks can retire it; a later bus access waits only for
         // the residual latency, as the interpreter does.
         const unsigned elapsed=ram?fetchCost:fetchCost+extra;
         const unsigned wait=ram && pending>elapsed?pending-elapsed:0;
-        unsigned cost=fetchCost+extra+wait;
+        const bool readRom=op==0xef || op==0xdf;
+        const unsigned romWait=manageRom && readRom && romPending>fetchCost ? romPending-fetchCost:0;
+        unsigned cost=fetchCost+extra+wait+romWait;
         // No overshoot from JIT; leave the last partial opcode to Step.
         if (p.cost+cost>budget) break;
         pre=prefix ? after : Prefix{0,0,0,0,0};
@@ -154,6 +165,14 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
             o.drain=(Uint8)(pending+1);
         }
         if(writing)pending=clock+4;
+        if(manageRom) {
+            // Fetch, ALU latency and GETB/GETC waits all occur before an
+            // instruction can publish a new R14 request. No other opcode
+            // inside this region observes the ROM latch.
+            if(romPending && romPending<=cost){o.romComplete=1;romPending=0;}
+            else if(romPending)romPending-=cost;
+            if(writeR14){o.romStart=1;p.romStarted=true;romPending=clock+4;}
+        }
         p.ops[p.count++]=o; p.usesRam|=ram;p.writesRam|=writing;p.usesPlot|=op==0x4c;p.usesRom|=(op==0xef || op==0xdf);
         p.cost+=cost; p.last=cost;
         pos+=operands+1; op=bytes[pos-1];
@@ -162,7 +181,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         // R14 writes start a timed ROM transfer at instruction retirement.
         // End the native leaf here; the dispatcher publishes that event
         // after advancing the exact preceding fetch/RAM clocks.
-        if(writeR14) { p.writesR14=true; break; }
+        if(writeR14 && !manageRom) { p.writesR14=true; break; }
         if(flow) {
             p.flow=o.op;p.target=o.imm;
             // An unconditional forward branch has a statically known
@@ -180,7 +199,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         // write, or alias its address. Never extend such a block.
         if(writing && fetch!=clock && !immutableCode)break;
     }
-    p.pendingEnd=pending;
+    p.pendingEnd=pending; p.romPendingEnd=romPending;
     p.bytes=span; p.next=op; p.pc=(Uint16)(pc+pos); p.end=pre;
     // Backward flag liveness. No branch in a block observes Z/S or OV.
     unsigned live=AllFlags;
@@ -193,7 +212,8 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
 
 // Encodings are standard MIPS integer opcodes, supported on R5900.
 // A separate checked interpreter for these emitted words is used by host tests.
-struct Layout { unsigned regs,zs,cy,ov,ramMask,ramBank,lastRam,romByte,color,por,ramDelay,ramValid,ramAddr,ramData,scmr,pixColor,pixFlags; };
+struct Layout { unsigned regs,zs,cy,ov,ramMask,ramBank,lastRam,romByte,color,por,ramDelay,ramValid,ramAddr,ramData,scmr,pixColor,pixFlags;
+    unsigned romDelay,romValid,romRead,romPendingAddr,romPendingBank,romBank; };
 struct Asm {
     Uint32 code[MaxWords]; unsigned size=0; bool ok=true;
     void put(Uint32 w) { if(size<MaxWords) code[size++]=w; else ok=false; }
@@ -353,7 +373,7 @@ struct Compiler : Asm {
         code[skip]=(code[skip]&0xffff0000u)|(Uint16)(size-skip-1);
         i(9,A,A,1);andi(A,A,0xffff);set(1,A);
     }
-    void emit(const Op &o) {
+    void emitBody(const Op &o) {
         drainRam(o.drain);
         unsigned op=o.op,n=op&15,hi=op>>4,live=o.live;
         if(op==1 || hi==2 || (op>=0x3d && op<=0x3f) ||
@@ -469,6 +489,21 @@ struct Compiler : Asm {
         if(live&ZS)zeroSign(T,op==0x9e || op==0xc0);
         set(o.d,T);
     }
+    void emit(const Op &o) {
+        if(o.romComplete) {
+            // r15=ROM base, r14=mask. Read the *pending* address,
+            // which can differ from the current R14 register.
+            load(0x25,A,l.romPendingAddr);
+            r(0x24,A,A,14);r(0x21,A,A,15);
+            i(0x24,T,A,0);store(0x28,T,l.romByte);
+            li(A,1);store(0x28,A,l.romValid);
+        }
+        emitBody(o);
+        if(o.romStart) {
+            get(A,14,o.pc);store(0x29,A,l.romPendingAddr);
+            load(0x24,A,l.romBank);store(0x28,A,l.romPendingBank);
+        }
+    }
     void commit() {
         for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
         if(carryDirty)store(0x28,C,l.cy);
@@ -504,6 +539,10 @@ struct Compiler : Asm {
     bool finish(const Plan &p,unsigned memLatency,bool repeat=false,
                 const Plan *sideExit=nullptr,unsigned predictedPc=0) {
         latency=memLatency;
+        if(p.romManaged) {
+            if(p.usesRam || repeat || sideExit)return false;
+            slots=6;mov(15,5);mov(14,6); // a1=ROM base, a2=ROM mask
+        }
         if(p.usesRam){
             slots=7;mov(15,5); // a1 = Game Pak RAM
             unsigned memoryOps=0;
@@ -562,6 +601,10 @@ struct Compiler : Asm {
             i(9,counter,counter,-1);
             const int displacement=(int)loopStart-(int)size-1;
             i(5,0,counter,displacement);put(0);
+        }
+        if(p.romManaged) {
+            li(A,p.romPendingEnd);store(0x2b,A,l.romDelay);
+            li(A,p.romPendingEnd!=0);store(0x28,A,l.romRead);
         }
         commit();
         exitPC(p);

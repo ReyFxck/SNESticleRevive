@@ -4982,6 +4982,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned)m_GSU.JitRamRuns(), (unsigned)m_GSU.JitPendingRuns(),
                     (unsigned)m_GSU.JitPlotRuns(), (unsigned)m_GSU.JitPlotRefused(),
                     (unsigned)m_GSU.JitValidatedHits());
+#if SNGSU_JIT_ROM_REGION
+                DLog("[snes-gsu-jit-rom-region] runs=%u retired=%u",
+                    (unsigned)m_GSU.JitRomRegionRuns(), (unsigned)m_GSU.JitRomRegionRetired());
+#endif
                 DLog("[snes-gsu-jit-chain] runs=%u retired=%u compiled=%u side-exits=%u direct=%u direct-exits=%u",
                     (unsigned)m_GSU.JitChainRuns(), (unsigned)m_GSU.JitChainRetired(),
                     (unsigned)m_GSU.JitChainCompiles(), (unsigned)m_GSU.JitChainSideExits(),

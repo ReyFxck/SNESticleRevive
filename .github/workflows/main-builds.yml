@@ -34,10 +34,8 @@ jobs:
           - variant: diag2
             elf: SNESticle-diag2.elf
           # Separate native A/B artifact; never silently changes Release.
-          - variant: diag1-jit-slice
-            elf: SNESticle-diag1-jit-slice.elf
-          - variant: diag1-jit-compact
-            elf: SNESticle-diag1-jit-compact.elf
+          - variant: diag1-jit-rom-region
+            elf: SNESticle-diag1-jit-rom-region.elf
           - variant: diag1-gsu-texture-ref
             elf: SNESticle-diag1-gsu-texture-ref.elf
           - variant: diag1-jit

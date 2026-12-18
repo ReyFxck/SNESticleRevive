@@ -271,6 +271,10 @@ public:
     Uint32 JitThrottled() const { return m_JitThrottled; }
     Uint32 JitRepeatRuns() const { return m_JitRepeatRuns; }
     Uint32 JitRepeatOps() const { return m_JitRepeatOps; }
+#if SNGSU_JIT_ROM_REGION
+    Uint32 JitRomRegionRuns() const { return m_JitRomRegionRuns; }
+    Uint32 JitRomRegionRetired() const { return m_JitRomRegionRetired; }
+#endif
     Uint32 JitRamRuns() const { return m_JitRamRuns; }
     Uint32 JitPendingRuns() const { return m_JitPendingRuns; }
     Uint32 JitPlotRuns() const { return m_JitPlotRuns; }
@@ -440,6 +444,9 @@ private:
     Uint32 m_JitRuns, m_JitRetired, m_JitCompiles, m_JitMisses, m_JitRejected, m_JitWords;
     Uint32 m_JitProbes, m_JitSamples, m_JitHitSamples, m_JitCompileTicks;
     Uint32 m_JitHotHits,m_JitColdProbes,m_JitThrottled,m_JitRepeatRuns,m_JitRepeatOps;
+#if SNGSU_JIT_ROM_REGION
+    Uint32 m_JitRomRegionRuns,m_JitRomRegionRetired;
+#endif
     Uint32 m_JitRamRuns,m_JitPendingRuns,m_JitPlotRuns,m_JitPlotRefused,m_JitValidatedHits;
     Uint32 m_JitChainRuns,m_JitChainRetired,m_JitChainCompiles;
 #if SNGSU_JIT_ACTIVE
@@ -524,6 +531,7 @@ private:
     bool ImmutableProgramROM() const;
     Int32 RunNativeBlock(Int32 remaining, Uint32 &retired);
     Int32 TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot);
+    bool CanNativeRomRegion(unsigned clock) const;
     Int32 FindNativeBlock(Int32 remaining, Uint32 &retired);
     Int32 ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired);
     Int32 TryDirectTrace(void *entry,Int32 remaining,Uint32 &retired);

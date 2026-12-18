@@ -266,3 +266,34 @@ or completion.
 The f868c02 packed Release also passed the private Corneria visual smoke
 test in headless PCSX2 (205 distinct screen samples in the observation
 run); no cycle or FPS claims are derived from the screen samples.
+
+### Timed ROM regions (experimental)
+
+The existing native leaf ended whenever it wrote R14 and admitted
+GETB/GETC only with a valid, completed ROM latch. A separate opt-in
+`SNGSU_JIT_ROM_REGION=1` compiler now models the timed ROM request
+within cached, register-only regions. It may continue through several
+R14 writes, complete outstanding reads at their exact clock boundary,
+and account for residual GETB/GETC waits. The EE leaf directly reads the
+validated current ROM bank using its runtime base and mirror mask and
+publishes the final pending address, bank, latch and delay. No RAM,
+PLOT, changing ROMBR, uncached fetch, dynamic repeat, or linked-IR
+region is admitted by this extension; unsupported cases fall back.
+The cache key and hot-path guard include the incoming ROM delay.
+Existing ordinary JIT leaves are retained whenever the new region does
+not increase coverage. Release and Diag1 still use the interpreter.
+
+Twelve host JIT configurations passed, including forced compilation
+(1,248 timed regions, 26,208 guest instructions) and ordinary admission
+(400 regions, 8,400 instructions) in the dedicated differential test.
+The tests vary ROM bank, speed, incoming request, latch validity,
+register wrap, POR, and multiplication mode; guest registers, flags,
+timed events, RAM, ROM and exact consumed clocks are compared to
+single-op execution. The portable full boot-to-gameplay 8,700-frame
+replay, checkpoint 1,200-frame replay, and directional 1,200-frame replay
+all matched the reference's non-timing state, and ROM Lab self-test passed.
+
+CI emits a separate `diag1-jit-rom-region` artifact with the compact
+dispatcher. The measured-unprofitable slice/compact matrix artifacts
+remain manually buildable. No EE performance result is inferred from
+the portable tests.
