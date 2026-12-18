@@ -207,3 +207,34 @@ admission across the original three trace modes plus compact) passed.
 ROM Lab self-test, 8,700 boot-to-gameplay and 1,200 checkpoint-resumed
 frame comparisons passed, as did laboratory parser and build-flag tests.
 Native compact measurement remains pending.
+
+## Compact and slice-only JIT experiments
+
+Native A/B for 4c2616b, same 1,200 source frames and 58,631,938 retired
+instructions: normal interpreter 30.361 / 15.237 ms core/GSU; compact JIT
+31.535 / 16.417 ms. Compared with the previous normal JIT (16.603 ms
+GSU on the same workload), compact reduces GSU time by 1.12%; it is
+still 7.74% slower than the interpreter. Its RunActiveCycles symbol is
+12,592 bytes (21.40% smaller than the inlined JIT), and the isolated
+dispatcher is 2,880 bytes. Coverage is 7.83% with 1,545,850 probes.
+Default stays interpreter.
+
+A separate deep diagnostic replay of the same checkpoint found the
+dominant sampled opcode classes were ALU, other/prefix, flow and
+RAM-form. Stage scopes include nested calls and instrumentation cost:
+they are useful for ranking work, not an additive time breakdown.
+Existing store and PLOT loops were the dominant sampled trace families.
+
+The next opt-in variant combines compact dispatch with
+SNGSU_JIT_SLICE_ONLY. Native blocks can be attempted at the scheduler
+slice entrance and following successful native blocks, but the
+interpreter does not re-enter native dispatch when it reaches a branch.
+After a native miss, it completes the remaining slice with the ordinary
+decoder. All native guards and exact guest clock accounting are
+unchanged. This directly tests the cost of speculative branch-site
+admission separately from the code generator; it is not enabled by
+default and native performance is pending.
+
+All ten emitter configurations, including forced and normal slice-only
+admission, passed. ROM Lab self-test and 8,700 boot-to-gameplay /
+1,200 resumed frame comparisons passed.

@@ -100,6 +100,9 @@ static inline void InvalidateJitCacheProof(const SNGSU *chip)
 #ifndef SNGSU_PLOT_SPANS
 #define SNGSU_PLOT_SPANS 1
 #endif
+#ifndef SNGSU_JIT_SLICE_ONLY
+#define SNGSU_JIT_SLICE_ONLY 0
+#endif
 #ifndef SNGSU_JIT_COMPACT_DISPATCH
 #define SNGSU_JIT_COMPACT_DISPATCH 0
 #endif
@@ -2288,7 +2291,10 @@ pair_fetch:
         goto retire_flow;
     }
 retire_flow:
-#if SNGSU_JIT_ACTIVE
+// Slice-only admission deliberately leaves the remaining budget in Step
+// after a native miss, avoiding per-branch hint/cooldown bookkeeping.
+// The guest branch, prefetch and retirement below are unchanged.
+#if SNGSU_JIT_ACTIVE && !SNGSU_JIT_SLICE_ONLY
     // At control-flow boundaries, prefer a matching compiled entry.
     // Wide admission may probe an unhinted cold site with enough budget.
     {
