@@ -102,13 +102,13 @@ SNGSU_JIT_WIDE ?= 1
 ifeq ($(filter $(SNGSU_JIT_WIDE),0 1),)
 $(error SNGSU_JIT_WIDE must be 0 or 1)
 endif
-# Guarded full-row/queued-event PLOT span experiment.
-SNGSU_PLOT_SPANS ?= 0
+# Guarded full-row/queued-event PLOT spans, validated in native PCSX2.
+SNGSU_PLOT_SPANS ?= 1
 ifeq ($(filter $(SNGSU_PLOT_SPANS),0 1),)
 $(error SNGSU_PLOT_SPANS must be 0 or 1)
 endif
-# Native MMI store experiment; default scalar until hardware A/B.
-SNGSU_MMI_STORE ?= 0
+# Native MMI aligned stores and cache refill, paired PCSX2 A/B.
+SNGSU_MMI_STORE ?= 1
 ifneq ($(filter 0 1,$(SNGSU_MMI_STORE)),$(SNGSU_MMI_STORE))
 $(error SNGSU_MMI_STORE must be 0 or 1)
 endif

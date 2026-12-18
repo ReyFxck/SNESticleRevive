@@ -32,6 +32,36 @@ static Uint32 jitHint[65536];
 static inline bool JitHintMatches(Uint32 h,Uint8 op,Int32 remaining) {
     return remaining>0 && h && ((h>>13)&255)==op && ((h>>21)&255)<=(Uint32)remaining;
 }
+#if SNGSU_JIT_WIDE
+// An alternate leaf is useful when a smaller scheduler budget cannot
+// enter the last successful translation. Keep the second level bounded
+// (32 KiB), and never consult it on a direct primary hit or cold PC.
+struct JitAlternate { Uint32 pc, token; };
+static JitAlternate jitAlternate[4096];
+#endif
+static inline Uint32 LookupJitHint(Uint16 pc, Uint8 op, Int32 remaining)
+{
+    const Uint32 primary=jitHint[pc];
+    if(JitHintMatches(primary,op,remaining))return primary;
+#if SNGSU_JIT_WIDE
+    if(primary) {
+        const JitAlternate &alt=jitAlternate[pc&4095u];
+        if(alt.pc==pc && JitHintMatches(alt.token,op,remaining))return alt.token;
+    }
+#endif
+    return 0;
+}
+static inline void RememberJitHint(Uint16 pc,Uint32 token,bool preferOld=false)
+{
+#if SNGSU_JIT_WIDE
+    const Uint32 old=jitHint[pc];
+    if(old && old!=token) {
+        if(preferOld) {jitAlternate[pc&4095u]={pc,token};return;}
+        jitAlternate[pc&4095u]={pc,old};
+    }
+#endif
+    jitHint[pc]=token;
+}
 static Uint8 jitCooldown[65536];
 static Uint8 jitSelfState;
 // A cached-byte proof is tied to the current chip instance and its
@@ -1922,29 +1952,29 @@ pair_fetch:
     }
 retire_flow:
 #if SNGSU_JIT_ACTIVE
-    // Only at control-flow boundaries, and only when a compiled entry is
-    // known for this PC. Cold sites keep the existing interpreter loop.
+    // At control-flow boundaries, prefer a matching compiled entry.
+    // Wide admission may probe an unhinted cold site with enough budget.
     {
-    const Int32 branchBudget=remaining-instructionClocks;
-    if(branchBudget>=8) {
-        const Uint16 target=(Uint16)(m_R[15]+1);
-        bool hot=JitHintMatches(jitHint[target],m_Pipeline,branchBudget);
+        const Int32 branchBudget=remaining-instructionClocks;
+        if(branchBudget>=8) {
+            const Uint16 target=(Uint16)(m_R[15]+1);
+            bool hot=LookupJitHint(target,m_Pipeline,branchBudget)!=0;
 #if SNGSU_JIT_WIDE
-        // Only a real control-flow boundary can trigger a cold lookup
-        // within a slice. A shared per-PC backoff limits failed probes.
-        if(!hot && jitValidationActive && branchBudget>=24 &&
-           m_Pipeline!=0 && m_Pipeline!=2) {
-            Uint8 &cooldown=jitCooldown[target];
-            if(cooldown) --cooldown;
-            else { jitBranchAdmission=true; hot=true; }
-        }
+            // Only a real control-flow boundary can trigger a cold lookup
+            // within a slice. A shared per-PC backoff limits failed probes.
+            if(!hot && !jitHint[target] && jitValidationActive && branchBudget>=40 &&
+               m_Pipeline!=0 && m_Pipeline!=2) {
+                Uint8 &cooldown=jitCooldown[target];
+                if(cooldown) --cooldown;
+                else { jitBranchAdmission=true; hot=true; }
+            }
 #endif
-        if(hot) {
-            ++m_R[15];
-            m_LastStepClocks = instructionClocks;
-            return TRUE;
+            if(hot) {
+                ++m_R[15];
+                m_LastStepClocks = instructionClocks;
+                return TRUE;
+            }
         }
-    }
     }
 #endif
 retire_pc:
@@ -3139,7 +3169,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         // Short leaves spend too much of their time in validation and
         // dispatch. RAM/PLOT leaves cover costlier instructions, and
         // repeatable leaves can amortize one dispatch over several loops.
-        const unsigned minInstructions = SNGSU_JIT_WIDE ? (plan.usesRam || plan.usesPlot || plan.writesR14 ? 5u : 7u) : (plan.usesRam || plan.usesPlot ? 7u : 10u);
+        const unsigned minInstructions = plan.usesRam || plan.usesPlot || (SNGSU_JIT_WIDE && plan.writesR14) ? 7u : 10u;
         if (!repeat && plan.count < minInstructions) {
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
@@ -3248,6 +3278,9 @@ static void ResetNativeCache()
     memset(jitCache,0,sizeof(jitCache));
     memset(jitVictim,0,sizeof(jitVictim));
     memset(jitHint,0,sizeof(jitHint));
+#if SNGSU_JIT_WIDE
+    memset(jitAlternate,0,sizeof(jitAlternate));
+#endif
     memset(jitCooldown,0,sizeof(jitCooldown));
     jitUsed=0;jitChainUsed=0;
 }
@@ -3266,8 +3299,8 @@ __attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remainin
     unsigned slot=a.chainSlot;
     if(!slot) {
         a.chainProbe=63;
-        const Uint32 hint=jitHint[a.staticNextPc];
-        if(!JitHintMatches(hint,a.next,remaining-a.cost))return remaining;
+        const Uint32 hint=LookupJitHint(a.staticNextPc,a.next,remaining-a.cost);
+        if(!hint)return remaining;
         slot=hint&8191u;
     }
     if(!slot || slot>JitSets*JitWays)return remaining;
@@ -3474,7 +3507,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired
 #endif
         return remaining;
     }
-    jitCooldown[pc]=3;
+    jitCooldown[pc]=SNGSU_JIT_WIDE ? 7 : 3;
     if(m_Pipeline==0 || m_Pipeline==2) {
         jitCooldown[pc]=15;
 #if SNDBG_LOG
@@ -3490,8 +3523,8 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired
 }
 
 Int32 SNGSU::RunNativeBlock(Int32 remaining,Uint32 &retired) {
-    const Uint32 token=jitHint[m_R[15]];
-    return TryNativeBlock(remaining, retired, true, token, JitHintMatches(token,m_Pipeline,remaining));
+    const Uint32 token=LookupJitHint(m_R[15],m_Pipeline,remaining);
+    return TryNativeBlock(remaining, retired, true, token, token!=0);
 }
 
 __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &retired)
@@ -3558,10 +3591,13 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
 #if SNGSU_JIT_FORCE
     if(jitUsed+MaxWords>JitArenaWords) {
         memset(jitCache,0,sizeof(jitCache));memset(jitHint,0,sizeof(jitHint));jitUsed=0;jitChainUsed=0;
+#if SNGSU_JIT_WIDE
+        memset(jitAlternate,0,sizeof(jitAlternate));
+#endif
     }
 #endif
     JitEntry *e=nullptr;
-    unsigned hint=jitHint[pc]&8191u;
+    unsigned hint=LookupJitHint(pc,m_Pipeline,remaining)&8191u;
     if(hint) {
         --hint;
         JitEntry &fast=jitCache[hint/JitWays][hint&(JitWays-1)];
@@ -3580,7 +3616,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         }
         if(!e && rejected) {
 #if !SNGSU_JIT_FORCE
-            jitCooldown[pc]=127; // known unprofitable or unsupported variant
+            jitCooldown[pc]=SNGSU_JIT_WIDE ? 255 : 127; // known unprofitable or unsupported variant
 #endif
 #if SNDBG_LOG
             ++m_JitRejected;
@@ -3649,8 +3685,22 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
 #endif
     }
     if(e->cost>remaining)return remaining;
-    jitHint[pc]=(Uint32)(set*JitWays+(e-jitCache[set])+1)|
-        ((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|((Uint32)(e->requirements&7)<<29);
+    bool preferOld=false;
+#if SNGSU_JIT_WIDE
+    const unsigned original=jitHint[pc]&8191u;
+    if(original) {
+        const JitEntry &old=jitCache[(original-1)/JitWays][(original-1)&(JitWays-1)];
+        // Prefer the longer translation only when it has the same
+        // live entry contract and still matches all fetched bytes.
+        // A different prefix/clock/mapping must replace it instead.
+        preferOld=old.status==2 && old.cost>e->cost && EqualBase(old.key,key) &&
+            old.cacheOff==(off<512?off:0xffff) && old.bytes<=available &&
+            (old.requirements&(ready&7))==(old.requirements&7) &&
+            SameBytes(old.guest,bytes,old.bytes);
+    }
+#endif
+    RememberJitHint(pc,(Uint32)(set*JitWays+(e-jitCache[set])+1)|
+        ((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|((Uint32)(e->requirements&7)<<29),preferOld);
     e->cacheOff=off<512?off:0xffff;
     // The cold search/compilation has matched the actual guest bytes.
     // Rebinding must never preserve a proof for another location.
@@ -3712,7 +3762,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #if SNGSU_JIT_ACTIVE
     // Try a cold lookup once, at the start of a slice with enough GSU
     // clocks for a useful block. Short slices can still use proven hints.
-    bool allowCold = remaining >= (SNGSU_JIT_WIDE ? 24 : 48);
+    bool allowCold = remaining >= (SNGSU_JIT_WIDE ? 32 : 48);
 #endif
     while (remaining > 0)
     {
@@ -3720,8 +3770,8 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
         // Exact loops still run first. Re-enter compiled blocks at proven
         // hot branch targets without adding a lookup to every guest opcode.
         const Uint16 pc=m_R[15];
-        const Uint32 token=remaining>=4 ? jitHint[pc] : 0;
-        const bool hot=JitHintMatches(token,m_Pipeline,remaining);
+        const Uint32 token=remaining>=4 ? LookupJitHint(pc,m_Pipeline,remaining) : 0;
+        const bool hot=token!=0;
 #if !SNGSU_JIT_FORCE
         // Known negative cold admissions vastly outnumber real probes in
         // Star Fox. Consume their cooldown here, before entering the

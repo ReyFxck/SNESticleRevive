@@ -6,9 +6,9 @@ case "${1:-}" in
     diag1) diagnostics=1; target_profile=0; filename=SNESticle-diag1.elf ;;
     diag2) diagnostics=2; target_profile=0; filename=SNESticle-diag2.elf ;;
     diag1-gsu-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-ref.elf ;;
-    diag1-gsu-span) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-span.elf ;;
+    diag1-gsu-span-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-span-ref.elf ;;
     diag1-jit) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit.elf ;;
-    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span|diag1-jit' >&2; exit 2 ;;
+    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit' >&2; exit 2 ;;
 esac
 if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
     echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
@@ -35,12 +35,12 @@ jit_default=0
 jit_setting="${CI_GSU_JIT:-$jit_default}"
 if [[ "$1" == diag1-jit ]]; then jit_setting=1; fi
 structural_setting="${CI_GSU_STRUCTURAL:-1}"
-plot_setting="${CI_GSU_PLOT_SPANS:-0}"
-mmi_setting="${CI_GSU_MMI_STORE:-0}"
-if [[ "$1" == diag1-jit || "$1" == diag1-gsu-span ]]; then
+plot_setting="${CI_GSU_PLOT_SPANS:-1}"
+mmi_setting="${CI_GSU_MMI_STORE:-1}"
+if [[ "$1" == diag1-jit ]]; then
     structural_setting=1; plot_setting=1; mmi_setting=1
 fi
-if [[ "$1" == diag1-gsu-span ]]; then jit_setting=0; fi
+if [[ "$1" == diag1-gsu-span-ref ]]; then structural_setting=1; jit_setting=0; plot_setting=0; mmi_setting=0; fi
 if [[ "$1" == diag1-gsu-ref ]]; then structural_setting=0; jit_setting=0; plot_setting=0; mmi_setting=0; fi
 vu0_shadow=0
 if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi

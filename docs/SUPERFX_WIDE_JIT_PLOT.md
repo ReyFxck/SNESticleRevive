@@ -60,3 +60,41 @@ not an unvalidated floating-point vector approximation.
   interpreter; diag1-gsu-span combines PLOT spans and MMI stores;
   diag1-jit adds the wider recompiler to the same experimental options.
   Promotion depends on equivalent actual EE cycle measurements.
+
+
+## Native EE A/B and admission retuning
+
+Commit cadd527 was tested in the same private headless PCSX2 lab and
+frames 121–1440. All four backends matched 59,583,592 retired GSU
+instructions and all twelve CPU/SPC checkpoints:
+
+| Backend | GSU ms/frame | Core ms/frame |
+| --- | ---: | ---: |
+| Structural interpreter | 13.3917 | 26.9954 |
+| Previous linked JIT | 13.6314 | 27.2085 |
+| PLOT spans + MMI | 13.2776 | 26.8505 |
+| Aggressive wide JIT + PLOT/MMI | 14.5447 | 28.1249 |
+
+The PLOT/MMI pair improves the GSU by 0.85% and the core by 0.54%;
+both are enabled for normal builds based on this measured pair, not
+individual attribution. The diag1-gsu-span-ref variant isolates the
+previous structural interpreter. Physical hardware validation remains
+outstanding.
+
+The aggressive JIT more than doubled native dispatches (370,312 to
+869,499) despite only increasing native instructions from 4,471,343
+to 7,353,311 (startup included). Native throughput, not coverage
+alone, is the promotion criterion. Retune admission: restrict new
+branch-target probes to 40-clock budgets and unhinted sites, restore
+7/10-op ordinary leaf minima (including R14 cases), use 32-clock cold
+slice entries, back off negative probes, and add a bounded 32 KiB
+alternate budget-hint table. Keep the longer matching leaf as the
+primary when a smaller valid leaf is admitted. Alternatives still
+undergo all existing runtime guards.
+
+Host test: 64 direct alternating long/short hint hits in both
+admission modes, exact 8,700 frame checkpoints again. Over the
+1,440-frame host replay, tuning reduced runs from 1,258,755 to 684,195
+(-45.65%) and cold probes to 130,887, while retaining 8,471,532
+native instructions (14.12% coverage, vs 10.34% baseline host JIT).
+The wide JIT remains opt-in pending the revised native measurement.
