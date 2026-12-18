@@ -238,3 +238,31 @@ default and native performance is pending.
 All ten emitter configurations, including forced and normal slice-only
 admission, passed. ROM Lab self-test and 8,700 boot-to-gameplay /
 1,200 resumed frame comparisons passed.
+
+Native slice-only A/B, f868c02, source frames 7501–8700, again
+58,631,938 retired instructions and ten matching CPU/SPC checkpoints:
+
+| Backend | Core ms/frame | GSU ms/frame | JIT coverage | Probes |
+| --- | ---: | ---: | ---: | ---: |
+| Interpreter | 30.377 | 15.237 | 0% | 0 |
+| Compact + slice-only | 31.352 | 16.243 | 1.90% | 1,155,787 |
+
+The slice-only variant improves on the existing JIT but still costs
+6.60% more GSU time than the interpreter. Its 100,162 native entries
+retired 1,113,221 instructions, i.e. reduced coverage rather than achieving
+a cheaper broad translation. Keep both experimental JIT modes disabled by
+default. A further portable 1,200-frame checkpoint replay with repeated
+direction changes also matches all non-timing fields. No physical PS2
+measurement is implied.
+
+The three aligned interpreter runs agree on GSU time within 0.001 ms
+(15.2371–15.2374); these results are repeatable in this PCSX2 workload.
+The remaining work is broad compiled-region coverage/low-overhead
+entry, not further unconditional admission of short native leaves. An
+EE cycle budget of roughly 1.5 ms for the GSU would require around a
+90% reduction, assuming unchanged non-GSU core cost. No claim of 60 FPS
+or completion.
+
+The f868c02 packed Release also passed the private Corneria visual smoke
+test in headless PCSX2 (205 distinct screen samples in the observation
+run); no cycle or FPS claims are derived from the screen samples.
