@@ -14,6 +14,9 @@ namespace GsuJit {
 #ifndef SNGSU_JIT_WIDE
 #define SNGSU_JIT_WIDE 1
 #endif
+#ifndef SNGSU_JIT_CONDITIONAL_CHAIN
+#define SNGSU_JIT_CONDITIONAL_CHAIN 0
+#endif
 enum { MaxBytes=32, MaxOps=32, MaxWords=384 };
 enum { ZS=1, CY=2, OV=4, AllFlags=7 };
 // Every repeatable native leaf has a positive cost of at least three
@@ -463,7 +466,40 @@ struct Compiler : Asm {
         if(live&ZS)zeroSign(T,op==0x9e || op==0xc0);
         set(o.d,T);
     }
-    bool finish(const Plan &p,unsigned memLatency,bool repeat=false) {
+    void commit() {
+        for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
+        if(carryDirty)store(0x28,C,l.cy);
+        if(zsDirty)store(0x2b,Aux,l.zs);
+    }
+    void exitPC(const Plan &p) {
+        // Select the architectural next prefetch PC; the latched successor
+        // remains the delay slot. Dirty mapped registers are still live.
+        li(T,p.pc);
+        if(p.flow>=5 && p.flow<=0x0f) {
+            li(U,p.target);
+            switch(p.flow) {
+                case 5:mov(T,U);break;
+                case 6: case 7:
+                    readZS(F);r(0x2a,F,F,0);load(0x24,V,l.ov);
+                    r(0x26,F,F,V);r(p.flow==6?0x0a:0x0b,T,U,F);break;
+                case 8: case 9:
+                    readZS(F);andi(F,F,0xffff);
+                    r(p.flow==9?0x0a:0x0b,T,U,F);break;
+                case 0xa: case 0xb:
+                    readZS(F);r(0x2a,F,F,0);
+                    r(p.flow==0xa?0x0a:0x0b,T,U,F);break;
+                case 0xc:case 0xd:
+                    if(carryLoaded)mov(F,C);else load(0x24,F,l.cy);r(p.flow==0xc?0x0a:0x0b,T,U,F);break;
+                case 0xe:case 0xf:
+                    load(0x24,F,l.ov);r(p.flow==0xe?0x0a:0x0b,T,U,F);break;
+            }
+        } else if(p.flow==0x3c) {
+            getCommitted(F,12);getCommitted(U,13);r(0x0b,T,U,F);
+        } else if(p.flow>=0x98 && p.flow<=0x9d)
+            getCommitted(T,p.flow&15);
+    }
+    bool finish(const Plan &p,unsigned memLatency,bool repeat=false,
+                const Plan *sideExit=nullptr,unsigned predictedPc=0) {
         latency=memLatency;
         if(p.usesRam){
             slots=7;mov(15,5); // a1 = Game Pak RAM
@@ -504,46 +540,35 @@ struct Compiler : Asm {
             }
         }
         const unsigned loopStart=size;
-        for(unsigned i=0;i<p.count && ok;++i)emit(p.ops[i]);
+        for(unsigned i=0;i<p.count && ok;++i) {
+            if(sideExit && i==sideExit->count) {
+                // Flags at this boundary are live on the side-exit path.
+                // If the selected successor matches, keep all allocated
+                // registers and flags live; otherwise commit A only.
+                exitPC(*sideExit);
+                li(U,predictedPc);
+                const unsigned guard=size;this->i(4,U,T,0);put(0);
+                commit();store(0x29,T,l.regs+15*2);
+                li(A,0);r(8,0,31,0);put(0);
+                if(!ok)return false;
+                code[guard]=(code[guard]&0xffff0000u)|(Uint16)(size-guard-1);
+            }
+            emit(p.ops[i]);
+        }
         if(retained) {
             i(9,counter,counter,-1);
             const int displacement=(int)loopStart-(int)size-1;
             i(5,0,counter,displacement);put(0);
         }
-        for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
-        if(carryDirty)store(0x28,C,l.cy);
-        if(zsDirty)store(0x2b,Aux,l.zs);
-        // All architectural registers/flags are committed before evaluating
-        // a terminal branch. The latched successor is still the delay slot.
-        li(T,p.pc);
-        if(p.flow>=5 && p.flow<=0x0f) {
-            li(U,p.target);
-            switch(p.flow) {
-                case 5:mov(T,U);break;
-                case 6: case 7:
-                    readZS(F);r(0x2a,F,F,0);load(0x24,V,l.ov);
-                    r(0x26,F,F,V);r(p.flow==6?0x0a:0x0b,T,U,F);break;
-                case 8: case 9:
-                    readZS(F);andi(F,F,0xffff);
-                    r(p.flow==9?0x0a:0x0b,T,U,F);break;
-                case 0xa: case 0xb:
-                    readZS(F);r(0x2a,F,F,0);
-                    r(p.flow==0xa?0x0a:0x0b,T,U,F);break;
-                case 0xc:case 0xd:
-                    if(SNGSU_JIT_WIDE && carryLoaded)mov(F,C);else load(0x24,F,l.cy);r(p.flow==0xc?0x0a:0x0b,T,U,F);break;
-                case 0xe:case 0xf:
-                    load(0x24,F,l.ov);r(p.flow==0xe?0x0a:0x0b,T,U,F);break;
-            }
-        } else if(p.flow==0x3c) {
-            getCommitted(F,12);getCommitted(U,13);r(0x0b,T,U,F);
-        } else if(p.flow>=0x98 && p.flow<=0x9d)
-            getCommitted(T,p.flow&15);
+        commit();
+        exitPC(p);
         store(0x29,T,l.regs+15*2);
         if(repeat && !retained) {
             i(9,counter,counter,-1);
             const int displacement=(int)loopStart-(int)size-1;
             i(5,0,counter,displacement);put(0); // bne r15,zero,body
         }
+        if(sideExit)li(A,1);
         r(8,0,31,0);put(0); // jr ra / delay slot
         return ok;
     }
@@ -551,7 +576,7 @@ struct Compiler : Asm {
 // Executes the exact emitted words on non-MIPS hosts, not a second GSU
 // interpreter. Only enabled for differential tests; never in a PS2 ELF.
 #if SNGSU_JIT_TEST
-inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned size,Uint8 *ram=nullptr,unsigned ramSize=0,unsigned iterations=1)
+inline Uint32 ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned size,Uint8 *ram=nullptr,unsigned ramSize=0,unsigned iterations=1)
 {
     Uint32 r[32]={},lo=0; r[5]=0x10000000u; r[6]=iterations;
     Uint8 *mem=(Uint8*)base;
@@ -565,7 +590,7 @@ inline void ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned s
             case 2:r[rd]=r[rt]>>sh;break;
             case 3:r[rd]=(Uint32)((Int32)r[rt]>>sh);break;
             case 4:r[rd]=r[rt]<<(r[rs]&31);break;
-            case 8:if(rs!=31 || pc+2!=count || code[pc+1])abort();return;
+            case 8:if(rs!=31 || pc+1>=count || code[pc+1])abort();return r[2];
             case 0x0a:if(!r[rt])r[rd]=r[rs];break;
             case 0x0b:if(r[rt])r[rd]=r[rs];break;
             case 0x12:r[rd]=lo;break;

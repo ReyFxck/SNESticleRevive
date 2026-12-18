@@ -98,3 +98,41 @@ admission modes, exact 8,700 frame checkpoints again. Over the
 (-45.65%) and cold probes to 130,887, while retaining 8,471,532
 native instructions (14.12% coverage, vs 10.34% baseline host JIT).
 The wide JIT remains opt-in pending the revised native measurement.
+
+## Local pipeline and guarded conditional traces
+
+Native A/B of commit 903bee6 (same 1,320 frames, same 59,583,592
+instructions and all twelve checkpoints): retuned JIT 14.2319 ms GSU,
+27.8209 ms core, 6,411,559 native instructions, 513,466 dispatches.
+It reduces dispatch overhead compared with aggressive wide admission,
+but still loses to the PLOT/MMI interpreter (13.2776 / 26.8505 ms).
+JIT remains off in Release and ordinary Diag1.
+
+Two additional independent experimental builds:
+
+- `diag1-gsu-pipeline` (`SNGSU_LOCAL_PIPELINE=1`): during the dispatch
+  loop the prefetched opcode and its cost are local scalars. Operand
+  helpers now accept these values explicitly; cache refill returns a
+  byte without taking the address of the local clock. Publish at STOP,
+  slice return, watchdog reporting, native handoffs and existing exact
+  kernels. Deep profiling remains on the member-backed path.
+- `diag1-jit-trace`: local pipeline plus conditional native joins
+  (`SNGSU_JIT_CONDITIONAL_CHAIN=1`). Join previously validated cached
+  leaves at Bxx branches, preserving the delay slot and both potential
+  next PCs. The generated guard either continues with the same register
+  allocator or spills exactly A's live registers and flags, returns the
+  side-exit marker, and debits only A's clocks. Both cache proofs,
+  prefixes, bus timing, remaining budget, and mapping are verified.
+  No new unbounded trace cache or speculative guest memory writes.
+
+All three diagnostic levels matched the local-pipeline differential
+suite. The conditional emitter fixture covered all ten Bxx conditions,
+29,440 slices per admission mode, with 6,117 normal and 13,492 forced
+side exits, including pending writes and cache changes. The 65,536
+randomized force-mode cases passed. Both candidates matched every
+non-timing field of all 8,700 full-core Star Fox input-replay frames.
+On the 1,440-frame host replay, conditional joins produced 25,861
+completed joins and 10,928 side exits; native instruction coverage is
+unchanged (8,471,532), dispatches decreased 684,195 -> 661,373.
+Host counters are not actual EE performance. Native A/B is required
+before enabling either candidate by default.

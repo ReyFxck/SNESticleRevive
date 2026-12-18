@@ -40,6 +40,10 @@ jobs:
             elf: SNESticle-diag1-gsu-span-ref.elf
           - variant: diag1-jit
             elf: SNESticle-diag1-jit.elf
+          - variant: diag1-gsu-pipeline
+            elf: SNESticle-diag1-gsu-pipeline.elf
+          - variant: diag1-jit-trace
+            elf: SNESticle-diag1-jit-trace.elf
     # Each variant has its own runner and clean object directory.
     timeout-minutes: 90
     steps:

@@ -278,8 +278,8 @@ static void repeatMemory()
 // both clock selects. Check each slice against single-op execution.
 static void nativeChain()
 {
-    unsigned compiled=0,runs=0,ops=0,cases=0;
-    for(unsigned mode=0;mode<3;++mode)
+    unsigned compiled=0,runs=0,ops=0,cases=0,sideExits=0;
+    for(unsigned mode=0;mode<(SNGSU_JIT_CONDITIONAL_CHAIN?23u:3u);++mode)
     for(unsigned speed=0;speed<2;++speed)
     {
         alignas(4) Uint8 rom[1024],otherRom[1024],ram[1024]={},otherRam[1024]={};
@@ -287,7 +287,12 @@ static void nativeChain()
         for(unsigned i=0;i<10;++i){rom[0x20+i]=(Uint8)(0xd2+i%6);rom[0x70+i]=(Uint8)(0xd3+i%5);}
         rom[0x2a]=5;rom[0x2b]=0x70-0x2c;rom[0x2c]=1;
         rom[0x7a]=5;rom[0x7b]=(Uint8)(0x20-0x7c);rom[0x7c]=1;
-        if(mode) {rom[0x20]=0x31;rom[0x70]=0x41;}
+        if(mode==1 || mode==2 || (mode>=3 && (mode&1)==0)) {rom[0x20]=0x31;rom[0x70]=0x41;}
+        if(mode>=3) {
+            rom[0x2a]=(Uint8)(6+(mode-3)/2); // All ten Bxx conditions.
+            for(unsigned i=0;i<10;++i)rom[0x2d+i]=(Uint8)(0xd6+i%6);
+            rom[0x37]=5;rom[0x38]=(Uint8)(0x20-0x39);rom[0x39]=1;
+        }
         if(mode==2)rom[0x29]=0x31;
         memcpy(otherRom,rom,sizeof(rom));
         SNGSU g,r;
@@ -306,6 +311,11 @@ static void nativeChain()
                 chip->m_R[15]=(Uint16)(chip->m_CBR+(second?0x70:0x20));
                 chip->m_Pipeline=1;chip->m_PipelineFetchClocks=2-speed;
                 chip->m_bGo=TRUE;chip->m_Sreg=chip->m_Dreg=0;chip->m_bAlt1=chip->m_bAlt2=chip->m_bB=FALSE;chip->m_R[1]=0x100;
+                if(mode>=3) {
+                    static const Uint16 seeds[]={0,0xfffe,0x7ffe,0xfffd};
+                    chip->m_R[5]=seeds[(i>>1)&3];
+                    chip->m_bCY=(i>>3)&1;chip->m_bOV=(i>>4)&1;
+                }
                 // Store has one byte pending; BRA consumes two fetches.
                 chip->m_RamDelay=mode==2 && second?(6-speed)-2*(2-speed):0;
                 chip->m_RamBufValid=chip->m_RamDelay!=0;
@@ -330,10 +340,11 @@ static void nativeChain()
             }
             ++cases;
         }
-        compiled+=g.JitChainCompiles();runs+=g.JitChainRuns();ops+=g.JitChainRetired();
+        compiled+=g.JitChainCompiles();runs+=g.JitChainRuns();ops+=g.JitChainRetired();sideExits+=g.JitChainSideExits();
     }
     assert(compiled>0 && runs>0 && ops>100);
-    printf("JIT native linked IR: %u slices, %u builds, %u runs, %u retired; PASS\n",cases,compiled,runs,ops);
+    if(SNGSU_JIT_CONDITIONAL_CHAIN)assert(sideExits>0);
+    printf("JIT native linked IR: %u slices, %u builds, %u runs, %u retired, %u side exits; PASS\n",cases,compiled,runs,ops,sideExits);
 }
 
 static void branchTrace()

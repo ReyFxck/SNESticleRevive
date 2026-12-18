@@ -248,6 +248,7 @@ public:
     Uint32 JitChainRuns() const { return m_JitChainRuns; }
     Uint32 JitChainRetired() const { return m_JitChainRetired; }
     Uint32 JitChainCompiles() const { return m_JitChainCompiles; }
+    Uint32 JitChainSideExits() const { return m_JitChainSideExits; }
     Uint32 JitSamples() const { return m_JitSamples; }
     Uint32 JitHitSamples() const { return m_JitHitSamples; }
     Uint32 JitCompileTicks() const { return m_JitCompileTicks; }
@@ -392,7 +393,7 @@ private:
     Uint32 m_JitProbes, m_JitSamples, m_JitHitSamples, m_JitCompileTicks;
     Uint32 m_JitHotHits,m_JitColdProbes,m_JitThrottled,m_JitRepeatRuns,m_JitRepeatOps;
     Uint32 m_JitRamRuns,m_JitPendingRuns,m_JitPlotRuns,m_JitPlotRefused,m_JitValidatedHits;
-    Uint32 m_JitChainRuns,m_JitChainRetired,m_JitChainCompiles;
+    Uint32 m_JitChainRuns,m_JitChainRetired,m_JitChainCompiles,m_JitChainSideExits;
     Uint64 m_JitSampleTicks, m_JitHitTicks;
     Uint32 m_OutsideFetches, m_LineFills;
 #if SNDBG_DEEP
@@ -408,9 +409,9 @@ private:
     Uint32 RomOffset(Uint8 uBank, Uint16 uAddr) const;  // GSU addr -> offset linear
     Uint8  RawCodeRead(Uint16 uAddr) const;             // sem passar pelo code-cache
     template <bool fused = false> Uint8 CodeRead(Uint16 uAddr, Int32 &nFetchClocks, Int32 cacheClocks);  // le opcode/cache e informa custo
-    Uint8  CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks);
-    Uint16 PipeWord(Int32 cacheClocks);                                  // two cached operand bytes
-    Uint8  Pipe(Int32 cacheClocks);                                       // consome byte do pipeline
+    Uint8  CodeReadSlow(Uint16 pc, Uint16 offset);
+    Uint16 PipeWord(Int32 cacheClocks, Uint8 &pipeline, Int32 &pipelineClocks);                                  // two cached operand bytes
+    Uint8  Pipe(Int32 cacheClocks, Uint8 &pipeline, Int32 &pipelineClocks);                                       // consome byte do pipeline
     void   AdvanceClocks(Int32 nClocks);                // conclui eventos temporizados
     void   AdvancePendingClocks(Int32 nClocks);
     void   AdvanceFetchEvents(Int32 nClocks);
@@ -478,7 +479,7 @@ private:
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
-    Bool   CanPairFetch(Int32 remaining, Uint32 retired, Int32 firstClocks) const;
+    Bool   CanPairFetch(Int32 remaining, Uint32 retired, Int32 firstClocks, Int32 nextClocks) const;
 #if SNDBG_LOG
     void ReportWatchdog();
 #endif
