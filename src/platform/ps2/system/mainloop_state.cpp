@@ -1257,7 +1257,6 @@ static const Char *_MainLoopStateGetUnsupportedChip(Uint32 uFlags)
 {
     /* SA-1, DSP-3/4 and SPC7110 are serialized in SnesStateT; the coprocessors below
        still need dedicated snapshots before their state UI can be enabled. */
-    if (uFlags & SNROM_FLAG_SUPERFX) return "SuperFX";
     if (uFlags & SNROM_FLAG_GAMEBOY) return "Super Game Boy";
     if (uFlags & SNROM_FLAG_DSP1)    return "DSP-1";
     if (uFlags & SNROM_FLAG_DSP2)    return "DSP-2";
@@ -1315,6 +1314,12 @@ static Bool _MainLoopStateCheckAvailability(Char *pReason, Int32 nReasonBytes)
         return FALSE;
     }
 
+    if (_pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_SUPERFX) &&
+        (Uint32)_pSnes->GetSRAMBytes() > SNStateGSUOffset)
+    {
+        snprintf(pReason, nReasonBytes, "SuperFX state cannot fit beside cartridge SRAM.");
+        return FALSE;
+    }
     if(_pSystem==_pSnes && _pSnes->HasMSU1() &&
        (Uint32)_pSnes->GetSRAMBytes()>SNStateMSU1Offset){
         snprintf(pReason,nReasonBytes,"MSU-1 state cannot fit beside cartridge SRAM.");

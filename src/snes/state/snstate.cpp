@@ -11,6 +11,7 @@
 #include "console.h"
 #include "snes.h"
 #include "snstate.h"
+#include "sntiming.h"
 
 void SnesSystem::SaveState(void *pState, Int32 nStateBytes)
 {
@@ -91,6 +92,12 @@ void SnesSystem::SaveState(SnesStateT *pState)
             m_DSP3.SaveState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes);
         }
     }
+    else if(m_bSuperFX) {
+        if(m_uSramSize<=SNStateGSUOffset) {
+            memcpy(pState->SRam,m_SRam,SNStateGSUOffset);
+            m_GSU.SaveState(pState->SRam+SNStateGSUOffset);
+        }
+    }
     else if(m_bSPC7110) {
         constexpr size_t offset=SNES_SRAMSIZE-4096;
         static_assert(sizeof(SNSPC7110::Chip::State)+sizeof(SNSPC7110::RTC4513::State)<=4096,"SPC7110 state fits");
@@ -149,6 +156,11 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	    (m_uSramSize > SNStateDSP4Offset ||
 	     !m_DSP4.RestoreState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes)))
 		return FALSE;
+
+    // A legacy SuperFX state lacks the chip pipeline/cache/bus latches.
+    // Never silently resume one with a reset GSU.
+    if(m_bSuperFX && (m_uSramSize>SNStateGSUOffset ||
+        !m_GSU.ValidateState(pState->SRam+SNStateGSUOffset))) return FALSE;
 
     if(m_pDsp==&m_DSP3 && (m_uSramSize>SNStateDSP3Offset ||
        !m_DSP3.RestoreState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes))) return FALSE;
@@ -253,6 +265,7 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	const size_t restoredRamBytes=
 	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset :
            m_pDsp == &m_DSP3 ? SNStateDSP3Offset :
+           m_bSuperFX ? SNStateGSUOffset :
            m_bSPC7110 ? SNES_SRAMSIZE-4096 :
            m_ST011.Ready() ? SNST011::RamBytes :
            m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam);
@@ -267,6 +280,15 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 			RemapSA1ROM(i, pState->SA1.State.Registers[0x020 + i]);
 		RefreshSCPUIRQ();
 	}
+
+    if(m_bSuperFX) {
+        RevokeGSUIdleRomPages();
+        RevokeGSUIdleRamPages();
+        if(!m_GSU.RestoreState(pState->SRam+SNStateGSUOffset)) return FALSE;
+        m_nGSULineClock=0;
+        m_nGSULineLimit=SNES_CYCLESPERLINE;
+        RefreshSCPUIRQ();
+    }
 
 	// Base RAM/SRAM were restored above so coprocessor maps already point at
 	// the restored backing bytes.

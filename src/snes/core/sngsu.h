@@ -121,6 +121,13 @@ public:
 
     void  Reset();
 
+    // Fixed-width guest-only snapshot. Host pointers, proof caches,
+    // executable memory and diagnostic counters are deliberately excluded.
+    static constexpr Uint32 StateBytes = 1024;
+    void SaveState(Uint8 *out) const;
+    Bool ValidateState(const Uint8 *in) const;
+    Bool RestoreState(const Uint8 *in);
+
     // --- Acesso do lado SNES aos registradores/cache ($3000-$34FF) ---
     // uOffset = endereco & 0x3FFF (ja relativo a $3000? nao: passamos o
     // endereco baixo 0x3000-0x34FF e tratamos os espelhos aqui).

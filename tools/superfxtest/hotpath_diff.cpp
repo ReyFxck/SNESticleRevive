@@ -915,6 +915,58 @@ static void compareTextureLoops()
     printf("texture raster edges: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
 }
 
+// Snapshot while a real instruction stream leaves cached instructions,
+// pending bus operations and partial pixels. Restore into a different
+// chip instance, then continue both using the same master-clock slices.
+static void compareSnapshotRestore()
+{
+    Uint8 rom[1024], ram[512], other[512], blob[SNGSU::StateBytes], restored[SNGSU::StateBytes];
+    unsigned cases=0;
+    for(unsigned revision:{1u,4u})
+    for(unsigned speed:{0u,1u})
+    for(unsigned off:{0u,13u,29u,490u})
+    for(unsigned cut:{1u,2u,7u,13u,21u,53u,127u,299u})
+    for(unsigned mode=0;mode<4;++mode)
+    {
+        for(auto &v:rom)v=(Uint8)next();
+        for(auto &v:ram)v=(Uint8)next();
+        SNGSU g,h;
+        g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));
+        h.SetMemory(rom,sizeof(rom),other,sizeof(other));
+        g.SetVersion(revision);h.SetVersion(revision);
+        g.Reset();h.Reset();
+        g.m_CBR=0xfff0;g.m_CacheValid=~0u;
+        memset(g.m_Cache,0,512);
+        const Uint8 code[]={0x70,0x79,0x1e,0x54,0x27,0x55,0x28,0x56,0xdf,0x3c,0x4c};
+        memcpy(g.m_Cache+off,code,sizeof(code));
+        g.m_R[13]=(Uint16)(g.m_CBR+off);g.m_R[15]=g.m_R[13];
+        g.m_R[12]=24;g.m_R[1]=next()&255;g.m_R[2]=next()&255;
+        for(unsigned i=3;i<12;++i)g.m_R[i]=(Uint16)next();
+        g.m_CLSR=speed;g.m_Pipeline=0x4c;g.m_PipelineFetchClocks=2-speed;
+        g.m_bGo=TRUE;g.m_SCMR=0x18|mode;g.m_POR=next()&31;g.m_Color=next()&255;
+        g.m_RamDelay=6;g.m_RamBufValid=TRUE;g.m_RamPendingAddr=17;g.m_RamPendingData=0xcd;
+        g.UpdateRomBuffer();
+        g.RunCycles(cut);
+        g.SaveState(blob);memcpy(other,ram,sizeof(ram));
+        if(!h.RestoreState(blob))abort();
+        h.SaveState(restored);if(memcmp(blob,restored,sizeof(blob)))abort();
+        // Invalid magic or revision must fail without touching live state.
+        restored[0]^=1;
+        if(h.RestoreState(restored))abort();
+        h.SaveState(restored);if(memcmp(blob,restored,sizeof(blob)))abort();
+        for(unsigned j=0;j<9;++j) {
+            const unsigned clocks=1+next()%91;
+            g.RunCycles(clocks);h.RunCycles(clocks);
+            g.SaveState(blob);h.SaveState(restored);
+            if(memcmp(blob,restored,sizeof(blob)) || memcmp(ram,other,sizeof(ram)))abort();
+        }
+        digest(blob,sizeof(blob));digest(ram,sizeof(ram));
+        ++cases;
+    }
+    printf("SuperFX snapshot continuation: %u cases, %u matched slices, %016llx\n",
+           cases,cases*9,(unsigned long long)hash);
+}
+
 // Fast ROM bank metadata is derived from actual SetMemory bindings,
 // never from a cached PBR. Exercise all banks, revisions, rebinds and
 // LoROM half-bank/16-bit wrap boundaries.
@@ -1056,7 +1108,7 @@ static void benchmark()
 int main(int argc, char **argv)
 {
     guestStateOnly = argc == 2 && strcmp(argv[1], "--guest-state") == 0;
-    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareFetchRanges(); compareTextureLoops(); compareRomBankEdges(); compareProgramBinding(); }
+    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareFetchRanges(); compareTextureLoops(); compareSnapshotRestore(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
     return 0;
 }

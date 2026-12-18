@@ -46,3 +46,47 @@ are not selected by default. Their build commands remain available.
 
 Native variants: `diag1-gsu-range` and `diag1-gsu-texture`.
 No commercial ROM, BIOS, save state or screenshot is included.
+
+## Native candidate results, startup
+
+Measured against the restored interpreter on 1,320 source frames.
+Both retain 59,583,592 retired instructions and all 12 CPU/SPC checkpoints.
+
+| Backend | Core ms/frame | GSU ms/frame |
+| --- | ---: | ---: |
+| Range | 27.275 | 13.640 |
+| Texture | 26.888 | 13.301 |
+
+The range candidate is slower on this workload; the texture kernel did
+not execute in the startup window. Neither is promoted on this evidence.
+The earlier result that appeared to be gameplay was actually startup:
+the frontend explicitly refused SuperFX snapshots. Do not interpret
+that as an in-stage EE measurement.
+
+## SuperFX checkpoint support
+
+The GSU now has a fixed 1 KiB versioned snapshot in the unused end of the
+existing 256 KiB SRAM snapshot. Register state, status/ALT/operand latches,
+cache and valid-bit mask, prefetch byte and cost, RGB indices and pixel
+cache, buffered ROM/RAM events and clock debt are captured. Host
+addresses, JIT code and diagnostics are not persisted. The existing
+SnesStateT size and non-SuperFX state layout are unchanged. Live SRAM
+is restored without copying the reserved bytes; if addressable cartridge
+RAM would overlap the slot, the frontend refuses the save. Older
+SuperFX checkpoints without the marker are rejected rather than resumed
+with a reset coprocessor.
+
+Restoration revokes S-CPU borrowed cartridge pages and rebuilds GSU
+program-bank bindings, then refreshes the shared IRQ line. Snapshot
+tests cover 512 cases and 4,608 continued master-clock slices, including
+pixel and bus events and invalid marker rejection. All 12 A/B variants
+passed. ROM Lab self-test passed. Tales of Phantasia and EarthBound
+600-frame host comparisons were unchanged.
+
+Private Star Fox checkpoint at frame 7500, 1,200 neutral resumed frames
+vs uninterrupted execution: CPU, SPC, IO, DMA, PPU, SRAM, video and
+all other reported non-timing fields except the DSP/whole-state hash
+match. The legacy audio snapshot omits some DSP mixer transients;
+DSP and whole-state hashes differed for 42 frames and then matched
+exactly. Audio serialization was not modified in this GSU-only round.
+The checkpoint must still be verified on the native PS2 build.

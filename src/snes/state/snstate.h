@@ -94,7 +94,12 @@ static_assert(SNDSP4::StateBytes <= SNStateDSP4StorageBytes, "DSP4 state slot to
 static constexpr size_t SNStateDSP3Offset = SNES_SRAMSIZE - 4096;
 static_assert(SNDSP3::StateBytes <= 4096, "DSP3 state slot too small");
 
+// SuperFX uses only spare cartridge-RAM snapshot bytes. The on-disk SNS
+// ABI stays unchanged; full-sized RAM carts must not overwrite live SRAM.
+static constexpr size_t SNStateGSUOffset = SNES_SRAMSIZE - SNGSU::StateBytes;
+
 static constexpr size_t SNStateMSU1Offset = SNES_SRAMSIZE - 65536;
+static_assert(sizeof(SNMSU1::State) <= SNStateGSUOffset-SNStateMSU1Offset, "independent MSU1 and GSU state slots");
 
 void SNStateCompare(SnesStateT *pStateA, SnesStateT *pStateB);
 

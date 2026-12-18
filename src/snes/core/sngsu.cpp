@@ -298,6 +298,85 @@ Uint8 SNGSU::SfrHigh() const
     return v;
 }
 
+// Keep the same little-endian fixed-width layout on the EE and host lab.
+// Versioned separately from SnesStateT; no native pointers or code addresses.
+namespace {
+struct GsuStateImage {
+    Uint32 magic, version, cacheValid, ramPendingAddr;
+    Int32 zs, romDelay, ramDelay, fetchClocks, stepClocks, budget;
+    Uint16 r[16], cbr, romPendingAddr, lastRamAddr, pixOffset[2];
+    Uint8 sfrLow, sfrHigh, sreg, dreg, pbr, rombr, rambr, cfgr, scbr, clsr, scmr, vcr;
+    Uint8 romBuffer, romValid, romPendingBank, ramValid, ramPendingData;
+    Uint8 pipeline, lastClockSelect, masterClockRemainder, color, por;
+    Uint8 pixColor[2][8], pixFlags[2], cache[512];
+};
+constexpr Uint32 GsuStateMagic=0x31555347u; // GSU1
+static_assert(sizeof(GsuStateImage)==636,"stable SuperFX snapshot layout");
+static_assert(sizeof(GsuStateImage)<=SNGSU::StateBytes,"GSU snapshot capacity");
+}
+
+void SNGSU::SaveState(Uint8 *out) const
+{
+    GsuStateImage s;
+    memset(&s,0,sizeof(s));
+    s.magic=GsuStateMagic;s.version=1;
+    s.cacheValid=m_CacheValid;s.ramPendingAddr=m_RamPendingAddr;
+    s.zs=m_ZS;s.romDelay=m_RomDelay;s.ramDelay=m_RamDelay;
+    s.fetchClocks=m_PipelineFetchClocks;s.stepClocks=m_LastStepClocks;s.budget=m_nCycleBudget;
+    memcpy(s.r,m_R,sizeof(s.r));s.cbr=m_CBR;s.romPendingAddr=m_RomPendingAddr;
+    s.lastRamAddr=m_LastRamAddr;memcpy(s.pixOffset,m_PixOffset,sizeof(s.pixOffset));
+    s.sfrLow=ReadStatusLow();s.sfrHigh=SfrHigh();s.sreg=m_Sreg;s.dreg=m_Dreg;
+    s.pbr=m_PBR;s.rombr=m_ROMBR;s.rambr=m_RAMBR;s.cfgr=m_CFGR;
+    s.scbr=m_SCBR;s.clsr=m_CLSR;s.scmr=m_SCMR;s.vcr=m_VCR;
+    s.romBuffer=m_RomBuffer;s.romValid=m_RomBufValid;s.romPendingBank=m_RomPendingBank;
+    s.ramValid=m_RamBufValid;s.ramPendingData=m_RamPendingData;s.pipeline=m_Pipeline;
+    s.lastClockSelect=m_LastClockSelect;s.masterClockRemainder=m_MasterClockRemainder;
+    s.color=m_Color;s.por=m_POR;
+    memcpy(s.pixColor,m_PixColor,sizeof(s.pixColor));memcpy(s.pixFlags,m_PixFlags,sizeof(s.pixFlags));
+    memcpy(s.cache,m_Cache,sizeof(s.cache));
+    memset(out,0,StateBytes);memcpy(out,&s,sizeof(s));
+}
+
+Bool SNGSU::ValidateState(const Uint8 *in) const
+{
+    if(!in)return FALSE;
+    GsuStateImage s;memcpy(&s,in,sizeof(s));
+    if(s.magic!=GsuStateMagic || s.version!=1 || s.vcr!=m_ConfigVCR ||
+        s.sreg>15 || s.dreg>15 || s.pbr>127 || s.rombr>127 || s.rambr>1 ||
+        s.romPendingBank>127 || s.clsr>1 || s.romValid>1 || s.ramValid>1 ||
+        s.romDelay<0 || s.romDelay>6 || s.ramDelay<0 || s.ramDelay>6 ||
+        s.fetchClocks<=0 || s.fetchClocks>96 || s.budget>0 || s.budget<-4096 ||
+        s.por>31 || (s.cbr&15))return FALSE;
+    for(unsigned i=0;i<2;++i)if(s.pixFlags[i] && s.pixOffset[i]>=8192)return FALSE;
+    return TRUE;
+}
+
+Bool SNGSU::RestoreState(const Uint8 *in)
+{
+    if(!ValidateState(in))return FALSE;
+    GsuStateImage s;memcpy(&s,in,sizeof(s));
+    Reset(); // discard derived trace metadata and invalidate native cache proofs
+    memcpy(m_R,s.r,sizeof(m_R));m_CBR=s.cbr;
+    SfrWriteLow(s.sfrLow);m_ZS=s.zs;m_bRomRead=(s.sfrLow&0x40)!=0;
+    m_bAlt1=(s.sfrHigh&1)!=0;m_bAlt2=(s.sfrHigh&2)!=0;
+    m_bIL=(s.sfrHigh&4)!=0;m_bIH=(s.sfrHigh&8)!=0;m_bB=(s.sfrHigh&16)!=0;
+    m_bIrq=(s.sfrHigh&128)!=0;m_Sreg=s.sreg;m_Dreg=s.dreg;
+    m_PBR=s.pbr;m_ROMBR=s.rombr;m_RAMBR=s.rambr;m_CFGR=s.cfgr;
+    m_SCBR=s.scbr;m_CLSR=s.clsr;m_SCMR=s.scmr;m_VCR=s.vcr;
+    m_RomBuffer=s.romBuffer;m_RomBufValid=s.romValid;
+    m_RomPendingBank=s.romPendingBank;m_RomPendingAddr=s.romPendingAddr;m_RomDelay=s.romDelay;
+    m_RamBufValid=s.ramValid;m_RamPendingAddr=s.ramPendingAddr;
+    m_RamPendingData=s.ramPendingData;m_RamDelay=s.ramDelay;
+    m_Pipeline=s.pipeline;m_PipelineFetchClocks=s.fetchClocks;m_LastStepClocks=s.stepClocks;
+    m_nCycleBudget=s.budget;m_LastClockSelect=s.lastClockSelect;m_MasterClockRemainder=s.masterClockRemainder;
+    m_LastRamAddr=s.lastRamAddr;m_Color=s.color;m_POR=s.por;
+    memcpy(m_PixColor,s.pixColor,sizeof(m_PixColor));memcpy(m_PixFlags,s.pixFlags,sizeof(m_PixFlags));
+    memcpy(m_PixOffset,s.pixOffset,sizeof(m_PixOffset));
+    memcpy(m_Cache,s.cache,sizeof(m_Cache));m_CacheValid=s.cacheValid;
+    BindProgramBank();
+    return TRUE;
+}
+
 void SNGSU::SfrWriteLow(Uint8 v)
 {
     // bits 1-5 sao escrevveis; escrever pode limpar GO (aborta o programa)
