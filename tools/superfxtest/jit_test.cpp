@@ -382,6 +382,73 @@ static void plotInteriorCases()
     printf("JIT PLOT interior: %u native blocks, %u guest instructions; PASS\n",runs,ops);
 }
 
+#if SNGSU_JIT_WIDE
+// R14 is a timed event, not an ordinary register write. Exercise all
+// terminal write families, existing ROM delay, and cached/uncached code.
+static void terminalRomWrites()
+{
+    unsigned runs=0,ops=0;
+    const Uint8 tail[][5]={{0xde,1,0,0,0},{0xee,1,0,0,0},
+        {0xae,0x73,1,0,0},{0xfe,0x34,0x12,1,0},
+        {0x22,0x1e,1,0,0},{0x1e,0x51,1,0,0},
+        {0x3d,0xae,0x14,1,0},{0x1e,0xef,1,0,0}};
+    for(unsigned speed=0;speed<2;++speed)
+    for(unsigned cached=0;cached<2;++cached)
+    for(unsigned kind=0;kind<8;++kind)
+    for(unsigned trial=0;trial<48;++trial) {
+        Uint8 rom[1024],ram[1024];
+        for(auto &v:rom)v=(Uint8)next();for(auto &v:ram)v=(Uint8)next();
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CLSR=speed;g.m_CBR=cached?0x8100:0x4000;g.m_CacheValid=~0u;
+        g.m_R[15]=0x8101;g.m_R[14]=(Uint16)next();g.m_Pipeline=1;
+        g.m_PipelineFetchClocks=(cached?2:6)-speed;g.m_bGo=TRUE;
+        g.m_R[1]=3;g.m_RomBufValid=TRUE;g.m_RomBuffer=0x72;
+        if(trial&1){g.m_RomDelay=5;g.m_RomPendingAddr=0x123;g.m_bRomRead=TRUE;}
+        Uint8 *body=cached?g.m_Cache+1:rom+0x101;
+        memset(body,1,32);
+        const Uint8 prefix[]={0xd1,0xd2,0xd3,0xd4,0xd5,0xd6};
+        memcpy(body,prefix,sizeof(prefix));memcpy(body+sizeof(prefix),tail[kind],5);
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),128,runs,ops);
+    }
+    assert(runs>500);printf("JIT terminal R14 timed writes: %u native blocks, %u retired; PASS\n",runs,ops);
+}
+
+// Pending writes are allowed across immutable ROM fetches, never across
+// writable program RAM. All bus clocks and the pending final byte match.
+static void uncachedRamEvents()
+{
+    unsigned runs=0,ops=0;
+    for(unsigned speed=0;speed<2;++speed)
+    for(unsigned bank=0;bank<2;++bank)
+    for(unsigned delay=1;delay<=5;++delay)
+    for(unsigned trial=0;trial<64;++trial) {
+        Uint8 rom[1024],ram[1024];
+        for(auto &v:rom)v=(Uint8)next();for(auto &v:ram)v=(Uint8)next();
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CLSR=speed;g.m_CBR=0x4000;g.m_PBR=bank?0x70:0;g.BindProgramBank();
+        g.m_R[15]=(Uint16)(0x8101+delay*32);g.m_Pipeline=0x31;g.m_PipelineFetchClocks=6-speed;g.m_bGo=TRUE;
+        g.m_R[0]=0x3456;g.m_R[1]=0x20;g.m_R[2]=0x36;g.m_RAMBR=trial&1;
+        g.m_RamDelay=delay;g.m_RamBufValid=TRUE;g.m_RamPendingAddr=0x22;
+        g.m_RamPendingData=0x22;g.m_RomBufValid=TRUE;
+        const Uint8 body[]={0xd1,0x31,0xd1,0x41,0xd2,0x32,0x42,0xd3,0xd4,1,0};
+        memcpy((bank?ram:rom)+0x101+delay*32,body,sizeof(body));
+        const unsigned before=runs;
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),128,runs,ops);
+        if(bank)assert(runs==before);
+    }
+    {
+        alignas(16) Uint8 shared[1024]={};
+        SNGSU g;g.SetMemory(shared,sizeof(shared),shared+128,512);g.Reset();
+        g.m_CBR=0x4000;g.m_PBR=0;g.BindProgramBank();g.m_R[15]=0x91a1;
+        g.m_Pipeline=1;g.m_PipelineFetchClocks=6;g.m_bGo=TRUE;
+        g.m_RamDelay=3;g.m_RamBufValid=TRUE;
+        memset(shared+0x1a1,1,32);
+        Uint32 retired=0;
+        for(unsigned i=0;i<32;++i)assert(g.RunNativeBlock(128,retired)==128 && retired==0);
+    }
+    assert(runs>100);printf("JIT immutable ROM / pending RAM events: %u native blocks, %u retired; PASS\n",runs,ops);
+}
+#endif
 static void randomized()
 {
     Uint8 rom[1024],ram[1024];
@@ -451,6 +518,10 @@ int main()
     nativeChain();
     branchTrace();
     plotInteriorCases();
+#if SNGSU_JIT_WIDE
+    terminalRomWrites();
+    uncachedRamEvents();
+#endif
 #if SNGSU_JIT_FORCE
     randomized();
 #endif

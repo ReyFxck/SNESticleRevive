@@ -11,6 +11,9 @@
 #endif
 
 namespace GsuJit {
+#ifndef SNGSU_JIT_WIDE
+#define SNGSU_JIT_WIDE 1
+#endif
 enum { MaxBytes=32, MaxOps=32, MaxWords=384 };
 enum { ZS=1, CY=2, OV=4, AllFlags=7 };
 // Every repeatable native leaf has a positive cost of at least three
@@ -38,7 +41,7 @@ struct Plan {
     Prefix end;
     Uint16 pc;
     Uint8 count, bytes, next, flow;
-    bool usesRam, writesRam, usesRom, usesPlot;
+    bool usesRam, writesRam, usesRom, usesPlot, writesR14;
     Uint8 pendingEnd;
     Uint16 target;
     Uint16 cost, last;
@@ -49,13 +52,13 @@ inline bool Eligible(Uint8 op) {
         (op>=0x50 && op<=0x8f) || (op>=0x90 && op<=0x97) ||
         (op>=0x98 && op<=0x9f) || (op>=0xa0 && op<=0xad) ||
         (op>=0xb0 && op<=0xdd) || op==0xdf || op==0xef || (op>=0xe0 && op<=0xed) ||
-        (op>=0xf0 && op<=0xfd);
+        (op>=0xf0 && op<=0xfd) || (SNGSU_JIT_WIDE && (op==0xae || op==0xde || op==0xee || op==0xfe));
 }
 inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
                    Uint16 pc, Prefix pre, unsigned initial, unsigned fetch,
-                   unsigned budget, unsigned clock, bool fastMult, bool ramReady, bool romReady, bool storeReady, unsigned maxOps, unsigned initialPending=0)
+                   unsigned budget, unsigned clock, bool fastMult, bool ramReady, bool romReady, bool storeReady, unsigned maxOps, unsigned initialPending=0, bool immutableCode=false)
 {
-    p.count=p.bytes=p.cost=p.last=p.flow=0; p.target=0; p.usesRam=p.writesRam=p.usesRom=p.usesPlot=false;
+    p.count=p.bytes=p.cost=p.last=p.flow=0; p.target=0; p.usesRam=p.writesRam=p.usesRom=p.usesPlot=p.writesR14=false;
     unsigned pos=0, span=0, pending=initialPending;
     if(initialPending){p.usesRam=p.writesRam=true;}
     p.pendingEnd=0;
@@ -65,7 +68,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         Op o={op,pre.s,pre.d,pre.a1,pre.a2,pre.b,0,0,0,(Uint16)(pc+pos),0,0};
         Prefix after=pre;
         unsigned operands=0, extra=0;
-        bool prefix=false, writeDest=false, flow=false, ram=false, writing=false;
+        bool prefix=false, writeDest=false, flow=false, ram=false, writing=false, writeR14=false;
         if (op>=5 && op<=0x0f) {
             operands=1; flow=true; prefix=true; // branch preserves prefixes
             if (pos+operands>=available) break;
@@ -76,7 +79,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
             if(pre.a1)break; // LJMP changes PBR/CBR/cache
             flow=true;
         } else if (hi==1) {
-            if (pre.b) { if(n>=14) break; }
+            if (pre.b) { if(n>=15 || (n==14 && !SNGSU_JIT_WIDE)) break; writeR14=n==14; }
             else { after.d=n; prefix=true; }
         } else if (hi==2) { after.s=after.d=n; after.b=1; prefix=true; }
         else if (hi==0xb) {
@@ -85,10 +88,11 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         } else if (op>=0x3d && op<=0x3f) {
             after.b=0; after.a1|=op&1; after.a2|=(op>>1)&1; prefix=true;
         } else if (hi==0xa || hi==0xf) {
-            if (n>=14 || (pre.a1 && !ramReady) || (!pre.a1 && pre.a2 && !storeReady)) break;
+            if (n>=15 || (n==14 && !SNGSU_JIT_WIDE) || (pre.a1 && !ramReady) || (!pre.a1 && pre.a2 && !storeReady)) break;
             operands=hi==0xa?1:2;
             if (pos+operands>=available) break;
             ram=pre.a1 || pre.a2; writing=!pre.a1 && pre.a2;
+            writeR14=n==14 && !writing;
             if(pre.a1)extra=2*(4+clock);
             else if(writing)extra=4+clock;
             o.imm=operands==1 ? (ram ? (Uint16)(bytes[pos]*2) : (Uint16)(Int16)(Int8)bytes[pos]) :
@@ -111,7 +115,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
             if(pre.a2 || !romReady)break; // RAMB/ROMB use the interpreter
         } else if (op==0x4e) { /* COLOR / CMODE */ }
         else if (hi==0xd || hi==0xe) {
-            o.flags=ZS;
+            o.flags=ZS; writeR14=n==14;
         } else if (hi==5 || hi==6) {
             o.flags=AllFlags;
             if (pre.a1 && (hi==5 || !pre.a2)) o.reads=CY;
@@ -127,7 +131,8 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
             else if (!fastMult) extra=clock;
         } else if (op>=0x91 && op<=0x94) { /* LINK */ }
         else if (op!=1) break;
-        if (writeDest && pre.d>=14) break;
+        if (writeDest && (pre.d>=15 || (pre.d==14 && !SNGSU_JIT_WIDE))) break;
+        writeR14|=writeDest && pre.d==14;
         const unsigned fetchCost=(p.count?fetch:initial)+operands*fetch;
         // A write starts its latency at opcode completion. Cached fetches
         // and ALU clocks can retire it; a later bus access waits only for
@@ -148,6 +153,10 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         pos+=operands+1; op=bytes[pos-1];
         if(pos>span)span=pos;
         p.flow=0;
+        // R14 writes start a timed ROM transfer at instruction retirement.
+        // End the native leaf here; the dispatcher publishes that event
+        // after advancing the exact preceding fetch/RAM clocks.
+        if(writeR14) { p.writesR14=true; break; }
         if(flow) {
             p.flow=o.op;p.target=o.imm;
             // An unconditional forward branch has a statically known
@@ -163,7 +172,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         }
         // Uncached instruction fetch may itself contend with the buffered
         // write, or alias its address. Never extend such a block.
-        if(writing && fetch!=clock)break;
+        if(writing && fetch!=clock && !immutableCode)break;
     }
     p.pendingEnd=pending;
     p.bytes=span; p.next=op; p.pc=(Uint16)(pc+pos); p.end=pre;
@@ -205,12 +214,12 @@ struct Asm {
 };
 struct Compiler : Asm {
     // 8..15 are caller-saved in EE n32 and o32. a0 stays untouched.
-    enum { A=2,B=3,T=5,U=6,F=7,C=24,V=25 };
+    enum { A=2,B=3,T=5,U=6,F=7,C=24,V=25, Aux=1, Bank=14 };
     Layout l;
     int guest[8];
     unsigned age[8], seq=0, slots=8, latency=6;
     Uint16 touched=0;
-    bool dirty[8], carryLoaded=false, carryDirty=false;
+    bool dirty[8], carryLoaded=false, carryDirty=false, ramRegs=false, zsDirty=false;
     explicit Compiler(Layout v):l(v) {
         for(unsigned i=0;i<8;++i){guest[i]=-1;age[i]=0;dirty[i]=false;}
     }
@@ -234,15 +243,34 @@ struct Compiler : Asm {
     }
     void carry() { if(!carryLoaded){load(0x24,C,l.cy);carryLoaded=true;} }
     void setCarry(unsigned s) { mov(C,s);carryLoaded=carryDirty=true; }
+    void saveZS(unsigned r) {
+        if(SNGSU_JIT_WIDE && !ramRegs) {mov(Aux,r);zsDirty=true;}
+        else store(0x2b,r,l.zs);
+    }
+    void readZS(unsigned r) {
+        if(zsDirty)mov(r,Aux);else load(0x23,r,l.zs);
+    }
     void zeroSign(unsigned t,bool byte=false) {
-        if(byte)sign8(F,t);else sign16(F,t);store(0x2b,F,l.zs);
+        const unsigned r=SNGSU_JIT_WIDE && !ramRegs?Aux:F;
+        if(byte)sign8(r,t);else sign16(r,t);
+        saveZS(r);
+    }
+    void getCommitted(unsigned d,unsigned n) {
+        // Read the live host register even after the architectural
+        // spill; no reload is needed to evaluate a terminal branch.
+        if(SNGSU_JIT_WIDE)
+            for(unsigned i=0;i<slots;++i)if(guest[i]==(int)n){mov(d,i+8);return;}
+        load(0x25,d,l.regs+n*2);
     }
     void loadRam(bool byte,unsigned dest) {
         // A is the unmodified guest address. RAM base lives in r15.
         store(0x29,A,l.lastRam);
         if(byte)mov(T,A);else andi(T,A,0xfffe);
-        load(0x24,U,l.ramBank);andi(U,U,1);shift(0,U,U,16);
-        r(0x25,T,T,U);load(0x23,U,l.ramMask);r(0x24,T,T,U);
+        if(ramRegs) {r(0x25,T,T,Bank);r(0x24,T,T,Aux);}
+        else {
+            load(0x24,U,l.ramBank);andi(U,U,1);shift(0,U,U,16);
+            r(0x25,T,T,U);load(0x23,U,l.ramMask);r(0x24,T,T,U);
+        }
         r(0x21,T,T,15);
         i(byte?0x24:0x25,T,T,0);
         if(!byte) {
@@ -259,10 +287,12 @@ struct Compiler : Asm {
             shift(0,U,B,8);shift(2,V,B,8);r(0x25,U,U,V);andi(U,U,0xffff);
             andi(F,A,1);r(0x0b,B,U,F);andi(A,A,0xfffe);
         }
-        load(0x24,U,l.ramBank);andi(U,U,1);shift(0,U,U,16);
-        r(0x25,A,A,U);
+        if(ramRegs)r(0x25,A,A,Bank);
+        else {load(0x24,U,l.ramBank);andi(U,U,1);shift(0,U,U,16);r(0x25,A,A,U);}
         if(!byte) {
-            load(0x23,U,l.ramMask);r(0x24,T,A,U);r(0x21,T,T,15);
+            if(ramRegs)r(0x24,T,A,Aux);
+            else {load(0x23,U,l.ramMask);r(0x24,T,A,U);}
+            r(0x21,T,T,15);
             i(0x28,B,T,0); // native byte store in cartridge RAM
             i(9,A,A,1);shift(2,B,B,8);
         }
@@ -273,8 +303,10 @@ struct Compiler : Asm {
     void drainRam(unsigned action) {
         if(!action)return;
         if(action==1) {
-            load(0x23,A,l.ramAddr);load(0x23,B,l.ramMask);
-            r(0x24,A,A,B);r(0x21,A,A,15);
+            load(0x23,A,l.ramAddr);
+            if(ramRegs)r(0x24,A,A,Aux);
+            else {load(0x23,B,l.ramMask);r(0x24,A,A,B);}
+            r(0x21,A,A,15);
             load(0x24,B,l.ramData);i(0x28,B,A,0);
             store(0x2b,0,l.ramDelay);store(0x28,0,l.ramValid);
         } else {
@@ -374,7 +406,7 @@ struct Compiler : Asm {
             if(live&ZS){
                 andi(F,T,0xf0f0);i(0xb,F,F,1);
                 andi(U,T,0x8080);r(0x2b,U,0,U);shift(0,U,U,31);
-                r(0x25,F,F,U);store(0x2b,F,l.zs);
+                r(0x25,F,F,U);saveZS(F);
             }
             set(o.d,T);return;
         }
@@ -433,15 +465,32 @@ struct Compiler : Asm {
     }
     bool finish(const Plan &p,unsigned memLatency,bool repeat=false) {
         latency=memLatency;
-        if(p.usesRam){slots=7;mov(15,5);} // a1 = Game Pak RAM
+        if(p.usesRam){
+            slots=7;mov(15,5); // a1 = Game Pak RAM
+            unsigned memoryOps=0;
+            for(unsigned i=0;i<p.count;++i) {
+                const unsigned op=p.ops[i].op,hi=op>>4;
+                if((op>=0x30 && op<=0x3b) || (op>=0x40 && op<=0x4b) || op==0x90 ||
+                   ((hi==0xa || hi==0xf) && (p.ops[i].a1 || p.ops[i].a2)))++memoryOps;
+                if(p.ops[i].drain==1)++memoryOps;
+            }
+            // RAMBR cannot change in an admitted block. For two or more
+            // accesses/drains, retain its bank and mask in caller-saved
+            // registers, removing repeated EE loads and shifts.
+            if(SNGSU_JIT_WIDE && memoryOps>=2) {
+                ramRegs=true;slots=6;
+                load(0x23,Aux,l.ramMask);
+                load(0x24,Bank,l.ramBank);andi(Bank,Bank,1);shift(0,Bank,Bank,16);
+            }
+        }
         // A repeated leaf reserves r15 as the iteration counter. If the
         // entire live register set fits in the remaining host slots, pin
         // it across the native back edge instead of reloading/spilling.
         bool retained=false;
-        const unsigned counter=p.usesRam?14:15;
+        const unsigned counter=p.usesRam?(ramRegs?13:14):15;
         if(repeat) {
-            slots=p.usesRam?6:7;mov(counter,6);
-            Compiler scan(l);scan.slots=slots;scan.latency=memLatency;
+            slots=p.usesRam?(ramRegs?5:6):7;mov(counter,6);
+            Compiler scan(l);scan.slots=slots;scan.latency=memLatency;scan.ramRegs=ramRegs;
             for(unsigned i=0;i<p.count && scan.ok;++i)scan.emit(p.ops[i]);
             if(scan.ok && __builtin_popcount((unsigned)scan.touched)<=slots) {
                 retained=true;
@@ -463,6 +512,7 @@ struct Compiler : Asm {
         }
         for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
         if(carryDirty)store(0x28,C,l.cy);
+        if(zsDirty)store(0x2b,Aux,l.zs);
         // All architectural registers/flags are committed before evaluating
         // a terminal branch. The latched successor is still the delay slot.
         li(T,p.pc);
@@ -471,23 +521,23 @@ struct Compiler : Asm {
             switch(p.flow) {
                 case 5:mov(T,U);break;
                 case 6: case 7:
-                    load(0x23,F,l.zs);r(0x2a,F,F,0);load(0x24,V,l.ov);
+                    readZS(F);r(0x2a,F,F,0);load(0x24,V,l.ov);
                     r(0x26,F,F,V);r(p.flow==6?0x0a:0x0b,T,U,F);break;
                 case 8: case 9:
-                    load(0x23,F,l.zs);andi(F,F,0xffff);
+                    readZS(F);andi(F,F,0xffff);
                     r(p.flow==9?0x0a:0x0b,T,U,F);break;
                 case 0xa: case 0xb:
-                    load(0x23,F,l.zs);r(0x2a,F,F,0);
+                    readZS(F);r(0x2a,F,F,0);
                     r(p.flow==0xa?0x0a:0x0b,T,U,F);break;
                 case 0xc:case 0xd:
-                    load(0x24,F,l.cy);r(p.flow==0xc?0x0a:0x0b,T,U,F);break;
+                    if(SNGSU_JIT_WIDE && carryLoaded)mov(F,C);else load(0x24,F,l.cy);r(p.flow==0xc?0x0a:0x0b,T,U,F);break;
                 case 0xe:case 0xf:
                     load(0x24,F,l.ov);r(p.flow==0xe?0x0a:0x0b,T,U,F);break;
             }
         } else if(p.flow==0x3c) {
-            load(0x25,F,l.regs+12*2);load(0x25,U,l.regs+13*2);r(0x0b,T,U,F);
+            getCommitted(F,12);getCommitted(U,13);r(0x0b,T,U,F);
         } else if(p.flow>=0x98 && p.flow<=0x9d)
-            load(0x25,T,l.regs+(p.flow&15)*2);
+            getCommitted(T,p.flow&15);
         store(0x29,T,l.regs+15*2);
         if(repeat && !retained) {
             i(9,counter,counter,-1);

@@ -463,6 +463,7 @@ private:
     }
     Int32  RunRegisterSpan(Int32 remaining);
 #if SNGSU_JIT_ACTIVE
+    bool ImmutableProgramROM() const;
     Int32 RunNativeBlock(Int32 remaining, Uint32 &retired);
     Int32 TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot);
     Int32 FindNativeBlock(Int32 remaining, Uint32 &retired);

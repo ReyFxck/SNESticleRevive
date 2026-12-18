@@ -36,6 +36,8 @@ jobs:
           # Separate native A/B artifact; never silently changes Release.
           - variant: diag1-gsu-ref
             elf: SNESticle-diag1-gsu-ref.elf
+          - variant: diag1-gsu-span
+            elf: SNESticle-diag1-gsu-span.elf
           - variant: diag1-jit
             elf: SNESticle-diag1-jit.elf
     # Each variant has its own runner and clean object directory.
@@ -138,6 +140,8 @@ jobs:
           CI_BUILD_JOBS: ${{ vars.CI_BUILD_JOBS }}
           CI_GSU_OPT_LEVEL: ${{ vars.CI_GSU_OPT_LEVEL }}
           CI_GSU_JIT: ${{ vars.CI_GSU_JIT }}
+          CI_GSU_JIT_WIDE: ${{ vars.CI_GSU_JIT_WIDE }}
+          CI_GSU_PLOT_SPANS: ${{ vars.CI_GSU_PLOT_SPANS }}
           CI_GSU_MMI_STORE: ${{ vars.CI_GSU_MMI_STORE }}
           CI_GSU_REGISTER_SPAN: ${{ vars.CI_GSU_REGISTER_SPAN }}
           CI_VU0_SHADOW: ${{ vars.CI_VU0_SHADOW }}

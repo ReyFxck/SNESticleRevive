@@ -709,6 +709,41 @@ static void compareExactKernelEdges()
            (unsigned long long)hash);
 }
 
+// Sequential rows with arbitrary earlier holes, secondary ownership,
+// pending RAM/ROM events, and precise last-pair budgets.
+static void comparePlotSpans()
+{
+    Uint8 rom[1024],ram[512];
+    unsigned cases=0;
+    for(unsigned speed:{0u,1u})
+    for(unsigned slotFirst:{0u,1u})
+    for(unsigned x=0;x<8;++x)
+    for(unsigned mode=0;mode<4;++mode)
+    for(unsigned v=0;v<16;++v)
+    for(unsigned budget:{3u,7u,15u,32u,97u,181u}) {
+        memset(rom,0x75,sizeof(rom));memset(ram,0x34,sizeof(ram));
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)]={};SNGSU &g=*new(storage) SNGSU();
+        g.SetMemory(rom,sizeof(rom),v==15?rom:ram,v==14?1:sizeof(ram));g.Reset();
+        g.m_CLSR=speed;g.m_CBR=0x8000;g.m_CacheValid=~0u;
+        memset(g.m_Cache,1,512);g.m_Cache[0]=0x3c;g.m_Cache[1]=0x4c;
+        g.m_R[13]=0x8000;g.m_R[15]=(Uint16)(0x8000+!slotFirst);
+        g.m_Pipeline=slotFirst?0x4c:0x3c;g.m_PipelineFetchClocks=2-speed;g.m_bGo=TRUE;
+        g.m_R[12]=64;g.m_R[1]=(Uint16)(0xfff8+x);g.m_R[2]=0x23;
+        g.m_SCMR=0x18|mode;g.m_POR=v&7;g.m_Color=v==0||v==8?0:0xa5;
+        g.m_PixOffset[0]=(Uint16)((0x23<<5)+31+(v&1));
+        g.m_PixOffset[1]=0x27;g.m_PixFlags[0]=(Uint8)(((1u<<x)-1)&(v&2?0x55:0xff));
+        if(v&4)g.m_PixFlags[0]|=0x80;
+        g.m_PixFlags[1]=v&8?0xb5:0;
+        memset(g.m_PixColor,0x7a,sizeof(g.m_PixColor));
+        g.m_RamDelay=v%7;g.m_RamBufValid=g.m_RamDelay!=0;
+        g.m_RamPendingAddr=7;g.m_RamPendingData=0x9a;
+        if(v&8){g.m_RomDelay=5;g.m_RomPendingAddr=7;g.m_bRomRead=TRUE;}
+        g.RunCycles(budget);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        g.RunCycles(69);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));++cases;
+    }
+    printf("PLOT row spans: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
+}
+
 // Reach an exact kernel part way through a slice, not at its entry.
 static void compareKernelReentry()
 {
@@ -931,7 +966,7 @@ static void benchmark()
 int main(int argc, char **argv)
 {
     guestStateOnly = argc == 2 && strcmp(argv[1], "--guest-state") == 0;
-    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); compareKernelReentry(); compareFetchLineProof(); compareRomBankEdges(); compareProgramBinding(); }
+    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
     return 0;
 }

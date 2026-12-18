@@ -42,6 +42,9 @@ static Uint8 jitSelfState;
 static Uint32 jitValidationEpoch;
 static const SNGSU *jitValidationOwner;
 static bool jitValidationActive;
+#if SNGSU_JIT_WIDE
+static bool jitBranchAdmission;
+#endif
 static void AdvanceJitValidationEpoch();
 static inline void InvalidateJitCacheProof(const SNGSU *chip)
 {
@@ -63,6 +66,9 @@ static inline void InvalidateJitCacheProof(const SNGSU *chip)
 // in host metadata. The reference path remains available for A/B.
 #ifndef SNGSU_STRUCTURAL
 #define SNGSU_STRUCTURAL 1
+#endif
+#ifndef SNGSU_PLOT_SPANS
+#define SNGSU_PLOT_SPANS 1
 #endif
 #ifndef SNGSU_HOT_FETCH
 #define SNGSU_HOT_FETCH SNGSU_STRUCTURAL
@@ -1918,11 +1924,27 @@ retire_flow:
 #if SNGSU_JIT_ACTIVE
     // Only at control-flow boundaries, and only when a compiled entry is
     // known for this PC. Cold sites keep the existing interpreter loop.
-    if(remaining-instructionClocks>=8 &&
-       JitHintMatches(jitHint[(Uint16)(m_R[15]+1)],m_Pipeline,remaining-instructionClocks)) {
-        ++m_R[15];
-        m_LastStepClocks = instructionClocks;
-        return TRUE;
+    {
+    const Int32 branchBudget=remaining-instructionClocks;
+    if(branchBudget>=8) {
+        const Uint16 target=(Uint16)(m_R[15]+1);
+        bool hot=JitHintMatches(jitHint[target],m_Pipeline,branchBudget);
+#if SNGSU_JIT_WIDE
+        // Only a real control-flow boundary can trigger a cold lookup
+        // within a slice. A shared per-PC backoff limits failed probes.
+        if(!hot && jitValidationActive && branchBudget>=24 &&
+           m_Pipeline!=0 && m_Pipeline!=2) {
+            Uint8 &cooldown=jitCooldown[target];
+            if(cooldown) --cooldown;
+            else { jitBranchAdmission=true; hot=true; }
+        }
+#endif
+        if(hot) {
+            ++m_R[15];
+            m_LastStepClocks = instructionClocks;
+            return TRUE;
+        }
+    }
     }
 #endif
 retire_pc:
@@ -2269,14 +2291,31 @@ Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
 // (which can flush the secondary cache) always uses the original Plot.
 inline Uint32 SNGSU::PlotInterior(Uint32 maxPairs)
 {
-    if (maxPairs < 2 || (m_RamDelay | m_RomDelay)) return 0;
+    if (maxPairs < 2 || m_RomDelay || (!SNGSU_PLOT_SPANS && m_RamDelay)) return 0;
     const Uint8 x = (Uint8)m_R[1], y = (Uint8)m_R[2];
     const Uint32 start = x & 7;
-    if (m_PixOffset[0] != (Uint16)(((Uint16)y << 5) + (x >> 3)) ||
-        m_PixFlags[0] != (Uint8)((1u << start) - 1)) return 0;
-    Uint32 n = 7 - start;
+    const Uint16 offset=(Uint16)(((Uint16)y << 5) + (x >> 3));
+    const Uint8 prefix=(Uint8)((1u << start)-1);
+    const bool newRow=m_PixOffset[0]!=offset;
+    Uint32 n=7-start;
+#if SNGSU_PLOT_SPANS
+    // A new row or a completed row transfers the primary cache as
+    // before. Only batch the transfer when it cannot flush secondary
+    // pixels to RAM. Arbitrary holes before X are OK; a later set bit
+    // could complete the primary early, so keep that case scalar.
+    if(newRow && m_PixFlags[1])return 0;
+    const Uint8 previous=newRow ? 0 : m_PixFlags[0];
+    const Uint8 secondary=newRow ? m_PixFlags[0] : m_PixFlags[1];
+    if(previous & ~prefix)return 0;
+    if(!secondary || previous!=prefix)++n;
+#else
+    if(newRow || m_PixFlags[0]!=prefix)return 0;
+#endif
     if (n > maxPairs) n = maxPairs;
     if (n < 2) return 0;
+#if SNGSU_PLOT_SPANS
+    if(newRow) { PixMovePrimaryToSecondary(); m_PixOffset[0]=offset; }
+#endif
     Uint8 even = m_Color, odd = m_Color;
     if ((m_POR & 2) && (m_SCMR & 3) != 3)
     {
@@ -2284,7 +2323,12 @@ inline Uint32 SNGSU::PlotInterior(Uint32 maxPairs)
         odd = (Uint8)((y & 1) ? m_Color & 15 : m_Color >> 4);
     }
     SNGSUFillAlignedPixelSpan(m_PixColor[0], start, n, even, odd);
+#if SNGSU_PLOT_SPANS
+    m_PixFlags[0] |= (Uint8)(((1u << n)-1) << start);
+    if(m_PixFlags[0]==255)PixMovePrimaryToSecondary(); // proven no flush
+#else
     m_PixFlags[0] = (Uint8)((1u << (start + n)) - 1);
+#endif
     m_R[1] = (Uint16)(m_R[1] + n);
     m_R[12] = (Uint16)(m_R[12] - n);
 #if SNDBG_DEEP
@@ -2312,7 +2356,7 @@ Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
     const Uint32 pairShift = clock == 1 ? 1 : 2;
     const Bool transparent = !(m_POR & 1) &&
         (((m_SCMR & 3) == 3 && !(m_POR & 8)) ? m_Color == 0 : (m_Color & 15) == 0);
-    if (transparent && !(m_RamDelay | m_RomDelay))
+    if (transparent && (SNGSU_PLOT_SPANS ? !(m_RamDelay && m_RomDelay) : !(m_RamDelay | m_RomDelay)))
     {
         // Transparent PLOT increments X but never touches the pixel cache.
         // A pair can start whenever its second opcode has positive budget.
@@ -2320,6 +2364,9 @@ Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
         if (loops > limit) loops = limit;
         m_R[1] = (Uint16)(m_R[1] + loops);
         m_R[12] = (Uint16)(m_R[12] - loops);
+#if SNGSU_PLOT_SPANS
+        if(m_RamDelay || m_RomDelay)AdvanceFetchEvents((Int32)(loops * clock * 2));
+#endif
         remaining -= (Int32)(loops * clock * 2);
         m_LastStepClocks = (Int32)clock;
 #if SNDBG_DEEP
@@ -2330,7 +2377,7 @@ Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
     {
         do
         {
-            if (!transparent && !(m_RamDelay | m_RomDelay) &&
+            if (!transparent && !m_RomDelay && (SNGSU_PLOT_SPANS || !m_RamDelay) &&
                 remaining > (Int32)(clock * 3) && limit - loops >= 2)
             {
                 Uint32 pairs = ((Uint32)remaining + clock - 1) >> pairShift;
@@ -2339,6 +2386,9 @@ Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
                 if (n)
                 {
                     loops += n;
+#if SNGSU_PLOT_SPANS
+                    if(m_RamDelay)AdvanceFetchEvents((Int32)(n * clock * 2));
+#endif
                     remaining -= (Int32)(n * clock * 2);
                     m_LastStepClocks = (Int32)clock;
                     continue;
@@ -2956,7 +3006,7 @@ static Uint32 jitChainUsed;
 static_assert((JitArenaWords & 15)==0,"cache alignment");
 static inline bool EqualBase(const JitKey &a,const JitKey &b) {
     return a.prefix==b.prefix && a.sig==b.sig && a.pc==b.pc &&
-        a.initial==b.initial && a.op==b.op && a.fetch==b.fetch && a.fast==b.fast && a.delay==b.delay;
+        a.initial==b.initial && a.op==b.op && a.fetch==b.fetch && a.fast==b.fast && a.delay==b.delay && ((a.ready^b.ready)&8)==0;
 }
 static inline bool EqualKey(const JitKey &a,const JitKey &b) {
     return EqualBase(a,b) && a.budget==b.budget && a.available==b.available && a.ready==b.ready;
@@ -2964,7 +3014,7 @@ static inline bool EqualKey(const JitKey &a,const JitKey &b) {
 static inline bool Usable(const JitEntry &c,const JitKey &key,const Uint8 *bytes,
                           unsigned remaining) {
     return c.status==2 && EqualBase(c.key,key) && c.cost<=remaining &&
-        c.bytes<=key.available && (c.requirements&key.ready)==(c.requirements&7) &&
+        c.bytes<=key.available && (c.requirements&(key.ready&7))==(c.requirements&7) &&
         memcmp(c.guest,bytes,c.bytes)==0;
 }
 // Fast validation uses only the bytes this leaf will actually fetch, not
@@ -2984,7 +3034,7 @@ static unsigned Repeatable(const Plan &p,const JitKey &key,unsigned clock)
     // A buffered write may remain pending provided its latency is the
     // same at both boundaries: its address/data are runtime guest state.
     if((p.flow!=0x3c && p.flow!=5) || p.next!=key.op ||
-        p.pendingEnd!=key.delay || p.usesRom || p.usesPlot ||
+        p.pendingEnd!=key.delay || p.usesRom || p.usesPlot || p.writesR14 ||
         key.initial!=key.fetch || key.fetch!=clock)return 0;
     const Uint32 end=p.end.s|(p.end.d<<4)|(p.end.a1<<8)|(p.end.a2<<9)|(p.end.b<<10);
     if(end!=key.prefix)return 0;
@@ -3079,7 +3129,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         Plan plan;
         const JitKey &key=e->key;
         const Prefix pre={(Uint8)(key.prefix&15),(Uint8)((key.prefix>>4)&15),(Uint8)((key.prefix>>8)&1),(Uint8)((key.prefix>>9)&1),(Uint8)((key.prefix>>10)&1)};
-        if(!Decode(plan,key.op,bytes,key.available,key.pc,pre,key.initial,key.fetch,key.budget,clock,key.fast,key.ready&1,key.ready&2,key.ready&4,MaxOps,key.delay)) {
+        if(!Decode(plan,key.op,bytes,key.available,key.pc,pre,key.initial,key.fetch,key.budget,clock,key.fast,key.ready&1,key.ready&2,key.ready&4,MaxOps,key.delay,key.ready&8)) {
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
@@ -3089,7 +3139,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         // Short leaves spend too much of their time in validation and
         // dispatch. RAM/PLOT leaves cover costlier instructions, and
         // repeatable leaves can amortize one dispatch over several loops.
-        const unsigned minInstructions = plan.usesRam || plan.usesPlot ? 7u : 10u;
+        const unsigned minInstructions = SNGSU_JIT_WIDE ? (plan.usesRam || plan.usesPlot || plan.writesR14 ? 5u : 7u) : (plan.usesRam || plan.usesPlot ? 7u : 10u);
         if (!repeat && plan.count < minInstructions) {
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
@@ -3110,7 +3160,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         e->chainSlot=e->chainWords=e->chainCost=0;
         e->chainOffset=e->chainTargetOffset=0;
         e->chainProbe=0;e->pendingEnd=plan.pendingEnd;
-        e->staticExit=plan.flow==0 || plan.flow==5;
+        e->staticExit=!plan.writesR14 && (plan.flow==0 || plan.flow==5);
         e->staticNextPc=plan.flow==5?plan.target:plan.pc;
         e->codeOffset=jitUsed;jitUsed+=aligned;
         Uint32 *const code=jitArena+e->codeOffset;
@@ -3119,7 +3169,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
         e->hotPrefix=(key.prefix&15)|(((key.prefix>>4)&15)<<8)|
             (((key.prefix>>8)&1)<<16)|(((key.prefix>>9)&1)<<24);
         e->end=plan.end;e->cost=plan.cost;e->last=plan.last;
-        e->requirements=(plan.usesRam?1:0)|(plan.usesRom?2:0)|(plan.writesRam?4:0)|(plan.usesPlot?8:0);e->count=plan.count;e->bytes=plan.bytes;e->next=plan.next;e->words=assembler.size;
+        e->requirements=(plan.usesRam?1:0)|(plan.usesRom?2:0)|(plan.writesRam?4:0)|(plan.usesPlot?8:0)|(plan.writesR14?16:0);e->count=plan.count;e->bytes=plan.bytes;e->next=plan.next;e->words=assembler.size;
         memcpy(e->guest,bytes,e->bytes);
         memcpy(code,assembler.code,e->words*4);
 #if !SNGSU_JIT_TEST
@@ -3142,10 +3192,10 @@ static bool ReconstructPlan(Plan &p,const JitEntry &e)
     const Prefix pre={(Uint8)(k.prefix&15),(Uint8)((k.prefix>>4)&15),
         (Uint8)((k.prefix>>8)&1),(Uint8)((k.prefix>>9)&1),(Uint8)((k.prefix>>10)&1)};
     if(!Decode(p,k.op,e.guest,e.bytes,k.pc,pre,k.initial,k.fetch,k.budget,k.fetch,k.fast,
-        k.ready&1,k.ready&2,k.ready&4,e.count,k.delay))return false;
+        k.ready&1,k.ready&2,k.ready&4,e.count,k.delay,k.ready&8))return false;
     return p.count==e.count && p.bytes==e.bytes && p.cost==e.cost && p.last==e.last &&
         p.next==e.next && p.pendingEnd==e.pendingEnd && !memcmp(&p.end,&e.end,sizeof(Prefix)) &&
-        (p.flow==0 || p.flow==5)==bool(e.staticExit) &&
+        (!p.writesR14 && (p.flow==0 || p.flow==5))==bool(e.staticExit) &&
         (!e.staticExit || (p.flow==5?p.target:p.pc)==e.staticNextPc);
 }
 
@@ -3226,7 +3276,7 @@ __attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remainin
         a.chainSlot=0;a.chainProbe=63;return remaining;
     }
     const unsigned prefix=a.end.s|(a.end.d<<4)|(a.end.a1<<8)|(a.end.a2<<9)|(a.end.b<<10);
-    if(b.repeat || (b.requirements&10) || b.key.pc!=a.staticNextPc ||
+    if(b.repeat || (b.requirements&26) || b.key.pc!=a.staticNextPc ||
        b.key.op!=a.next || b.key.initial!=a.key.fetch || b.key.fetch!=clock ||
        b.key.fast!=a.key.fast || b.key.prefix!=prefix || b.key.delay!=a.pendingEnd ||
        b.cost>remaining-a.cost || b.cacheOff==0xffff ||
@@ -3275,7 +3325,7 @@ __attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remainin
 SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired)
 {
     JitEntry &e=*static_cast<JitEntry *>(entry);
-    if(e.staticExit && !e.repeat && !(e.requirements&10) && e.cacheOff!=0xffff &&
+    if(e.staticExit && !e.repeat && !(e.requirements&26) && e.cacheOff!=0xffff &&
        jitValidationActive && remaining>=e.cost+(e.chainSlot?e.chainCost-e.cost:16)) {
         // A failed cold link is retried only once per 64 useful entries.
         // Existing compiled links need only live guards and one leaf call.
@@ -3322,6 +3372,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,
 #endif
     const unsigned consumed=e.cost*iterations;
     if(!(e.requirements&4))AdvanceFetchEvents(consumed);
+    if(e.requirements&16)UpdateRomBuffer();
     m_Pipeline=e.next;m_PipelineFetchClocks=e.key.fetch;m_LastStepClocks=e.last;
     static_assert(offsetof(Prefix, b) == sizeof(Uint32), "packed JIT prefix");
     static_assert(offsetof(SNGSU, m_bB) - offsetof(SNGSU, m_Sreg) == sizeof(Uint32),
@@ -3337,6 +3388,18 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,
     if(iterations>1){++m_JitRepeatRuns;m_JitRepeatOps+=(iterations-1)*e.count;}
 #endif
     return remaining-consumed;
+}
+
+// Program ROM bytes may be inspected across a buffered RAM write only
+// if the actual host mappings are disjoint. Keep the original restrictions
+// for program RAM, unusual/aliased cartridge mappings and test fixtures.
+SNGSU_ALWAYS_INLINE bool SNGSU::ImmutableProgramROM() const
+{
+    if(!SNGSU_JIT_WIDE || m_PBR>=0x60 || !m_pRomFast || !m_CodeFast.base)return false;
+    if(!m_pRam || !m_uRamSize)return true;
+    const uintptr_t rom=reinterpret_cast<uintptr_t>(m_pRom);
+    const uintptr_t ram=reinterpret_cast<uintptr_t>(m_pRam);
+    return ram>=rom ? ram-rom>=m_uRomSize : rom-ram>=m_uRamSize;
 }
 
 SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot)
@@ -3372,8 +3435,9 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired
                     if(off==e.cacheOff && e.key.fetch==clock &&
                        (m_CacheValid&e.lineMask)==e.lineMask && !(m_RomDelay && m_RamDelay))
                         bytes=m_Cache+off;
-                } else if(e.cacheOff==0xffff && e.key.fetch==clock+4 &&
-                          !(m_RomDelay|m_RamDelay) && m_CodeFast.base) {
+                } else if(e.cacheOff==0xffff && e.key.fetch==clock+4 && m_CodeFast.base &&
+                          ((e.key.ready&8) ? (ImmutableProgramROM() && !(m_RomDelay && m_RamDelay))
+                                           : !(m_RomDelay|m_RamDelay))) {
                     const unsigned index=pc&m_CodeFast.mask;
                     if(e.bytes<=m_CodeFast.mask+1-index && e.bytes<=65536u-pc && e.bytes<=65536u-off)
                         bytes=m_CodeFast.base+index;
@@ -3447,6 +3511,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     const Uint16 pc=m_R[15],off=(Uint16)(pc-m_CBR);
     const unsigned clock=2-(m_CLSR&1);
     unsigned fetch,available;
+    bool immutable=false;
     const Uint8 *bytes;
     if(off<512) {
         if(!(m_CacheValid&(1u<<(off>>4))))return remaining;
@@ -3462,7 +3527,8 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         // completion has no ALU side effect and can be committed in order
         // once, after the native leaf.
     } else {
-        if(!m_CodeFast.base || (m_RomDelay|m_RamDelay))return remaining;
+        immutable=ImmutableProgramROM();
+        if(!m_CodeFast.base || (immutable ? (m_RomDelay && m_RamDelay) : (m_RomDelay|m_RamDelay)))return remaining;
         const unsigned index=pc&m_CodeFast.mask;
         available=m_CodeFast.mask+1-index;
         if(available>65536u-pc)available=65536u-pc;
@@ -3479,10 +3545,11 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     if(available>=4)sig|=(Uint32)bytes[3]<<24;
     const Uint32 prefix=m_Sreg|(m_Dreg<<4)|(m_bAlt1<<8)|(m_bAlt2<<9)|(m_bB<<10);
     const bool readyRam=m_pRamFast && m_uRamMask && !(reinterpret_cast<uintptr_t>(m_pRamFast)&1);
-    const Uint8 delay=(readyRam && off<512 && !m_RomDelay && m_RamBufValid &&
+    const Uint8 delay=(readyRam && (off<512 || immutable) && !m_RomDelay && m_RamBufValid &&
                        m_RamDelay>0 && m_RamDelay<=clock+4)?(Uint8)m_RamDelay:0;
     Uint8 ready=(readyRam && (!m_RamDelay || delay)?1:0) | (!m_RomDelay && m_RomBufValid ? 2:0);
     if((ready&1) && !m_RomDelay)ready|=4;
+    if(immutable)ready|=8;
     JitKey key={prefix,sig,pc,(Uint16)budget,(Uint16)m_PipelineFetchClocks,
         m_Pipeline,(Uint8)fetch,(Uint8)((m_CFGR&0x20)!=0),(Uint8)available,ready,delay};
     Uint32 hash=sig^(sig>>16)^((Uint32)pc*0x9e3779b1u)^
@@ -3583,7 +3650,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     }
     if(e->cost>remaining)return remaining;
     jitHint[pc]=(Uint32)(set*JitWays+(e-jitCache[set])+1)|
-        ((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|((Uint32)e->requirements<<29);
+        ((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|((Uint32)(e->requirements&7)<<29);
     e->cacheOff=off<512?off:0xffff;
     // The cold search/compilation has matched the actual guest bytes.
     // Rebinding must never preserve a proof for another location.
@@ -3607,6 +3674,9 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
         AdvanceJitValidationEpoch();
     }
     jitValidationActive=true;
+#if SNGSU_JIT_WIDE
+    jitBranchAdmission=false;
+#endif
 #endif
     // Both callers guarantee a positive budget and GO at entry.
 #if SNGSU_CACHED_BLOCKS
@@ -3642,7 +3712,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #if SNGSU_JIT_ACTIVE
     // Try a cold lookup once, at the start of a slice with enough GSU
     // clocks for a useful block. Short slices can still use proven hints.
-    bool allowCold = remaining >= 48;
+    bool allowCold = remaining >= (SNGSU_JIT_WIDE ? 24 : 48);
 #endif
     while (remaining > 0)
     {
@@ -3687,6 +3757,10 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
         }
 #endif
         const Bool running = Step(remaining, retired, fused, cacheClocks);
+#if SNGSU_JIT_ACTIVE && SNGSU_JIT_WIDE
+        allowCold=jitBranchAdmission;
+        jitBranchAdmission=false;
+#endif
         if (m_LastStepClocks <= 0) break;
         remaining -= m_LastStepClocks;
         if (!running) break;
