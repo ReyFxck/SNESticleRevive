@@ -34,8 +34,11 @@
 #ifndef SNGSU_REGISTER_SPAN
 #define SNGSU_REGISTER_SPAN 0
 #endif
+#ifndef SNGSU_ROM_COPY_KERNEL
+#define SNGSU_ROM_COPY_KERNEL 0
+#endif
 #ifndef SNGSU_TEXTURE_KERNEL
-#define SNGSU_TEXTURE_KERNEL 0
+#define SNGSU_TEXTURE_KERNEL 1
 #endif
 #ifndef SNGSU_CACHED_BLOCKS
 #define SNGSU_CACHED_BLOCKS 1
@@ -242,6 +245,10 @@ public:
     Uint32 TextureRuns() const { return m_TextureRuns; }
     Uint32 TextureRetired() const { return m_TextureRetired; }
 #endif
+#if SNGSU_ROM_COPY_KERNEL
+    Uint32 RomCopyRuns() const { return m_RomCopyRuns; }
+    Uint32 RomCopyRetired() const { return m_RomCopyRetired; }
+#endif
     Uint32 ExactStoreRuns() const { return m_ExactStoreRuns; }
     Uint32 PlotBlockInstructions() const { return m_PlotBlockInstructions; }
     Uint32 PlotBlockRuns() const { return m_PlotBlockRuns; }
@@ -414,6 +421,9 @@ private:
 #if SNGSU_TEXTURE_KERNEL
     Uint32 m_TextureRuns, m_TextureRetired;
 #endif
+#if SNGSU_ROM_COPY_KERNEL
+    Uint32 m_RomCopyRuns, m_RomCopyRetired;
+#endif
     Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
     Uint32 m_FusedInstructions, m_FusedSlowFetches;
     Uint32 m_RegisterSpanInstructions, m_RegisterSpanRuns;
@@ -517,6 +527,10 @@ private:
 #if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
     Bool IsTextureLoop(Uint32 off) const;
     Int32 RunTextureLoop(Int32 remaining, Uint32 clock);
+#endif
+#if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
+    Bool IsRomCopyLoop(Uint32 off) const;
+    Int32 RunRomCopyLoop(Int32 remaining, Uint32 clock);
 #endif
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);

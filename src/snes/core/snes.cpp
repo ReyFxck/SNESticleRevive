@@ -4941,6 +4941,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 DLog("[snes-gsu-texture] runs=%u retired=%u",
                      (unsigned)m_GSU.TextureRuns(), (unsigned)m_GSU.TextureRetired());
 #endif
+#if SNGSU_ROM_COPY_KERNEL
+                DLog("[snes-gsu-rom-copy] runs=%u retired=%u",
+                     (unsigned)m_GSU.RomCopyRuns(), (unsigned)m_GSU.RomCopyRetired());
+#endif
                 DLog("[snes-gsu-dispatch] fused=%u fused-slow-fetch=%u outside-fetch=%u line-fills=%u",
                      (unsigned)m_GSU.FusedInstructions(), (unsigned)m_GSU.FusedSlowFetches(),
                      (unsigned)m_GSU.OutsideFetches(), (unsigned)m_GSU.LineFills());

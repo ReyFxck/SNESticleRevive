@@ -90,3 +90,39 @@ match. The legacy audio snapshot omits some DSP mixer transients;
 DSP and whole-state hashes differed for 42 frames and then matched
 exactly. Audio serialization was not modified in this GSU-only round.
 The checkpoint must still be verified on the native PS2 build.
+
+## Measured texture promotion and streamed ROM copy candidate
+
+After adding GSU snapshots, the native PS2 laboratory loaded the same
+private Corneria checkpoint in two builds. All 16 observed CPU/SPC
+checkpoints and retired counts match; input was neutral after loading the
+same snapshot. Exclude the first two reporting windows because they
+include boot and the state-load transition.
+
+| Native source window | Reference core/GSU ms | Texture core/GSU ms | Retired in both |
+| --- | ---: | ---: | ---: |
+| 241–600 (texture-active) | 31.040 / 16.635 | 30.062 / 15.586 | 19,402,770 |
+| 241–1200 | 30.643 / 15.712 | 30.317 / 15.338 | 47,660,984 |
+| 241–1920 | 30.704 / 15.490 | 30.534 / 15.287 | 81,116,952 |
+
+The targeted window improves GSU time by 6.30%, whole core by 3.15%;
+the wider window has smaller gains as the loop becomes inactive. Startup
+was essentially unchanged (+0.023 ms GSU). Texture is now the default
+interpreter option; `diag1-gsu-texture-ref` disables it for A/B.
+The wider fetch range remains optional and is not built automatically.
+
+Another independent candidate (`SNGSU_ROM_COPY_KERNEL=1`,
+`diag1-gsu-copy`) recognizes a live cached GETB/GETBH word stream with
+R14 increments/decrements, STW, pointer increments and LOOP. Reads and
+stores retain each pending-bus event and the last byte latch. It admits
+only complete taken iterations and conservatively bounds wait clocks;
+the reference handles short slices, terminal iterations or other forms.
+No ROM identities or addresses are embedded.
+
+8,640 additional ROM copy edge cases (17,280 snapshots), including bus
+aliasing, clock selects, invalid cache lines and pointer wrap, passed.
+All 18 diagnostic/backend test combinations matched. The default
+texture build and texture+copy build both matched the serialized
+reference across 8,700 boot-to-gameplay frames and 1,200 resumed
+gameplay frames in ROM Lab. The ROM-copy candidate still needs a
+native EE measurement before promotion.

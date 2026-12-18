@@ -248,6 +248,9 @@ void SNGSU::Reset()
 #if SNGSU_TEXTURE_KERNEL
     m_TextureRuns = m_TextureRetired = 0;
 #endif
+#if SNGSU_ROM_COPY_KERNEL
+    m_RomCopyRuns = m_RomCopyRetired = 0;
+#endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
     m_FusedInstructions = m_FusedSlowFetches = 0;
     m_RegisterSpanInstructions = m_RegisterSpanRuns = 0;
@@ -583,6 +586,9 @@ void SNGSU::ClearDiagWindow()
     m_ExactStoreInstructions = m_ExactStoreRuns = 0;
 #if SNGSU_TEXTURE_KERNEL
     m_TextureRuns = m_TextureRetired = 0;
+#endif
+#if SNGSU_ROM_COPY_KERNEL
+    m_RomCopyRuns = m_RomCopyRetired = 0;
 #endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
     m_FusedInstructions = m_FusedSlowFetches = 0;
@@ -2028,7 +2034,13 @@ fetch_normal:
 #else
                 const bool texture = false;
 #endif
-                if (store || plot || texture)
+#if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
+                const bool copy = pipeline == 0xd1 && code[0] == 0xef &&
+                    remaining - instructionClocks >= 9 * cacheClocks + 24 && IsRomCopyLoop(off);
+#else
+                const bool copy = false;
+#endif
+                if (store || plot || texture || copy)
                 {
                     // Publish exactly the state after LOOP, before the
                     // slot fetch. The existing kernels own all subsequent
@@ -2042,6 +2054,9 @@ fetch_normal:
                     const Int32 budget = remaining - instructionClocks;
                     publishState();
                     const Int32 tail =
+#if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
+                        copy ? RunRomCopyLoop(budget, cacheClocks) :
+#endif
 #if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
                         texture ? RunTextureLoop(budget, cacheClocks) :
 #endif
@@ -2430,6 +2445,11 @@ Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
         remaining >= (Int32)(11 * clock) && IsTextureLoop(off))
         return RunTextureLoop(remaining, clock);
 #endif
+#if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
+    if (!distance && m_Pipeline == 0xd1 && code[0] == 0xef &&
+        remaining >= (Int32)(9*clock+24) && IsRomCopyLoop(off))
+        return RunRomCopyLoop(remaining,clock);
+#endif
     if (code[0] == 0x3c)
     {
         if (off > 510 || !(m_CacheValid & (1u << ((off + 1) >> 4))))
@@ -2765,6 +2785,72 @@ Int32 SNGSU::RunTextureLoop(Int32 remaining, Uint32 clock)
         m_Runaway+=retired; m_TextureRetired+=retired; ++m_TextureRuns;
         m_BlockInstructions+=retired; ++m_BlockRuns;
     }
+#endif
+    return remaining;
+}
+#endif
+
+#if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
+// A cached streamed ROM -> word RAM copy. Each iteration reads two bytes
+// via R14 with either address direction, writes a word, advances R1 twice,
+// and performs the taken LOOP. The actual store register is decoded.
+Bool SNGSU::IsRomCopyLoop(Uint32 off) const
+{
+    if(off>503 || !(m_CacheValid&(1u<<(off>>4))) ||
+       !(m_CacheValid&(1u<<((off+8)>>4))))return FALSE;
+    const Uint8 *c=m_Cache+off;
+    return c[0]==0xef && (c[1]==0xde || c[1]==0xee) &&
+        c[2]==0x3d && c[3]==0xef && (c[4]==0xde || c[4]==0xee) &&
+        c[5]>=0x30 && c[5]<=0x3b && c[6]==0xd1 && c[7]==0x3c && c[8]==0xd1;
+}
+
+Int32 SNGSU::RunRomCopyLoop(Int32 remaining, Uint32 clock)
+{
+    if(m_Sreg || m_Dreg || m_bAlt1 || m_bAlt2 || m_bB ||
+       m_Pipeline!=0xd1 || m_R[15]!=m_R[13] || m_R[12]<2 ||
+       !m_pRom || !m_uRomSize)return remaining;
+    const Uint8 *c=m_Cache+(Uint16)(m_R[13]-m_CBR);
+    const int step1=c[1]==0xde?1:-1,step2=c[4]==0xde?1:-1;
+    const unsigned reg=c[5]&15;
+    Uint32 retired=0;
+    // Two ROM waits and a word write (two byte-buffer waits) cost no
+    // more than 24 additional clocks. Never start a partial iteration.
+    while(m_R[12]>1 && remaining>=(Int32)(9*clock+24))
+    {
+#if SNDBG_LOG
+        if(m_Runaway<=2000000u && 2000000u-m_Runaway<retired+9)break;
+        if(0xffffffffu-m_Runaway<retired+9)break;
+#endif
+        AdvanceFetchEvents((Int32)clock);++m_R[1]; // delay slot
+        m_LastStepClocks=(Int32)clock;
+        AdvanceFetchEvents((Int32)clock);
+        if(!m_bRomRead && !m_RomBufValid)UpdateRomBuffer();
+        SyncRomBuffer();m_R[0]=m_RomBuffer;
+        remaining-=m_LastStepClocks-(Int32)clock;
+
+        AdvanceFetchEvents((Int32)clock);
+        m_R[14]=(Uint16)(m_R[14]+step1);UpdateRomBuffer();
+        AdvanceFetchEvents((Int32)clock); // ALT1
+        m_LastStepClocks=(Int32)clock;
+        AdvanceFetchEvents((Int32)clock);SyncRomBuffer();
+        m_R[0]=(Uint16)(m_R[0]|(Uint16)(m_RomBuffer<<8));
+        remaining-=m_LastStepClocks-(Int32)clock;
+
+        AdvanceFetchEvents((Int32)clock);
+        m_R[14]=(Uint16)(m_R[14]+step2);UpdateRomBuffer();
+        m_LastStepClocks=(Int32)clock;
+        AdvanceFetchEvents((Int32)clock);
+        const Uint16 addr=m_R[reg];RamWriteWord(addr,m_R[0]);m_LastRamAddr=addr;
+        remaining-=m_LastStepClocks-(Int32)clock;
+
+        AdvanceFetchEvents((Int32)clock);++m_R[1];
+        AdvanceFetchEvents((Int32)clock);--m_R[12];SetZSfromWord(m_R[12]);
+        m_LastStepClocks=(Int32)clock;
+        remaining-=(Int32)(9*clock);retired+=9;
+    }
+#if SNDBG_LOG
+    if(retired){m_Runaway+=retired;m_RomCopyRetired+=retired;++m_RomCopyRuns;
+        m_BlockInstructions+=retired;++m_BlockRuns;}
 #endif
     return remaining;
 }

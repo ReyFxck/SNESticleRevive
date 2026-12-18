@@ -915,6 +915,57 @@ static void compareTextureLoops()
     printf("texture raster edges: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
 }
 
+// ROM-buffer copy trace: address directions, aliases and irregular mirrors,
+// both clocks, pending bus events, delay/slice boundaries and terminal LOOP.
+static void compareRomCopyLoops()
+{
+    Uint8 rom[1024],ram[512];
+    unsigned cases=0,hits=0;
+    for(unsigned speed:{0u,1u})
+    for(unsigned off:{0u,13u,29u,490u,503u})
+    for(unsigned entry:{0u,1u,2u})
+    for(unsigned count:{0u,1u,2u,4u,19u,65535u})
+    for(unsigned budget:{1u,24u,42u,57u,105u,211u})
+    for(unsigned trial=0;trial<8;++trial)
+    {
+        for(auto &v:rom)v=(Uint8)next();
+        for(auto &v:ram)v=(Uint8)next();
+        alignas(SNGSU) Uint8 storage[sizeof(SNGSU)]={};SNGSU &g=*new(storage) SNGSU();
+        g.SetMemory(rom,trial==7?1021:sizeof(rom),trial==6?rom:ram,
+                    trial==7?509:sizeof(ram));g.Reset();
+        for(auto &v:g.m_R)v=(Uint16)next();
+        g.m_CBR=trial&1?0xfff0:0x8000;g.m_R[13]=(Uint16)(g.m_CBR+off);
+        g.m_CLSR=speed;g.m_bGo=TRUE;g.m_RAMBR=trial&1;g.m_ROMBR=trial&1?0x70:0;
+        g.m_R[12]=count;g.m_PipelineFetchClocks=2-speed;
+        g.m_Pipeline=entry==0?0xd1:entry==1?0xef:0x3c;
+        g.m_R[15]=(Uint16)(g.m_R[13]+(entry==0?0:entry==1?1:8));
+        const Uint8 c[]={0xef,(Uint8)(trial&1?0xde:0xee),0x3d,0xef,
+            (Uint8)(trial&2?0xde:0xee),(Uint8)(0x30+next()%12),0xd1,0x3c,0xd1};
+        memset(g.m_Cache,0,512);memcpy(g.m_Cache+off,c,sizeof(c));
+        g.m_CacheValid=~0u;
+        if(trial==3)g.m_CacheValid&=~(1u<<((off+8)>>4));
+        if(trial==4){g.m_bAlt1=TRUE;g.m_Sreg=1;g.m_Dreg=2;}
+        if(trial==5)g.m_Cache[off+6]=0xd2;
+        g.UpdateRomBuffer();g.m_RomDelay=trial%7;
+        g.m_RamDelay=(trial+3)%7;g.m_RamBufValid=g.m_RamDelay!=0;
+        g.m_RamPendingAddr=next()&511;g.m_RamPendingData=(Uint8)next();
+#if SNDBG_LOG
+        if(trial==2)g.m_Runaway=1999989;
+#endif
+        g.RunCycles(budget);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        g.RunCycles(97);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+#if SNGSU_ROM_COPY_KERNEL && SNDBG_LOG && !SNDBG_DEEP
+        hits+=g.RomCopyRuns();
+#endif
+        ++cases;
+    }
+#if SNGSU_ROM_COPY_KERNEL && SNDBG_LOG && !SNDBG_DEEP
+    if(!hits)abort();
+#endif
+    (void)hits;
+    printf("ROM copy loop edges: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
+}
+
 // Snapshot while a real instruction stream leaves cached instructions,
 // pending bus operations and partial pixels. Restore into a different
 // chip instance, then continue both using the same master-clock slices.
@@ -1108,7 +1159,7 @@ static void benchmark()
 int main(int argc, char **argv)
 {
     guestStateOnly = argc == 2 && strcmp(argv[1], "--guest-state") == 0;
-    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareFetchRanges(); compareTextureLoops(); compareSnapshotRestore(); compareRomBankEdges(); compareProgramBinding(); }
+    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareFetchRanges(); compareTextureLoops(); compareRomCopyLoops(); compareSnapshotRestore(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
     return 0;
 }
