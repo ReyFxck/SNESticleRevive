@@ -10,7 +10,11 @@ case "${1:-}" in
     diag1-jit) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit.elf ;;
     diag1-gsu-pipeline) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-pipeline.elf ;;
     diag1-jit-trace) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit-trace.elf ;;
-    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace' >&2; exit 2 ;;
+    diag1-gsu-prefix) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-prefix.elf ;;
+    diag1-jit-direct) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit-direct.elf ;;
+    diag1-gsu-size) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-size.elf ;;
+    diag1-gsu-o3) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-o3.elf ;;
+    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3' >&2; exit 2 ;;
 esac
 if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
     echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
@@ -35,15 +39,20 @@ start=$SECONDS
 # Keep all default variants on the interpreter; JIT remains an opt-in experiment.
 jit_default=0
 jit_setting="${CI_GSU_JIT:-$jit_default}"
-if [[ "$1" == diag1-jit || "$1" == diag1-jit-trace ]]; then jit_setting=1; fi
-local_pipeline=0; conditional_chain=0
+if [[ "$1" == diag1-jit || "$1" == diag1-jit-trace || "$1" == diag1-jit-direct ]]; then jit_setting=1; fi
+local_pipeline=0; local_prefix=0; conditional_chain=0; direct_trace=0
+opt_level=${CI_GSU_OPT_LEVEL:-2}
+if [[ "$1" == diag1-gsu-size ]]; then opt_level=s; jit_setting=0; fi
+if [[ "$1" == diag1-gsu-o3 ]]; then opt_level=3; jit_setting=0; fi
 if [[ "$1" == diag1-gsu-pipeline || "$1" == diag1-jit-trace ]]; then local_pipeline=1; fi
-if [[ "$1" == diag1-gsu-pipeline ]]; then jit_setting=0; fi
+if [[ "$1" == diag1-gsu-pipeline || "$1" == diag1-gsu-prefix ]]; then jit_setting=0; fi
+if [[ "$1" == diag1-gsu-prefix ]]; then local_prefix=1; fi
+if [[ "$1" == diag1-jit-direct ]]; then direct_trace=1; conditional_chain=1; fi
 if [[ "$1" == diag1-jit-trace ]]; then conditional_chain=1; fi
 structural_setting="${CI_GSU_STRUCTURAL:-1}"
 plot_setting="${CI_GSU_PLOT_SPANS:-1}"
 mmi_setting="${CI_GSU_MMI_STORE:-1}"
-if [[ "$1" == diag1-jit || "$1" == diag1-jit-trace || "$1" == diag1-gsu-pipeline ]]; then
+if [[ "$1" == diag1-jit || "$1" == diag1-jit-trace || "$1" == diag1-gsu-pipeline || "$1" == diag1-gsu-prefix || "$1" == diag1-jit-direct || "$1" == diag1-gsu-size || "$1" == diag1-gsu-o3 ]]; then
     structural_setting=1; plot_setting=1; mmi_setting=1
 fi
 if [[ "$1" == diag1-gsu-span-ref ]]; then structural_setting=1; jit_setting=0; plot_setting=0; mmi_setting=0; fi
@@ -53,8 +62,8 @@ if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
 make -j"$jobs" --output-sync=target OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}" strip \
     SNES_DIAGNOSTICS="$diagnostics" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0 \
-    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="${CI_GSU_OPT_LEVEL:-2}" \
-    SNGSU_JIT="$jit_setting" SNGSU_STRUCTURAL="$structural_setting" SNGSU_JIT_WIDE="${CI_GSU_JIT_WIDE:-1}" SNGSU_LOCAL_PIPELINE="$local_pipeline" SNGSU_JIT_CONDITIONAL_CHAIN="$conditional_chain" SNGSU_PLOT_SPANS="$plot_setting" SNGSU_MMI_STORE="$mmi_setting" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0
+    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="$opt_level" \
+    SNGSU_JIT="$jit_setting" SNGSU_STRUCTURAL="$structural_setting" SNGSU_JIT_WIDE="${CI_GSU_JIT_WIDE:-1}" SNGSU_LOCAL_PIPELINE="$local_pipeline" SNGSU_LOCAL_PREFIX="$local_prefix" SNGSU_JIT_DIRECT_TRACE="$direct_trace" SNGSU_JIT_CONDITIONAL_CHAIN="$conditional_chain" SNGSU_PLOT_SPANS="$plot_setting" SNGSU_MMI_STORE="$mmi_setting" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0
 
 echo "[ci] compile/link/strip: $((SECONDS-start))s"
 make OBJ_DIR="$build_dir" COLOR=0 JOBS="$jobs" build-summary

@@ -278,7 +278,7 @@ static void repeatMemory()
 // both clock selects. Check each slice against single-op execution.
 static void nativeChain()
 {
-    unsigned compiled=0,runs=0,ops=0,cases=0,sideExits=0;
+    unsigned compiled=0,runs=0,ops=0,cases=0,sideExits=0,direct=0,directExits=0;
     for(unsigned mode=0;mode<(SNGSU_JIT_CONDITIONAL_CHAIN?23u:3u);++mode)
     for(unsigned speed=0;speed<2;++speed)
     {
@@ -340,11 +340,12 @@ static void nativeChain()
             }
             ++cases;
         }
-        compiled+=g.JitChainCompiles();runs+=g.JitChainRuns();ops+=g.JitChainRetired();sideExits+=g.JitChainSideExits();
+        compiled+=g.JitChainCompiles();runs+=g.JitChainRuns();ops+=g.JitChainRetired();sideExits+=g.JitChainSideExits();direct+=g.JitDirectRuns();directExits+=g.JitDirectSideExits();
     }
     assert(compiled>0 && runs>0 && ops>100);
     if(SNGSU_JIT_CONDITIONAL_CHAIN)assert(sideExits>0);
-    printf("JIT native linked IR: %u slices, %u builds, %u runs, %u retired, %u side exits; PASS\n",cases,compiled,runs,ops,sideExits);
+    if(SNGSU_JIT_DIRECT_TRACE)assert(direct>0 && directExits>0);
+    printf("JIT native linked IR: %u slices, %u builds, %u runs, %u retired, %u side exits, %u direct joins, %u direct exits; PASS\n",cases,compiled,runs,ops,sideExits,direct,directExits);
 }
 
 static void branchTrace()

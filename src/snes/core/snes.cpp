@@ -4959,9 +4959,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned)m_GSU.JitRamRuns(), (unsigned)m_GSU.JitPendingRuns(),
                     (unsigned)m_GSU.JitPlotRuns(), (unsigned)m_GSU.JitPlotRefused(),
                     (unsigned)m_GSU.JitValidatedHits());
-                DLog("[snes-gsu-jit-chain] runs=%u retired=%u compiled=%u side-exits=%u",
+                DLog("[snes-gsu-jit-chain] runs=%u retired=%u compiled=%u side-exits=%u direct=%u direct-exits=%u",
                     (unsigned)m_GSU.JitChainRuns(), (unsigned)m_GSU.JitChainRetired(),
-                    (unsigned)m_GSU.JitChainCompiles(), (unsigned)m_GSU.JitChainSideExits());
+                    (unsigned)m_GSU.JitChainCompiles(), (unsigned)m_GSU.JitChainSideExits(),
+                    (unsigned)m_GSU.JitDirectRuns(), (unsigned)m_GSU.JitDirectSideExits());
                 Uint32 rawOp[4] = {}, rawCount[4] = {};
                 for (Uint32 k = 0; k < 4; ++k)
                 {

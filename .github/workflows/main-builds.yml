@@ -34,16 +34,16 @@ jobs:
           - variant: diag2
             elf: SNESticle-diag2.elf
           # Separate native A/B artifact; never silently changes Release.
-          - variant: diag1-gsu-ref
-            elf: SNESticle-diag1-gsu-ref.elf
-          - variant: diag1-gsu-span-ref
-            elf: SNESticle-diag1-gsu-span-ref.elf
+          - variant: diag1-gsu-size
+            elf: SNESticle-diag1-gsu-size.elf
+          - variant: diag1-gsu-o3
+            elf: SNESticle-diag1-gsu-o3.elf
           - variant: diag1-jit
             elf: SNESticle-diag1-jit.elf
-          - variant: diag1-gsu-pipeline
-            elf: SNESticle-diag1-gsu-pipeline.elf
-          - variant: diag1-jit-trace
-            elf: SNESticle-diag1-jit-trace.elf
+          - variant: diag1-gsu-prefix
+            elf: SNESticle-diag1-gsu-prefix.elf
+          - variant: diag1-jit-direct
+            elf: SNESticle-diag1-jit-direct.elf
     # Each variant has its own runner and clean object directory.
     timeout-minutes: 90
     steps:

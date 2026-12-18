@@ -14,6 +14,9 @@ namespace GsuJit {
 #ifndef SNGSU_JIT_WIDE
 #define SNGSU_JIT_WIDE 1
 #endif
+#ifndef SNGSU_JIT_DIRECT_TRACE
+#define SNGSU_JIT_DIRECT_TRACE 0
+#endif
 #ifndef SNGSU_JIT_CONDITIONAL_CHAIN
 #define SNGSU_JIT_CONDITIONAL_CHAIN 0
 #endif

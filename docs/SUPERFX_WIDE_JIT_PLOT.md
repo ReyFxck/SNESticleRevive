@@ -136,3 +136,50 @@ completed joins and 10,928 side exits; native instruction coverage is
 unchanged (8,471,532), dispatches decreased 684,195 -> 661,373.
 Host counters are not actual EE performance. Native A/B is required
 before enabling either candidate by default.
+
+## Native results, reference restoration and direct traces
+
+Commit dff7754, identical 1,320-frame EE workload and all 12 checkpoints:
+
+| Backend | GSU ms/frame | Core ms/frame |
+| --- | ---: | ---: |
+| Validated PLOT/MMI interpreter (cadd527 A/B) | 13.2776 | 26.8505 |
+| Member-backed refactored interpreter | 13.8302 | 27.4295 |
+| Local opcode pipeline | 14.0827 | 27.6314 |
+| Linked conditional JIT + local pipeline | 14.3509 | 27.9509 |
+
+The local pipeline is a regression; do not promote it. Native EE
+assembly reports show its RunActiveCycles growing from 3,044 to 3,164
+static instructions, including 62 more static stores (not runtime
+frequency). The shared helper ABI also regressed with the flag off;
+restore the original member-backed CodeReadSlow/Pipe/PipeWord and
+CanPairFetch calling conventions, direct member access, and non-JIT
+object layout when local options are disabled. Keep local prefix and
+ALU state independently selectable, default off. No decoder is copied.
+
+New opt-in direct traces: decode the selected successor in the same
+already-valid cache byte window, without requiring a compiled second
+entry. Keep A's existing leaf for short budgets; validate the full
+byte span before entering the fused trace. A single guarded native
+body retains register mappings across the join, and exact side exits
+charge only A. A saturating per-entry wrong-path counter falls back
+to the original leaf after repeated unprofitable guards. No change to
+guest timings, mutable ROM/RAM rules or cache invalidation. Direct
+traces and ordinary chains share the previous bounded code arena.
+
+The new PS2 comparison variants are diag1-gsu-prefix (prefix only),
+diag1-jit-direct (direct trace, original member-backed interpreter),
+diag1-gsu-size (only GSU compiled with -Os), diag1-gsu-o3 (only GSU
+compiled with -O3). The previous experimental variant names remain
+available in build-variant.sh; default Release stays -O2, no JIT.
+
+All three reference-mode differential suites passed after restoring
+the old ABI. Native emitter tests exercise the new direct trace in
+29,440 scheduled comparisons per mode. Host direct joins: 11,620
+normal/20,120 forced in the dedicated fixture, with 4,159/4,511
+corresponding direct exits. Final reference, local-prefix and direct
+JIT each matched all non-timing fields across 8,700 input replay
+frames. On the 1,440-frame portable replay, direct traces increased
+native instructions to 8,504,343 (from 8,471,532), reduced dispatches
+to 655,375 (from 684,195), with 39,586 direct joins / 6,304 direct
+side exits. Native performance must be evaluated separately.

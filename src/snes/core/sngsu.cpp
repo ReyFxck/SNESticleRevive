@@ -100,6 +100,12 @@ static inline void InvalidateJitCacheProof(const SNGSU *chip)
 #ifndef SNGSU_PLOT_SPANS
 #define SNGSU_PLOT_SPANS 1
 #endif
+#ifndef SNGSU_LOCAL_ALU
+#define SNGSU_LOCAL_ALU 0
+#endif
+#ifndef SNGSU_LOCAL_PREFIX
+#define SNGSU_LOCAL_PREFIX 0
+#endif
 #ifndef SNGSU_LOCAL_PIPELINE
 #define SNGSU_LOCAL_PIPELINE 0
 #endif
@@ -244,7 +250,10 @@ void SNGSU::Reset()
     m_JitSampleTicks = m_JitHitTicks = 0;
     m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
     m_JitRamRuns=m_JitPendingRuns=m_JitPlotRuns=m_JitPlotRefused=m_JitValidatedHits=0;
-    m_JitChainRuns=m_JitChainRetired=m_JitChainCompiles=m_JitChainSideExits=0;
+    m_JitChainRuns=m_JitChainRetired=m_JitChainCompiles=0;
+#if SNGSU_JIT_ACTIVE
+    m_JitChainSideExits=m_JitDirectRuns=m_JitDirectSideExits=0;
+#endif
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -495,7 +504,10 @@ void SNGSU::ClearDiagWindow()
     m_JitSampleTicks = m_JitHitTicks = 0;
     m_JitHotHits=m_JitColdProbes=m_JitThrottled=m_JitRepeatRuns=m_JitRepeatOps=0;
     m_JitRamRuns=m_JitPendingRuns=m_JitPlotRuns=m_JitPlotRefused=m_JitValidatedHits=0;
-    m_JitChainRuns=m_JitChainRetired=m_JitChainCompiles=m_JitChainSideExits=0;
+    m_JitChainRuns=m_JitChainRetired=m_JitChainCompiles=0;
+#if SNGSU_JIT_ACTIVE
+    m_JitChainSideExits=m_JitDirectRuns=m_JitDirectSideExits=0;
+#endif
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -644,7 +656,12 @@ void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
 }
 
 template <bool fused>
-SNGSU_ALWAYS_INLINE Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks, Int32 cacheClocks)
+#if SNGSU_LOCAL_PIPELINE
+SNGSU_ALWAYS_INLINE
+#else
+inline
+#endif
+Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks, Int32 cacheClocks)
 {
     const Uint16 offset = (Uint16)(pc - m_CBR);
     if (offset < 512 && (m_CacheValid & ((Uint32)1 << (offset >> 4))))
@@ -670,14 +687,25 @@ SNGSU_ALWAYS_INLINE Uint8 SNGSU::CodeRead(Uint16 pc, Int32 &nFetchClocks, Int32 
         if (m_CodeFast.base) return m_CodeFast.base[pc & m_CodeFast.mask];
         return RawCodeRead(pc);
     }
+#if SNGSU_LOCAL_PIPELINE
     nFetchClocks = 16 * (2 - (m_CLSR & 1) + 4);
     return CodeReadSlow(pc, offset);
+#else
+    return CodeReadSlow(pc, offset, nFetchClocks);
+#endif
 }
 
+#if SNGSU_LOCAL_PIPELINE
 Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset)
+#else
+Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
+#endif
 {
     GSU_PROFILE(GSU_PROF_CACHE_SLOW);
-    // Caller has already handled outside-cache execution and fetch cost.
+#if !SNGSU_LOCAL_PIPELINE
+    const Int32 nMemClocks = (m_CLSR & 1) ? 5 : 6;
+#endif
+    // Caller has already handled outside-cache execution.
 #if SNDBG_LOG
     ++m_LineFills;
 #endif
@@ -717,13 +745,24 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset)
     InvalidateJitCacheProof(this);
 #endif
     m_CacheValid |= (Uint32)1 << line;
+#if !SNGSU_LOCAL_PIPELINE
+    nFetchClocks = 16 * nMemClocks;
+#endif
     return m_Cache[offset];
 }
 
 // Retorna o byte ja prebuscado e coloca no pipeline o byte seguinte. O
 // incremento feito aqui e' parte do mecanismo interno de prefetch, nao uma
 // escrita de R15 pela instrucao em execucao.
+#if SNGSU_LOCAL_PIPELINE
+#define GSU_PIPE_ARGS , pipeline, pipelineClocks
 SNGSU_ALWAYS_INLINE Uint8 SNGSU::Pipe(Int32 cacheClocks, Uint8 &pipeline, Int32 &pipelineClocks)
+#else
+#define GSU_PIPE_ARGS
+#define pipeline m_Pipeline
+#define pipelineClocks m_PipelineFetchClocks
+inline Uint8 SNGSU::Pipe(Int32 cacheClocks)
+#endif
 {
     // O byte de operando ja estava prebuscado. Cobra seu fetch agora e agenda
     // o custo do proximo byte para quando ele for consumido.
@@ -737,7 +776,11 @@ SNGSU_ALWAYS_INLINE Uint8 SNGSU::Pipe(Int32 cacheClocks, Uint8 &pipeline, Int32 
 // Both operand fetches can share the aligned cache-line check. The
 // pipelined low byte is already latched; two subsequent cache reads
 // supply the high byte and the next opcode. Fall back at line edges.
+#if SNGSU_LOCAL_PIPELINE
 inline Uint16 SNGSU::PipeWord(Int32 cacheClocks, Uint8 &pipeline, Int32 &pipelineClocks)
+#else
+inline Uint16 SNGSU::PipeWord(Int32 cacheClocks)
+#endif
 {
     const Uint16 pc = m_R[15];
     const Uint16 offset = (Uint16)(pc + 1 - m_CBR);
@@ -782,10 +825,15 @@ inline Uint16 SNGSU::PipeWord(Int32 cacheClocks, Uint8 &pipeline, Int32 &pipelin
 #endif
         return (Uint16)(lo | (hi << 8));
     }
-    const Uint8 lo = Pipe(cacheClocks, pipeline, pipelineClocks);
-    const Uint8 hi = Pipe(cacheClocks, pipeline, pipelineClocks);
+    const Uint8 lo = Pipe(cacheClocks GSU_PIPE_ARGS);
+    const Uint8 hi = Pipe(cacheClocks GSU_PIPE_ARGS);
     return (Uint16)(lo | (hi << 8));
 }
+
+#if !SNGSU_LOCAL_PIPELINE
+#undef pipeline
+#undef pipelineClocks
+#endif
 
 //  Arbitragem ROM/RAM (SCMR)
 Bool SNGSU::SnesCanAccessRom() const { return (m_SCMR & 0x10) == 0; }  // RON
@@ -1275,10 +1323,18 @@ inline void SNGSU::ColorWrite(Uint8 src)
 // cached and uncached fetches use CodeRead and ordered pending events.
 // The eligibility check has no side effects. All fused paths then jump to
 // one fetch block inside Step, eliminating the per-successor EE stack frame.
+#if SNGSU_LOCAL_PIPELINE
 SNGSU_ALWAYS_INLINE Bool SNGSU::CanPairFetch(Int32 remaining, Uint32 retired, Int32 firstClocks, Int32 nextClocks) const
+#else
+SNGSU_ALWAYS_INLINE Bool SNGSU::CanPairFetch(Int32 remaining, Uint32 retired, Int32 firstClocks) const
+#endif
 {
     if (remaining <= firstClocks || firstClocks <= 0 ||
+#if SNGSU_LOCAL_PIPELINE
         nextClocks <= 0) return FALSE;
+#else
+        m_PipelineFetchClocks <= 0) return FALSE;
+#endif
 #if SNDBG_LOG
     if (retired == 2000000u) return FALSE;
 #endif
@@ -1327,11 +1383,75 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
         pipeline = m_Pipeline; pipelineClocks = m_PipelineFetchClocks;
     };
 #else
-    Uint8 &pipeline = m_Pipeline;
-    Int32 &pipelineClocks = m_PipelineFetchClocks;
+#define pipeline m_Pipeline
+#define pipelineClocks m_PipelineFetchClocks
     const auto publishPipeline = []() {};
     const auto reloadPipeline = []() {};
 #endif
+#if SNGSU_LOCAL_PREFIX && !SNDBG_DEEP
+    // Prefix state is private to the current slice. The packed local only
+    // contains the two register selectors and three latch bits. All event
+    // helpers and register writes are independent of these member bytes.
+    Uint32 prefix=m_Sreg|(m_Dreg<<4)|(m_bAlt1<<8)|(m_bAlt2<<9)|(m_bB<<10);
+    const auto source=[&]() -> Uint8 { return prefix&15; };
+    const auto dest=[&]() -> Uint8 { return (prefix>>4)&15; };
+    const auto alt1=[&]() { return (prefix&0x100)!=0; };
+    const auto alt2=[&]() { return (prefix&0x200)!=0; };
+    const auto with=[&]() { return (prefix&0x400)!=0; };
+    const auto setSource=[&](Uint8 n) { prefix=(prefix&~15u)|n; };
+    const auto setDest=[&](Uint8 n) { prefix=(prefix&~0xf0u)|(n<<4); };
+    const auto setWith=[&](Uint8 n) { prefix=(prefix&0x300u)|0x400u|n|(n<<4); };
+    const auto setAlt=[&](unsigned v) { prefix=(prefix&~0x400u)|(v<<8); };
+    const auto clearPrefix=[&]() { prefix=0; };
+    const auto publishDecoder=[&]() {
+        publishPipeline();
+        m_Sreg=source();m_Dreg=dest();m_bAlt1=alt1();m_bAlt2=alt2();m_bB=with();
+    };
+    const auto reloadDecoder=[&]() {
+        reloadPipeline();
+        prefix=m_Sreg|(m_Dreg<<4)|(m_bAlt1<<8)|(m_bAlt2<<9)|(m_bB<<10);
+    };
+#else
+#define source() m_Sreg
+#define dest() m_Dreg
+#define alt1() m_bAlt1
+#define alt2() m_bAlt2
+#define with() m_bB
+#define setSource(n) m_Sreg=(n)
+#define setDest(n) m_Dreg=(n)
+#define setWith(n) do { m_Sreg=(n);m_Dreg=(n);m_bB=TRUE; } while(0)
+#define setAlt(v) do { m_bB=FALSE;if((v)&1)m_bAlt1=TRUE;if((v)&2)m_bAlt2=TRUE; } while(0)
+#define clearPrefix() ResetPrefix()
+    const auto publishDecoder=publishPipeline;
+    const auto reloadDecoder=reloadPipeline;
+#endif
+#if SNGSU_LOCAL_ALU && !SNDBG_DEEP
+    Int32 zs=m_ZS;
+    Bool cy=m_bCY,ov=m_bOV;
+    const auto publishFlags=[&]() { m_ZS=zs;m_bCY=cy;m_bOV=ov; };
+    const auto reloadFlags=[&]() { zs=m_ZS;cy=m_bCY;ov=m_bOV; };
+#else
+    const auto publishFlags=[]() {};
+    const auto reloadFlags=[]() {};
+#endif
+#if SNGSU_LOCAL_ALU && !SNDBG_DEEP
+    const auto setWordZS=[&](Uint16 v) { zs=(Int16)v; };
+    const auto setSpecialZS=[&](Bool zero,Bool sign) {
+        zs=(sign?(-2147483647-1):0)|(zero?0:1);
+    };
+    const auto signFlag=[&]() { return zs<0; };
+    const auto zeroFlag=[&]() { return (Uint16)zs==0; };
+#else
+#define zs m_ZS
+#define cy m_bCY
+#define ov m_bOV
+#define setWordZS(v) SetZSfromWord(v)
+#define setSpecialZS(z,s) WriteZS(z,s)
+#define signFlag() FlagS()
+#define zeroFlag() FlagZ()
+#endif
+    const auto publishState=[&]() { publishDecoder();publishFlags(); };
+    const auto reloadState=[&]() { reloadDecoder();reloadFlags(); };
 #if SNDBG_DEEP
     ++m_Profile.opcode[pipeline];
     GSU_PROFILE(GSUOpStage(pipeline));
@@ -1362,7 +1482,7 @@ fetch_normal:
     // remain running: an instruction quota is not a hardware STOP or IRQ.
     // Keep the one-shot diagnostic without changing architectural state.
     if (__builtin_expect(++retired == 2000001, 0)) {
-        publishPipeline();
+        publishState();
         ReportWatchdog();
     }
 #endif
@@ -1420,202 +1540,202 @@ fetch_normal:
     case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
     case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: // TO Rn / MOVE
     {
-        if (!m_bB) { m_Dreg = n; goto prefix_retire; }
-        else       { WriteRegister(n, m_R[m_Sreg]); } // MOVE (B): Rn = Rsreg
+        if (!with()) { setDest(n); goto prefix_retire; }
+        else       { WriteRegister(n, m_R[source()]); } // MOVE (B): Rn = Rsreg
     }
         break;
     case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
     case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: // WITH Rn (Sreg=Dreg=n, B=1)
     {
-        m_Sreg = n; m_Dreg = n; m_bB = TRUE;
+        setWith(n);
         goto prefix_retire;
     }
         break;
     case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
     case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD: case 0xBE: case 0xBF: // FROM Rn / MOVES
     {
-        if (!m_bB) { m_Sreg = n; goto prefix_retire; }
+        if (!with()) { setSource(n); goto prefix_retire; }
         else
         {
             Uint16 res = m_R[n];
-            WriteRegister(m_Dreg, res);
-            m_bOV = (res & 0x0080) != 0;
-            SetZSfromWord(res);
+            WriteRegister(dest(), res);
+            ov = (res & 0x0080) != 0;
+            setWordZS(res);
         } // MOVES
     }
         break;
     case 0x3D:
     {
-        m_bB = FALSE; m_bAlt1 = TRUE;
+        setAlt(1);
         goto prefix_retire;
     }   // ALT1
         break;
     case 0x3E:
-    { m_bB = FALSE; m_bAlt2 = TRUE; goto prefix_retire; }   // ALT2
+    { setAlt(2); goto prefix_retire; }   // ALT2
         break;
     case 0x3F:
-    { m_bB = FALSE; m_bAlt1 = TRUE; m_bAlt2 = TRUE; goto prefix_retire; } // ALT3
+    { setAlt(3); goto prefix_retire; } // ALT3
         break;
     case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
     case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F: // ADD / ADC / ADD#imm / ADC#imm
     {
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         Uint32 a = sr;
-        Uint32 b = m_bAlt2 ? (Uint32)n : (Uint32)m_R[n];
-        Uint32 cin = m_bAlt1 ? (m_bCY ? 1u : 0u) : 0u;   // ALT1 => ADC
+        Uint32 b = alt2() ? (Uint32)n : (Uint32)m_R[n];
+        Uint32 cin = alt1() ? (cy ? 1u : 0u) : 0u;   // ALT1 => ADC
         Uint32 r = a + b + cin;
-        m_bCY = (r > 0xFFFF);
-        m_bOV = ((~(a ^ b)) & (a ^ r) & 0x8000) != 0;
-        Uint16 res = (Uint16)r; SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        cy = (r > 0xFFFF);
+        ov = ((~(a ^ b)) & (a ^ r) & 0x8000) != 0;
+        Uint16 res = (Uint16)r; setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: case 0x67:
     case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D: case 0x6E: case 0x6F: // SUB / SBC / SUB#imm / CMP
     {
-        const Uint16 sr = m_R[m_Sreg];
-        Bool bCmp = (m_bAlt1 && m_bAlt2);
+        const Uint16 sr = m_R[source()];
+        Bool bCmp = (alt1() && alt2());
         Uint32 a = sr;
-        Uint32 b = (m_bAlt2 && !m_bAlt1) ? (Uint32)n : (Uint32)m_R[n];
-        Uint32 cin = (m_bAlt1 && !m_bAlt2) ? (m_bCY ? 1u : 0u) : 1u;  // ALT1 => SBC
+        Uint32 b = (alt2() && !alt1()) ? (Uint32)n : (Uint32)m_R[n];
+        Uint32 cin = (alt1() && !alt2()) ? (cy ? 1u : 0u) : 1u;  // ALT1 => SBC
         Uint32 r = a + ((~b) & 0xFFFF) + cin;
-        m_bCY = (r > 0xFFFF);
-        m_bOV = ((a ^ b) & (a ^ r) & 0x8000) != 0;
-        Uint16 res = (Uint16)r; SetZSfromWord(res);
-        if (!bCmp) WriteRegister(m_Dreg, res);
+        cy = (r > 0xFFFF);
+        ov = ((a ^ b) & (a ^ r) & 0x8000) != 0;
+        Uint16 res = (Uint16)r; setWordZS(res);
+        if (!bCmp) WriteRegister(dest(), res);
     }
         break;
     case 0x70: // MERGE
     {
         Uint16 res = (Uint16)((m_R[7] & 0xFF00) | ((m_R[8] >> 8) & 0x00FF));
-        m_bOV = (res & 0xC0C0) != 0;
-        m_bCY = (res & 0xE0E0) != 0;
-        WriteZS((res & 0xF0F0) != 0, (res & 0x8080) != 0);
-        WriteRegister(m_Dreg, res);
+        ov = (res & 0xC0C0) != 0;
+        cy = (res & 0xE0E0) != 0;
+        setSpecialZS((res & 0xF0F0) != 0, (res & 0x8080) != 0);
+        WriteRegister(dest(), res);
     }
         break;
     case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77: case 0x78:
     case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F: // AND / BIC / AND#imm / BIC#imm
     {
-        const Uint16 sr = m_R[m_Sreg];
-        Uint16 b = m_bAlt2 ? (Uint16)n : m_R[n];
-        if (m_bAlt1) b = (Uint16)~b;          // ALT1 => BIC (AND NOT)
+        const Uint16 sr = m_R[source()];
+        Uint16 b = alt2() ? (Uint16)n : m_R[n];
+        if (alt1()) b = (Uint16)~b;          // ALT1 => BIC (AND NOT)
         Uint16 res = (Uint16)(sr & b);
-        SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0xC0: // HIB (high byte -> low)
     {
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         Uint16 res = (Uint16)(sr >> 8);
-        m_ZS = (Int8)res;
-        WriteRegister(m_Dreg, res);
+        zs = (Int8)res;
+        WriteRegister(dest(), res);
     }
         break;
     case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xC5: case 0xC6: case 0xC7: case 0xC8:
     case 0xC9: case 0xCA: case 0xCB: case 0xCC: case 0xCD: case 0xCE: case 0xCF: // OR / XOR / OR#imm / XOR#imm
     {
-        const Uint16 sr = m_R[m_Sreg];
-        Uint16 b = m_bAlt2 ? (Uint16)n : m_R[n];
-        Uint16 res = m_bAlt1 ? (Uint16)(sr ^ b) : (Uint16)(sr | b);
-        SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        const Uint16 sr = m_R[source()];
+        Uint16 b = alt2() ? (Uint16)n : m_R[n];
+        Uint16 res = alt1() ? (Uint16)(sr ^ b) : (Uint16)(sr | b);
+        setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x4F: // NOT
     {
-        const Uint16 sr = m_R[m_Sreg];
-        Uint16 res = (Uint16)~sr; SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        const Uint16 sr = m_R[source()];
+        Uint16 res = (Uint16)~sr; setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x4C: // PLOT / RPIX (ALT1)
     {
         m_LastStepClocks = instructionClocks;
-        if (m_bAlt1) { Uint16 px = Rpix(); SetZSfromWord(px); WriteRegister(m_Dreg, px); }
+        if (alt1()) { Uint16 px = Rpix(); setWordZS(px); WriteRegister(dest(), px); }
         else         { Plot(); }
         instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x4E: // COLOR / CMODE (ALT1)
     {
-        const Uint16 sr = m_R[m_Sreg];
-        if (m_bAlt1) m_POR = (Uint8)(sr & 0x1F);     // CMODE: por = Rs & 1Fh
+        const Uint16 sr = m_R[source()];
+        if (alt1()) m_POR = (Uint8)(sr & 0x1F);     // CMODE: por = Rs & 1Fh
         else         ColorWrite((Uint8)(sr & 0xFF)); // COLOR: color = Rs
     }
         break;
     case 0xEF: // GETB / GETBH / GETBL / GETBS
     {
         m_LastStepClocks = instructionClocks;
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         Uint8 byte;
         if (!m_bRomRead && !m_RomBufValid) UpdateRomBuffer();
         SyncRomBuffer();
         byte = m_RomBuffer;
-        if (m_bAlt1 && m_bAlt2)               // GETBS (3F): sign-expand
-            WriteRegister(m_Dreg, (Uint16)(Int16)(Int8)byte);
-        else if (m_bAlt1)                     // GETBH (3D): hi=byte, lo unchanged
-            WriteRegister(m_Dreg, (Uint16)((sr & 0x00FF) | (byte << 8)));
-        else if (m_bAlt2)                     // GETBL (3E): lo=byte, hi unchanged
-            WriteRegister(m_Dreg, (Uint16)((sr & 0xFF00) | byte));
+        if (alt1() && alt2())               // GETBS (3F): sign-expand
+            WriteRegister(dest(), (Uint16)(Int16)(Int8)byte);
+        else if (alt1())                     // GETBH (3D): hi=byte, lo unchanged
+            WriteRegister(dest(), (Uint16)((sr & 0x00FF) | (byte << 8)));
+        else if (alt2())                     // GETBL (3E): lo=byte, hi unchanged
+            WriteRegister(dest(), (Uint16)((sr & 0xFF00) | byte));
         else                                  // GETB: zero-expand
-            WriteRegister(m_Dreg, (Uint16)byte);
+            WriteRegister(dest(), (Uint16)byte);
         instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x03: // LSR
     {
-        const Uint16 sr = m_R[m_Sreg];
-        m_bCY = (sr & 1) != 0;
-        Uint16 res = (Uint16)(sr >> 1); SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        const Uint16 sr = m_R[source()];
+        cy = (sr & 1) != 0;
+        Uint16 res = (Uint16)(sr >> 1); setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x04: // ROL
     {
-        const Uint16 sr = m_R[m_Sreg];
-        Uint16 res = (Uint16)((sr << 1) | (m_bCY ? 1 : 0));
-        m_bCY = (sr & 0x8000) != 0; SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        const Uint16 sr = m_R[source()];
+        Uint16 res = (Uint16)((sr << 1) | (cy ? 1 : 0));
+        cy = (sr & 0x8000) != 0; setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x96: // ASR / DIV2 (ALT1)
     {
-        const Uint16 sr = m_R[m_Sreg];
-        m_bCY = (sr & 1) != 0;
+        const Uint16 sr = m_R[source()];
+        cy = (sr & 1) != 0;
         Uint16 res = (Uint16)(((Int16)sr) >> 1);
-        if (m_bAlt1 && sr == 0xFFFF) res = 0;  // DIV2 arredonda p/ zero
-        SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        if (alt1() && sr == 0xFFFF) res = 0;  // DIV2 arredonda p/ zero
+        setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x97: // ROR
     {
-        const Uint16 sr = m_R[m_Sreg];
-        Uint16 res = (Uint16)((m_bCY ? 0x8000 : 0) | (sr >> 1));
-        m_bCY = (sr & 1) != 0; SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        const Uint16 sr = m_R[source()];
+        Uint16 res = (Uint16)((cy ? 0x8000 : 0) | (sr >> 1));
+        cy = (sr & 1) != 0; setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x4D: // SWAP (troca bytes)
     {
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         Uint16 res = (Uint16)((sr >> 8) | (sr << 8));
-        SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x95: // SEX (sign-extend byte)
     {
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         Uint16 res = (Uint16)(Int16)(Int8)(sr & 0xFF);
-        SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0x9E: // LOB (low byte)
     {
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         Uint16 res = (Uint16)(sr & 0x00FF);
-        m_ZS = (Int8)res;
-        WriteRegister(m_Dreg, res);
+        zs = (Int8)res;
+        WriteRegister(dest(), res);
     }
         break;
     case 0x9F: // FMULT / LMULT (ALT1)
     {
         m_LastStepClocks = instructionClocks;
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         // Produto com sinal de Sreg x R6 (32 bits).  FMULT: 16 bits altos ->
         // destino, CY = bit15 do produto.  LMULT (ALT1): alem disso, 16 bits
         // baixos -> R4 antes de escrever o destino (inclusive se Dreg=R4).
@@ -1623,44 +1743,44 @@ fetch_normal:
         Int32  p  = (Int32)(Int16)sr * (Int32)(Int16)m_R[6];
         Uint32 up = (Uint32)p;
         Uint16 hi = (Uint16)(up >> 16);
-        if (m_bAlt1) m_R[4] = (Uint16)(up & 0xFFFF);   // LMULT: low 16 -> R4
-        WriteRegister(m_Dreg, hi);
-        SetZSfromWord(hi);
-        m_bCY = ((up >> 15) & 1) != 0;                 // CY = bit15 do produto
+        if (alt1()) m_R[4] = (Uint16)(up & 0xFFFF);   // LMULT: low 16 -> R4
+        WriteRegister(dest(), hi);
+        setWordZS(hi);
+        cy = ((up >> 15) & 1) != 0;                 // CY = bit15 do produto
         instructionClocks = m_LastStepClocks;
     }
         break;
     case 0x80: case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
     case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8C: case 0x8D: case 0x8E: case 0x8F: // MULT / UMULT / +#imm (low 16)
     {
-        const Uint16 sr = m_R[m_Sreg];
+        const Uint16 sr = m_R[source()];
         if (!(m_CFGR & 0x20))
         {
             instructionClocks += cacheClocks;
             AdvanceFetchEvents(cacheClocks);
         }
         Int32 r;
-        if (m_bAlt1) {                        // UMULT (sem sinal)
-            Uint32 b = m_bAlt2 ? (Uint32)n : (Uint32)(Uint8)m_R[n];
+        if (alt1()) {                        // UMULT (sem sinal)
+            Uint32 b = alt2() ? (Uint32)n : (Uint32)(Uint8)m_R[n];
             r = (Int32)((Uint32)(Uint8)sr * b);
         } else {                              // MULT (com sinal)
-            Int32 b = m_bAlt2 ? (Int32)n : (Int32)(Int8)m_R[n];
+            Int32 b = alt2() ? (Int32)n : (Int32)(Int8)m_R[n];
             r = (Int32)(Int8)sr * b;
         }
-        Uint16 res = (Uint16)r; SetZSfromWord(res); WriteRegister(m_Dreg, res);
+        Uint16 res = (Uint16)r; setWordZS(res); WriteRegister(dest(), res);
     }
         break;
     case 0xD1: // INC R1
     {
         const Uint16 value = (Uint16)(m_R[1] + 1);
         m_R[1] = value;
-        SetZSfromWord(value);
+        setWordZS(value);
     }
         break;
     case 0xD0: case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xD7:
     case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: // INC Rn
     {
-        Uint16 res = (Uint16)(m_R[n] + 1); SetZSfromWord(res);
+        Uint16 res = (Uint16)(m_R[n] + 1); setWordZS(res);
         m_R[n] = res;
         if (n == 14) UpdateRomBuffer();
     }
@@ -1668,7 +1788,7 @@ fetch_normal:
     case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: case 0xE6: case 0xE7:
     case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0xEC: case 0xED: case 0xEE: // DEC Rn
     {
-        Uint16 res = (Uint16)(m_R[n] - 1); SetZSfromWord(res);
+        Uint16 res = (Uint16)(m_R[n] - 1); setWordZS(res);
         m_R[n] = res;
         if (n == 14) UpdateRomBuffer();
     }
@@ -1677,16 +1797,16 @@ fetch_normal:
     case 0xA8: case 0xA9: case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF: // IBT Rn,#imm8 / LMS / SMS
     {
         m_LastStepClocks = instructionClocks;
-        if (m_bAlt1) {                        // LMS Rn,(yy): Rn = word[ramb:kk*2]
-            Uint16 addr = (Uint16)(Pipe(cacheClocks, pipeline, pipelineClocks) * 2);
+        if (alt1()) {                        // LMS Rn,(yy): Rn = word[ramb:kk*2]
+            Uint16 addr = (Uint16)(Pipe(cacheClocks GSU_PIPE_ARGS) * 2);
             Uint16 v = RamLoadTimed<false>(addr, 2 * (cacheClocks + 4));
             m_LastRamAddr = addr;
             WriteRegister(n, v);
-        } else if (m_bAlt2) {                 // SMS (yy),Rn: word[ramb:kk*2] = Rn
-            Uint16 addr = (Uint16)(Pipe(cacheClocks, pipeline, pipelineClocks) * 2);
+        } else if (alt2()) {                 // SMS (yy),Rn: word[ramb:kk*2] = Rn
+            Uint16 addr = (Uint16)(Pipe(cacheClocks GSU_PIPE_ARGS) * 2);
             RamWriteWord(addr, m_R[n]); m_LastRamAddr = addr;
         } else {                              // IBT Rn,#imm8 (sign-extend)
-            Uint8 imm = Pipe(cacheClocks, pipeline, pipelineClocks);
+            Uint8 imm = Pipe(cacheClocks GSU_PIPE_ARGS);
             WriteRegister(n, (Uint16)(Int16)(Int8)imm);
         }
         instructionClocks = m_LastStepClocks;
@@ -1696,16 +1816,16 @@ fetch_normal:
     case 0xF8: case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD: case 0xFE: case 0xFF: // IWT Rn,#imm16 / LM / SM
     {
         m_LastStepClocks = instructionClocks;
-        if (m_bAlt1) {                        // LM Rn,(hilo)
-            Uint16 addr = PipeWord(cacheClocks, pipeline, pipelineClocks);
+        if (alt1()) {                        // LM Rn,(hilo)
+            Uint16 addr = PipeWord(cacheClocks GSU_PIPE_ARGS);
             Uint16 v = RamLoadTimed<false>(addr, 2 * (cacheClocks + 4));
             m_LastRamAddr = addr;
             WriteRegister(n, v);
-        } else if (m_bAlt2) {                 // SM (hilo),Rn
-            Uint16 addr = PipeWord(cacheClocks, pipeline, pipelineClocks);
+        } else if (alt2()) {                 // SM (hilo),Rn
+            Uint16 addr = PipeWord(cacheClocks GSU_PIPE_ARGS);
             RamWriteWord(addr, m_R[n]); m_LastRamAddr = addr;
         } else {                              // IWT Rn,#imm16
-            Uint16 value = PipeWord(cacheClocks, pipeline, pipelineClocks);
+            Uint16 value = PipeWord(cacheClocks GSU_PIPE_ARGS);
             WriteRegister(n, value);
         }
         instructionClocks = m_LastStepClocks;
@@ -1715,20 +1835,20 @@ fetch_normal:
     // jump table after fetching the displacement. Pipe cannot change ALU
     // flags, so evaluating the condition before the fetch is equivalent.
     case 0x05: take = TRUE;               goto branch;
-    case 0x06: take = (FlagS() == m_bOV);    goto branch;
-    case 0x07: take = (FlagS() != m_bOV);    goto branch;
-    case 0x08: take = !FlagZ();              goto branch;
-    case 0x09: take =  FlagZ();              goto branch;
-    case 0x0A: take = !FlagS();              goto branch;
-    case 0x0B: take =  FlagS();              goto branch;
-    case 0x0C: take = !m_bCY;             goto branch;
-    case 0x0D: take =  m_bCY;             goto branch;
-    case 0x0E: take = !m_bOV;             goto branch;
-    case 0x0F: take =  m_bOV;
+    case 0x06: take = (signFlag() == ov);    goto branch;
+    case 0x07: take = (signFlag() != ov);    goto branch;
+    case 0x08: take = !zeroFlag();              goto branch;
+    case 0x09: take =  zeroFlag();              goto branch;
+    case 0x0A: take = !signFlag();              goto branch;
+    case 0x0B: take =  signFlag();              goto branch;
+    case 0x0C: take = !cy;             goto branch;
+    case 0x0D: take =  cy;             goto branch;
+    case 0x0E: take = !ov;             goto branch;
+    case 0x0F: take =  ov;
     branch:
     {
         m_LastStepClocks = instructionClocks;
-        const Int8 disp = (Int8)Pipe(cacheClocks, pipeline, pipelineClocks);
+        const Int8 disp = (Int8)Pipe(cacheClocks GSU_PIPE_ARGS);
         instructionClocks = m_LastStepClocks;
 #if SNDBG_DEEP
         m_Diag.Branches++;
@@ -1741,7 +1861,7 @@ fetch_normal:
     case 0x3C: // LOOP (delay slot)
     {
         m_R[12] = (Uint16)(m_R[12] - 1);
-        SetZSfromWord(m_R[12]);
+        setWordZS(m_R[12]);
         if (m_R[12] != 0) m_R[15] = (Uint16)(m_R[13] - 1);
 #if SNDBG_DEEP
         m_Diag.Branches++;
@@ -1773,17 +1893,17 @@ fetch_normal:
                     // Publish exactly the state after LOOP, before the
                     // slot fetch. The existing kernels own all subsequent
                     // events, clocks, clipping and terminal branch guards.
-                    ResetPrefix();
+                    clearPrefix();
                     ++m_R[15];
                     m_LastStepClocks = instructionClocks;
 #if SNDBG_LOG
                     m_Runaway = retired;
 #endif
                     const Int32 budget = remaining - instructionClocks;
-                    publishPipeline();
+                    publishState();
                     const Int32 tail = store ? RunExactStoreKernel(budget, 3, cacheClocks)
                         : RunExactPlotKernel(budget, cacheClocks, TRUE);
-                    reloadPipeline();
+                    reloadState();
 #if SNDBG_LOG
                     retired = m_Runaway;
 #endif
@@ -1797,7 +1917,7 @@ fetch_normal:
                         remaining = tail + m_LastStepClocks;
                     }
                     // A refused kernel still retired LOOP normally.
-                    publishPipeline();
+                    publishState();
                     return TRUE;
                 }
             }
@@ -1806,11 +1926,15 @@ fetch_normal:
         // Execute INC in the delay slot, fetching from the resolved target
         // (or the fall-through address) before incrementing R1.
         if ((pipeline == 0xd1 || pipeline == 0x4c || pipeline == 0x01) &&
-            CanPairFetch(remaining, retired, instructionClocks, pipelineClocks))
+            CanPairFetch(remaining, retired, instructionClocks
+#if SNGSU_LOCAL_PIPELINE
+                , pipelineClocks
+#endif
+            ))
         {
             goto pair_fetch;
         }
-        ResetPrefix();
+        clearPrefix();
         goto retire_flow;
     }
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
@@ -1818,8 +1942,8 @@ fetch_normal:
     {
         m_LastStepClocks = instructionClocks;
         Uint16 addr = m_R[n];
-        if (m_bAlt1) RamBufferWrite(RamLinear(addr), (Uint8)(m_R[m_Sreg] & 0xFF)); // STB
-        else RamWriteWord(addr, m_R[m_Sreg]); // STW
+        if (alt1()) RamBufferWrite(RamLinear(addr), (Uint8)(m_R[source()] & 0xFF)); // STB
+        else RamWriteWord(addr, m_R[source()]); // STW
         m_LastRamAddr = addr;
         instructionClocks = m_LastStepClocks;
     }
@@ -1830,8 +1954,8 @@ fetch_normal:
         m_LastStepClocks = instructionClocks;
         Uint16 addr = m_R[n];
         const Int32 latency = cacheClocks + 4;
-        if (m_bAlt1) WriteRegister(m_Dreg, RamLoadTimed<true>(addr, latency)); // LDB
-        else WriteRegister(m_Dreg, RamLoadTimed<false>(addr, 2 * latency)); // LDW
+        if (alt1()) WriteRegister(dest(), RamLoadTimed<true>(addr, latency)); // LDB
+        else WriteRegister(dest(), RamLoadTimed<false>(addr, 2 * latency)); // LDW
         m_LastRamAddr = addr;
         instructionClocks = m_LastStepClocks;
     }
@@ -1839,7 +1963,7 @@ fetch_normal:
     case 0x90: // SBK (escreve no ultimo end. RAM)
     {
         m_LastStepClocks = instructionClocks;
-        RamWriteWord(m_LastRamAddr, m_R[m_Sreg]);
+        RamWriteWord(m_LastRamAddr, m_R[source()]);
         instructionClocks = m_LastStepClocks;
     }
         break;
@@ -1853,10 +1977,10 @@ fetch_normal:
 #if SNDBG_DEEP
         m_Diag.Jumps++;
 #endif
-        if (m_bAlt1) {                         // LJMP: R15=Rsreg, PBR=Rn
+        if (alt1()) {                         // LJMP: R15=Rsreg, PBR=Rn
             m_PBR = (Uint8)(m_R[n] & 0x7F);
             BindProgramBank();
-            m_R[15] = m_R[m_Sreg];
+            m_R[15] = m_R[source()];
             m_CBR = (Uint16)(m_R[15] & 0xFFF0);
             FlushCodeCache();
 #if SNGSU_HOT_FETCH && !SNDBG_DEEP
@@ -1866,20 +1990,20 @@ fetch_normal:
             m_R[15] = m_R[n];
         }
         --m_R[15]; // bias for the single retirement increment
-        ResetPrefix();
+        clearPrefix();
         goto retire_flow;
     }
     case 0xDF: // GETC / RAMB / ROMB
     {
         m_LastStepClocks = instructionClocks;
-        if (m_bAlt1 && m_bAlt2)
+        if (alt1() && alt2())
         {
             SyncRomBuffer();
-            m_ROMBR = (Uint8)(m_R[m_Sreg] & 0x7F);  // ROMB
+            m_ROMBR = (Uint8)(m_R[source()] & 0x7F);  // ROMB
         }
-        else if (m_bAlt2) {     // RAMB: espera a escrita antes de trocar de banco
+        else if (alt2()) {     // RAMB: espera a escrita antes de trocar de banco
             SyncRamBuffer();
-            m_RAMBR = (Uint8)(m_R[m_Sreg] & 0x01);
+            m_RAMBR = (Uint8)(m_R[source()] & 0x01);
         }
         else
         {
@@ -1914,18 +2038,18 @@ fetch_normal:
         if (!(m_CFGR & 0x80)) m_bIrq = TRUE;
         m_POR = 0;
         pipeline = 0x01;                    // proxima partida inicia por NOP
-        ResetPrefix();
+        clearPrefix();
         m_R[15]++;
         m_LastStepClocks = instructionClocks;
-        publishPipeline();
+        publishState();
         return FALSE; // STOP is the only opcode that clears GO
     }
     case 0x01: // NOP
-        ResetPrefix();
+        clearPrefix();
         goto prefix_retire;
     }
 
-    ResetPrefix();
+    clearPrefix();
     goto retire_pc;
 // Prefixes now share the ordinary retirement path. The non-deep decoder
 // already stays inside Step across successive instructions; a second
@@ -1964,16 +2088,16 @@ pair_fetch:
         {
             const Uint16 value = (Uint16)(m_R[1] + 1);
             m_R[1] = value;
-            SetZSfromWord(value);
+            setWordZS(value);
         }
         else if (op == 0x4c)
         {
-            ResetPrefix();
+            clearPrefix();
             m_LastStepClocks = instructionClocks;
             Plot();
             instructionClocks = m_LastStepClocks;
         }
-        ResetPrefix(); // LOOP/delay-slot path does not chain another pair
+        clearPrefix(); // LOOP/delay-slot path does not chain another pair
         goto retire_flow;
     }
 retire_flow:
@@ -1998,7 +2122,7 @@ retire_flow:
             if(hot) {
                 ++m_R[15];
                 m_LastStepClocks = instructionClocks;
-                publishPipeline();
+                publishState();
                 return TRUE;
             }
         }
@@ -2021,9 +2145,32 @@ retire_pc:
     }
 #endif
     m_LastStepClocks = instructionClocks;
-    publishPipeline();
+    publishState();
     return TRUE;
 }
+
+// Shared decoder body above; with options disabled these names expand
+// directly to the original architectural member access and helper ABI.
+#undef pipeline
+#undef pipelineClocks
+#undef GSU_PIPE_ARGS
+#undef source
+#undef dest
+#undef alt1
+#undef alt2
+#undef with
+#undef setSource
+#undef setDest
+#undef setWith
+#undef setAlt
+#undef clearPrefix
+#undef zs
+#undef cy
+#undef ov
+#undef setWordZS
+#undef setSpecialZS
+#undef signFlag
+#undef zeroFlag
 
 void SNGSU::Run(Int32 nInstructions)
 {
@@ -3180,6 +3327,60 @@ static __attribute__((noinline)) bool NativeSelfTest()
     }
     return true;
 }
+// Compile the second half directly from the same already-valid cache
+// window. This avoids a second cache-entry lookup/validation, including
+// the case where the successor has never been separately admitted.
+// chainSlot==0xffff denotes an embedded trace; chainTargetOffset is
+// packed successor metadata (next, prefix, count, last), not a pointer.
+static __attribute__((noinline)) bool CompileDirectTrace(JitEntry &e,const Plan &a,
+        const Uint8 *bytes,unsigned clock,Layout layout)
+{
+    const JitKey &k=e.key;
+    if(!SNGSU_JIT_DIRECT_TRACE || a.flow<6 || a.flow>15 || a.usesRom || a.usesPlot ||
+       a.writesR14 || k.fetch!=clock || a.count+3>MaxOps || k.budget<=a.cost ||
+       jitChainUsed+MaxWords>JitChainWords)return false;
+    Plan best={};unsigned bestOffset=0;
+    const unsigned targets[]={a.pc,a.target};
+    for(unsigned target:targets) {
+        const unsigned off=(Uint16)(target-k.pc);
+        if(off>=k.available)continue;
+        Plan b;
+        if(!Decode(b,a.next,bytes+off,k.available-off,(Uint16)target,a.end,
+            k.fetch,k.fetch,k.budget-a.cost,clock,k.fast,k.ready&1,false,k.ready&4,
+            MaxOps-a.count,a.pendingEnd,false) || b.usesRom || b.usesPlot || b.writesR14 ||
+            b.last>255 || b.count<5)continue;
+        if(b.count>best.count){best=b;bestOffset=off;}
+    }
+    if(!best.count)return false;
+    Plan joined=a;
+    memcpy(joined.ops+joined.count,best.ops,best.count*sizeof(Op));
+    joined.count+=best.count;joined.cost+=best.cost;joined.last=best.last;
+    joined.end=best.end;joined.next=best.next;joined.pc=best.pc;
+    joined.flow=best.flow;joined.target=best.target;
+    joined.usesRam|=best.usesRam;joined.writesRam|=best.writesRam;
+    joined.pendingEnd=best.pendingEnd;
+    Compiler assembler(layout);
+    if(!assembler.finish(joined,clock+4,false,&a,(Uint16)(k.pc+bestOffset)))return false;
+    const unsigned aligned=(assembler.size+15u)&~15u;
+    if(jitChainUsed+aligned>JitChainWords)return false;
+    Uint32 *code=jitChainArena+jitChainUsed;
+    memcpy(code,assembler.code,assembler.size*4);
+#if !SNGSU_JIT_TEST
+    SyncDCache(code,code+assembler.size); // base leaf publication flushes I-cache
+#endif
+    e.chainOffset=jitChainUsed;jitChainUsed+=aligned;
+    e.chainWords=assembler.size;e.chainCost=joined.cost;
+    const unsigned prefix=best.end.s|(best.end.d<<4)|(best.end.a1<<8)|(best.end.a2<<9)|(best.end.b<<10);
+    e.chainTargetOffset=best.next|(prefix<<8)|(unsigned(best.count)<<19)|(unsigned(best.last)<<24);
+    e.chainProbe=joined.usesRam?1:0;
+    e.chainSlot=0xffff;
+    // All byte proofs now cover both parts of the direct trace, including
+    // the delay-slot byte. Cold and hot paths validate this full span.
+    const unsigned length=bestOffset+best.bytes;
+    if(length>e.bytes)e.bytes=(Uint8)length;
+    return true;
+}
+
 // Cold compiler: keep its IR and emitter stack out of the hot lookup.
 static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *bytes,
     unsigned clock,Layout layout)
@@ -3231,6 +3432,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
             (((key.prefix>>8)&1)<<16)|(((key.prefix>>9)&1)<<24);
         e->end=plan.end;e->cost=plan.cost;e->last=plan.last;
         e->requirements=(plan.usesRam?1:0)|(plan.usesRom?2:0)|(plan.writesRam?4:0)|(plan.usesPlot?8:0)|(plan.writesR14?16:0);e->count=plan.count;e->bytes=plan.bytes;e->next=plan.next;e->words=assembler.size;
+        if(SNGSU_JIT_DIRECT_TRACE && !repeat)CompileDirectTrace(*e,plan,bytes,clock,layout);
         memcpy(e->guest,bytes,e->bytes);
         memcpy(code,assembler.code,e->words*4);
 #if !SNGSU_JIT_TEST
@@ -3254,7 +3456,7 @@ static bool ReconstructPlan(Plan &p,const JitEntry &e)
         (Uint8)((k.prefix>>8)&1),(Uint8)((k.prefix>>9)&1),(Uint8)((k.prefix>>10)&1)};
     if(!Decode(p,k.op,e.guest,e.bytes,k.pc,pre,k.initial,k.fetch,k.budget,k.fetch,k.fast,
         k.ready&1,k.ready&2,k.ready&4,e.count,k.delay,k.ready&8))return false;
-    return p.count==e.count && p.bytes==e.bytes && p.cost==e.cost && p.last==e.last &&
+    return p.count==e.count && (e.chainSlot==0xffff?p.bytes<=e.bytes:p.bytes==e.bytes) && p.cost==e.cost && p.last==e.last &&
         p.next==e.next && p.pendingEnd==e.pendingEnd && !memcmp(&p.end,&e.end,sizeof(Prefix)) &&
         (e.staticExit==2 ? (p.flow>=6 && p.flow<=0x0f && p.target==e.otherNextPc) :
             (!p.writesR14 && (p.flow==0 || p.flow==5))==bool(e.staticExit)) &&
@@ -3399,10 +3601,60 @@ __attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remainin
     return remaining-(completed?a.chainCost:a.cost);
 }
 
+// Unlike separately linked leaves, the direct trace uses the existing
+// entry's expanded validated byte window. No successor hint is needed.
+SNGSU_ALWAYS_INLINE Int32 SNGSU::TryDirectTrace(void *entry,Int32 remaining,Uint32 &retired)
+{
+    JitEntry &e=*static_cast<JitEntry *>(entry);
+    if(remaining<e.chainCost || e.cacheOff==0xffff || m_RomDelay ||
+       m_RamDelay!=e.key.delay || (e.key.delay && !m_RamBufValid) ||
+       (e.chainProbe&0x80) || ((e.chainProbe&1) && (!m_pRamFast || !m_uRamMask ||
+       (reinterpret_cast<uintptr_t>(m_pRamFast)&1))))return remaining;
+    const unsigned meta=e.chainTargetOffset;
+    const unsigned both=e.count+((meta>>19)&31);
+#if SNDBG_LOG
+    if((retired<=2000000u && both>2000000u-retired) || both>0xffffffffu-retired)return remaining;
+#endif
+#if SNGSU_JIT_TEST
+    const Uint32 result=ExecuteWords(jitChainArena+e.chainOffset,e.chainWords,this,sizeof(*this),m_pRamFast,m_uRamSize,1);
+#else
+    typedef Uint32 (*Leaf)(SNGSU *,Uint8 *,unsigned);
+    const Uint32 result=reinterpret_cast<Leaf>(jitChainArena+e.chainOffset)(this,m_pRamFast,1);
+#endif
+    const bool completed=result!=0;
+    if(completed) {
+        m_Pipeline=(Uint8)meta;m_LastStepClocks=meta>>24;
+        m_Sreg=(meta>>8)&15;m_Dreg=(meta>>12)&15;
+        m_bAlt1=(meta>>16)&1;m_bAlt2=(meta>>17)&1;m_bB=(meta>>18)&1;
+        // Gradually forgive incorrect path predictions.
+        if(e.chainProbe>=2)e.chainProbe-=2;
+    } else {
+        m_Pipeline=e.next;m_LastStepClocks=e.last;
+        memcpy((Uint8 *)this+offsetof(SNGSU,m_Sreg),&e.end,sizeof(Uint32));m_bB=e.end.b;
+        // After 32 net wrong-path outcomes, keep the original leaf rather
+        // than repeatedly paying for an unprofitable guard. Cache reset
+        // clears this host-only preference.
+        e.chainProbe+=4;
+    }
+    m_PipelineFetchClocks=e.key.fetch;
+#if SNDBG_LOG
+    const unsigned count=completed?both:e.count;
+    retired+=count;m_JitRetired+=count;++m_JitRuns;
+    if(completed){++m_JitChainRuns;m_JitChainRetired+=count;++m_JitDirectRuns;}
+    else {++m_JitChainSideExits;++m_JitDirectSideExits;}
+    if(e.chainProbe&1)++m_JitRamRuns;
+    if(e.key.delay)++m_JitPendingRuns;
+#endif
+    return remaining-(completed?e.chainCost:e.cost);
+}
+
 SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired)
 {
     JitEntry &e=*static_cast<JitEntry *>(entry);
-    if(e.staticExit && !e.repeat && !(e.requirements&26) && e.cacheOff!=0xffff &&
+    if(SNGSU_JIT_DIRECT_TRACE && e.chainSlot==0xffff) {
+        const Int32 next=TryDirectTrace(&e,remaining,retired);
+        if(next!=remaining)return next;
+    } else if(e.staticExit && !e.repeat && !(e.requirements&26) && e.cacheOff!=0xffff &&
        jitValidationActive && remaining>=e.cost+(e.chainSlot?e.chainCost-e.cost:16)) {
         // A failed cold link is retried only once per 64 useful entries.
         // Existing compiled links need only live guards and one leaf call.
@@ -3726,6 +3978,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         }
 #if SNDBG_LOG
         ++m_JitCompiles;m_JitWords+=e->words;
+        if(SNGSU_JIT_DIRECT_TRACE && e->chainSlot==0xffff){++m_JitChainCompiles;m_JitWords+=e->chainWords;}
 #endif
     }
     if(e->cost>remaining)return remaining;
