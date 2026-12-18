@@ -18,6 +18,8 @@ MOTION = re.compile(
     r"core=(\d+) gsu=(\d+) ppu=(\d+) retired=(\d+) outside=(\d+) fills=(\d+) source-end=(\d+)"
 )
 EE_TICKS_PER_MS = 294912
+JIT = re.compile(r"\[snes-gsu-jit\] enabled=(\d+) runs=(\d+) retired=(\d+) compiled=(\d+)")
+JIT_COST = re.compile(r"\[snes-gsu-jit-cost\] probes=(\d+) ")
 
 
 def parse(text):
@@ -25,15 +27,29 @@ def parse(text):
     rows = {}
     pending = {}
     state = None
+    report_end = None
     for line in text.splitlines():
         m = LOAD.search(line)
         if m:
             loaded = int(m[1])
             rows, pending, state = {}, {}, None
+            report_end = None
             continue
         m = STATE.search(line)
         if m:
             state = m[1]
+            report_end = None
+        if report_end is not None:
+            m = JIT.search(line)
+            if m:
+                enabled, runs, retired, compiled = map(int, m.groups())
+                if "jit" in rows[report_end] or retired > rows[report_end]["retired"]:
+                    raise ValueError("invalid native JIT report")
+                rows[report_end]["jit"] = dict(enabled=enabled, runs=runs,
+                                              retired=retired, compiled=compiled)
+            m = JIT_COST.search(line)
+            if m:
+                rows[report_end]["jit_probes"] = int(m[1])
         m = MOTION.search(line)
         if not m or loaded is None:
             continue
@@ -51,6 +67,7 @@ def parse(text):
             rows[end] = dict(first=end-frames+1, end=end, frames=frames,
                              core=core, gsu=gsu, ppu=ppu, retired=retired,
                              state=state, held=pair[1][0])
+            report_end = end
             del pending[end]
     if loaded is None or not rows:
         raise ValueError("no successful SuperFX load and complete source-frame windows")
@@ -79,9 +96,24 @@ def compare(a, b, skip=0, limit=None):
         previous = end
     def totals(rows):
         frames = sum(rows[e]["frames"] for e in ends)
-        return dict(frames=frames, retired=sum(rows[e]["retired"] for e in ends),
+        result = dict(frames=frames, retired=sum(rows[e]["retired"] for e in ends),
                     **{f"{k}_ms": sum(rows[e][k] for e in ends)/frames/EE_TICKS_PER_MS
                        for k in ("core", "gsu", "ppu")})
+        # This is the core cycle budget, not display FPS, CPU utilization,
+        # or a guarantee of the speed after optimizing one component.
+        result["non_gsu_ms"] = result["core_ms"] - result["gsu_ms"]
+        result["core_capacity_fps"] = 1000/result["core_ms"] if result["core_ms"] else None
+        result["gsu_budget_60hz_ms"] = 1000/60 - result["non_gsu_ms"]
+        if all("jit" in rows[e] and "jit_probes" in rows[e] for e in ends):
+            jit = {k: sum(rows[e]["jit"][k] for e in ends)
+                   for k in ("runs", "retired", "compiled")}
+            jit["probes"] = sum(rows[e]["jit_probes"] for e in ends)
+            jit["coverage_pct"] = (100*jit["retired"]/result["retired"]
+                                   if result["retired"] else None)
+            result["jit"] = jit
+        else:
+            result["jit"] = None
+        return result
     return dict(loaded_frame=load_a, first=a[ends[0]]["first"], end=ends[-1],
                 checkpoints=len(ends), reference=totals(a), candidate=totals(b))
 

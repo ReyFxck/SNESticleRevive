@@ -100,6 +100,9 @@ static inline void InvalidateJitCacheProof(const SNGSU *chip)
 #ifndef SNGSU_PLOT_SPANS
 #define SNGSU_PLOT_SPANS 1
 #endif
+#ifndef SNGSU_JIT_COMPACT_DISPATCH
+#define SNGSU_JIT_COMPACT_DISPATCH 0
+#endif
 #ifndef SNGSU_LOCAL_ALU
 #define SNGSU_LOCAL_ALU 0
 #endif
@@ -4149,7 +4152,17 @@ SNGSU_ALWAYS_INLINE bool SNGSU::ImmutableProgramROM() const
     return ram>=rom ? ram-rom>=m_uRomSize : rom-ram>=m_uRamSize;
 }
 
-SNGSU_ALWAYS_INLINE Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot)
+// Avoid merging the native guard/dispatch body into every interpreter
+// call site. On the EE the default inlined JIT RunActiveCycles reaches
+// 16 KB before its helper calls, versus 11.7 KB for the interpreter.
+// This opt-in variant changes host code layout only, not admission,
+// execution, cache invalidation, or guest state.
+#if SNGSU_JIT_COMPACT_DISPATCH
+__attribute__((noinline))
+#else
+SNGSU_ALWAYS_INLINE
+#endif
+Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot)
 {
     const Uint16 pc=m_R[15];
     const unsigned hint=token&8191u;

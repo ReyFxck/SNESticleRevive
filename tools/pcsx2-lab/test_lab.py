@@ -103,6 +103,18 @@ class LabTests(unittest.TestCase):
         self.assertEqual(result["checkpoints"], 2)
         self.assertEqual(result["reference"]["core_ms"], 1)
         self.assertEqual(result["candidate"]["core_ms"], .5)
+        self.assertIsNone(result["candidate"]["jit"])
+        self.assertAlmostEqual(result["reference"]["gsu_budget_60hz_ms"], 1000/60-1+1/120)
+        jit = ("[snes-gsu-jit] enabled=1 runs=10 retired=750 compiled=2\n"
+               "[snes-gsu-jit-cost] probes=30 samples/hits=0/0\n")
+        with_jit = prefix + window(7620, 17694720) + jit + window(7740, 17694720) + jit
+        result = gsu_ab.compare(a, with_jit)
+        self.assertEqual(result["candidate"]["jit"]["coverage_pct"], 25)
+        self.assertEqual(result["candidate"]["jit"]["probes"], 60)
+        self.assertEqual(result["candidate"]["jit"]["compiled"], 4)
+        self.assertEqual(gsu_ab.compare(a, with_jit, skip=1)["candidate"]["jit"]["retired"], 750)
+        with self.assertRaisesRegex(ValueError, "invalid native JIT"):
+            gsu_ab.compare(a, with_jit.replace("retired=750 compiled", "retired=3001 compiled"))
         with self.assertRaisesRegex(ValueError, "mismatched native workload"):
             gsu_ab.compare(a, prefix + window(7620, 100, retired=4000))
         with self.assertRaisesRegex(ValueError, "no successful"):

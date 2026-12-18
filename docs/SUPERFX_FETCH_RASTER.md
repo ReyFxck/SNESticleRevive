@@ -150,3 +150,60 @@ each GSU motion report. The source-frame comparison rejects unequal
 CPU/SPC checkpoints, retired counts, direction-held counts and nonaligned
 windows. The reset and logging are absent from Release. This is a
 measurement fix, not a change to guest timing or behavior.
+
+## Source-aligned native gameplay results
+
+CI run 50334454237 (ee9bac6) was built and tested using the same
+private Corneria checkpoint, source frames 7501–8700, neutral input.
+All four candidates and the default compare 58,631,938 GSU instructions,
+ten CPU/SPC checkpoints and identical direction-held counts. Times are
+EE Count ticks converted to milliseconds per source frame, not output
+FPS or wall-clock PCSX2 performance.
+
+| Backend | Core ms/frame | GSU ms/frame | GSU vs default |
+| --- | ---: | ---: | ---: |
+| Texture disabled | 30.658 | 15.557 | +2.10% |
+| Default (texture enabled) | 30.343 | 15.237 | reference |
+| Streamed ROM copy | 30.772 | 15.653 | +2.73% |
+| Conditional edge loop | 30.950 | 15.842 | +3.97% |
+| Existing native JIT | 31.701 | 16.603 | +8.96% |
+
+The first 360 frames are more texture-intensive: 16.737 -> 15.629 ms
+GSU (-6.62%), 31.081 -> 30.011 ms core. Keep texture enabled. ROM copy
+and edge kernels remain optional (their exact source-aligned performance
+does not justify promotion); their build variants remain available on
+demand rather than rebuilding them automatically in every push.
+
+The native JIT executed 4,597,138 instructions (7.84% coverage) in 340,402
+native entries, compiled 263 blocks and made 1,545,951 dispatch probes.
+The EE user's manual, section 1.1 (features of the EE Core), specifies
+a 16 KiB two-way instruction cache. Actual native disassembly from the
+same CI run shows RunActiveCycles at 11,684 bytes without JIT and 16,020
+bytes with JIT, excluding called functions and generated code. Static
+size does not measure cache misses, but motivates testing a smaller
+interpreter/dispatcher boundary.
+
+The new opt-in SNGSU_JIT_COMPACT_DISPATCH variant makes the native
+admission/execution dispatcher out-of-line rather than always inlining
+it into the interpreter. No guest operations, validation, scheduling,
+or timing semantics are changed. CI builds diag1-jit-compact separately.
+This is an experiment, not a claim of an I-cache speedup.
+
+The native comparator now automatically reports JIT coverage, probes,
+non-GSU cost, core-only frame capacity and the remaining GSU budget at
+60 Hz. At the measured 30.343 ms/frame, GSU accounts for 15.237 ms
+(50.22% of core time); the other core work is 15.106 ms. If the rest
+stayed constant, a 16.667 ms core deadline would permit only 1.561 ms
+of GSU cost, i.e. a reduction of 89.76%. This is why marginal kernel
+changes and a low-coverage JIT alone do not solve Star Fox.
+
+The packed Release was also booted in the native PCSX2 laboratory and
+observed progressing through Corneria after checkpoint load without
+debug instrumentation. This is a visual smoke test, not a cycle
+measurement. No physical PS2 measurements or complete-game validation.
+
+Compact dispatch tests: all eight emitter configurations (normal/forced
+admission across the original three trace modes plus compact) passed.
+ROM Lab self-test, 8,700 boot-to-gameplay and 1,200 checkpoint-resumed
+frame comparisons passed, as did laboratory parser and build-flag tests.
+Native compact measurement remains pending.
