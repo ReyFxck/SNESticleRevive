@@ -130,6 +130,7 @@ private:
     Uint32 m_uGSUJobTrace;
     Uint32 m_uGSUBusTrace;
     Uint32 m_uGSUIRQTrace;
+    void RestartGSUDiagnosticWindow();
     void TraceGSUJob(const char *event);
     void TraceGSUBus(const char *event, Uint32 addr);
     Uint8 PeekGSUCode(Uint32 addr);

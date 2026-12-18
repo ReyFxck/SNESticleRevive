@@ -1838,6 +1838,17 @@ Uint8 SnesSystem::PeekGSUCode(Uint32 addr)
     return SNCPUPeek8(&m_Cpu, addr);
 }
 
+// A state load can occur at a different host-time pad boundary in each
+// PCSX2 run. Start a fresh source-frame window after the exact restored
+// machine state, rather than mixing pre-load and post-load measurements.
+void SnesSystem::RestartGSUDiagnosticWindow()
+{
+    SnesDbgResetSession();
+    m_GSU.ClearDiagWindow();
+    m_uGSUJobTrace=m_uGSUBusTrace=m_uGSUIRQTrace=0;
+    DLog("[snes-gsu-checkpoint] loaded-frame=%u", (unsigned)m_uFrame);
+}
+
 void SnesSystem::TraceGSUJob(const char *event)
 {
     if (m_uGSUJobTrace >= 48) return;
@@ -4883,11 +4894,11 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
             {
                 for (Uint32 d = 0; d < 2; ++d) {
                     const GSUMotionWindow &w = g_GSUMotion[d];
-                    DLog("[snes-gsu-motion] dir=%u frames=%u slow=%u max=%u core=%llu gsu=%llu ppu=%llu retired=%llu outside=%llu fills=%llu",
+                    DLog("[snes-gsu-motion] dir=%u frames=%u slow=%u max=%u core=%llu gsu=%llu ppu=%llu retired=%llu outside=%llu fills=%llu source-end=%u",
                         (unsigned)d, (unsigned)w.frames, (unsigned)w.slow, (unsigned)w.maxTicks,
                         (unsigned long long)w.core, (unsigned long long)w.gsu,
                         (unsigned long long)w.ppu, (unsigned long long)w.retired,
-                        (unsigned long long)w.outside, (unsigned long long)w.fills);
+                        (unsigned long long)w.outside, (unsigned long long)w.fills, (unsigned)(m_uFrame+1));
                 }
                 DLog("[snes-gsu-poll] native-wram-ops=%u batched=%u", (unsigned)g_GSUPollOps, (unsigned)g_GSUPollBatchedOps);
                 DLog("[snes-gsu-rom-map] admitted/revoked/live=%u/%u/%u",
@@ -4944,6 +4955,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 #if SNGSU_ROM_COPY_KERNEL
                 DLog("[snes-gsu-rom-copy] runs=%u retired=%u",
                      (unsigned)m_GSU.RomCopyRuns(), (unsigned)m_GSU.RomCopyRetired());
+#endif
+#if SNGSU_EDGE_KERNEL
+                DLog("[snes-gsu-edge] runs=%u retired=%u",
+                     (unsigned)m_GSU.EdgeRuns(), (unsigned)m_GSU.EdgeRetired());
 #endif
                 DLog("[snes-gsu-dispatch] fused=%u fused-slow-fetch=%u outside-fetch=%u line-fills=%u",
                      (unsigned)m_GSU.FusedInstructions(), (unsigned)m_GSU.FusedSlowFetches(),

@@ -288,6 +288,9 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
         m_nGSULineClock=0;
         m_nGSULineLimit=SNES_CYCLESPERLINE;
         RefreshSCPUIRQ();
+#if SNDBG_LOG
+        RestartGSUDiagnosticWindow();
+#endif
     }
 
 	// Base RAM/SRAM were restored above so coprocessor maps already point at

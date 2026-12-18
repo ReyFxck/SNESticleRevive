@@ -126,3 +126,27 @@ texture build and texture+copy build both matched the serialized
 reference across 8,700 boot-to-gameplay frames and 1,200 resumed
 gameplay frames in ROM Lab. The ROM-copy candidate still needs a
 native EE measurement before promotion.
+
+## Conditional edge-loop candidate and exact native source windows
+
+A measured three-accumulator geometry loop has a conditional branch after
+the first add, two more add pairs, and a LOOP/INC delay slot.
+`SNGSU_EDGE_KERNEL=1` recognizes this generic opcode family from live
+cache, with decoded registers, all ten conditional branches and signed
+displacement. It refuses pending bus events and other forms. Taken side
+exits publish the prefetched WITH delay slot and exact target to the
+normal decoder. The final not-taken LOOP and short budgets also remain
+with the interpreter. 9,600 randomized side-exit cases (19,200 snapshots)
+and 24 diagnostic/backend combinations match the reference. The private
+8,700-frame boot-to-gameplay replay plus 1,200 resumed frames match
+every non-timing field. The candidate is opt-in pending native results.
+
+The first native ROM-copy benchmark had different input-trigger timing
+on the two workers, so its diagnostic windows contained different source
+frames. Its times must not be used as a valid A/B. A successful SuperFX
+snapshot load now resets the diagnostic window only, records
+`[snes-gsu-checkpoint] loaded-frame=...` and includes `source-end` on
+each GSU motion report. The source-frame comparison rejects unequal
+CPU/SPC checkpoints, retired counts, direction-held counts and nonaligned
+windows. The reset and logging are absent from Release. This is a
+measurement fix, not a change to guest timing or behavior.

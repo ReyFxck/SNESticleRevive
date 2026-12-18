@@ -966,6 +966,54 @@ static void compareRomCopyLoops()
     printf("ROM copy loop edges: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
 }
 
+// Three-accumulator cached edge loops: verify every conditional side exit,
+// arbitrary positive/negative displacements, PC wrap and delay-slot state.
+static void compareEdgeLoops()
+{
+    Uint8 rom[1024],ram[512];
+    unsigned cases=0,hits=0;
+    for(unsigned speed:{0u,1u})
+    for(unsigned off:{0u,13u,29u,502u})
+    for(unsigned entry:{0u,1u,2u})
+    for(unsigned cond=6;cond<16;++cond)
+    for(unsigned budget:{1u,10u,20u,50u,113u})
+    for(unsigned trial=0;trial<8;++trial)
+    {
+        memset(rom,0,sizeof(rom));memset(ram,0x53,sizeof(ram));SNGSU g;
+        g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        for(auto &v:g.m_R)v=(Uint16)next();
+        g.m_CBR=trial&1?0xfff0:0x8000;g.m_R[13]=(Uint16)(g.m_CBR+off);
+        g.m_R[12]=(trial==0?0:trial==1?1:trial==2?2:trial==3?65535:5);
+        g.m_CLSR=speed;g.m_bGo=TRUE;
+        const Uint8 slot=(Uint8)(0xd0+next()%12);
+        const Uint8 c[]={(Uint8)(0x20+next()%12),(Uint8)(0x50+next()%15),
+            (Uint8)cond,(Uint8)next(),(Uint8)(0x20+next()%12),(Uint8)(0x50+next()%15),
+            (Uint8)(0x20+next()%12),(Uint8)(0x50+next()%15),0x3c,slot};
+        memset(g.m_Cache,0,512);memcpy(g.m_Cache+off,c,sizeof(c));
+        g.m_CacheValid=~0u;
+        if(trial==3)g.m_CacheValid&=~(1u<<((off+9)>>4));
+        if(trial==4)g.m_Cache[off+1]=0x5f;
+        if(trial==5)g.m_RamDelay=5;
+        g.m_Pipeline=entry==0?slot:entry==1?c[0]:0x3c;
+        g.m_R[15]=(Uint16)(g.m_R[13]+(entry==0?0:entry==1?1:9));
+        g.m_PipelineFetchClocks=2-speed;
+#if SNDBG_LOG
+        if(trial==6)g.m_Runaway=1999989;
+#endif
+        g.RunCycles(budget);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+        g.RunCycles(47);state(g,ram,sizeof(ram));digest(rom,sizeof(rom));
+#if SNGSU_EDGE_KERNEL && SNDBG_LOG && !SNDBG_DEEP
+        hits+=g.EdgeRuns();
+#endif
+        ++cases;
+    }
+#if SNGSU_EDGE_KERNEL && SNDBG_LOG && !SNDBG_DEEP
+    if(!hits)abort();
+#endif
+    (void)hits;
+    printf("edge loop side-exits: %u cases, %u snapshots, %016llx\n",cases,cases*2,(unsigned long long)hash);
+}
+
 // Snapshot while a real instruction stream leaves cached instructions,
 // pending bus operations and partial pixels. Restore into a different
 // chip instance, then continue both using the same master-clock slices.
@@ -1159,7 +1207,7 @@ static void benchmark()
 int main(int argc, char **argv)
 {
     guestStateOnly = argc == 2 && strcmp(argv[1], "--guest-state") == 0;
-    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareFetchRanges(); compareTextureLoops(); compareRomCopyLoops(); compareSnapshotRestore(); compareRomBankEdges(); compareProgramBinding(); }
+    if (argc == 1 || guestStateOnly) { compareFixture(); compareRegisterSpans(); comparePixelAddr(); compareMemory(); compareOperandEdges(); compareFlagEdges(); comparePairEdges(); compareEventEdges(); compareBlockEdges(); compareWideBlockEdges(); compareExactKernelEdges(); comparePlotSpans(); compareKernelReentry(); compareFetchLineProof(); compareFetchRanges(); compareTextureLoops(); compareRomCopyLoops(); compareEdgeLoops(); compareSnapshotRestore(); compareRomBankEdges(); compareProgramBinding(); }
     benchmark();
     return 0;
 }

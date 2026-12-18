@@ -12,6 +12,7 @@ sys.path.insert(0, str(HERE.parent))
 import pcsx2_lab as lab
 import make_audio_rom as fixture
 import compare as ab
+import compare_gsu_windows as gsu_ab
 
 class LabTests(unittest.TestCase):
     def test_rom(self):
@@ -87,6 +88,27 @@ class LabTests(unittest.TestCase):
             state.write_bytes(header)
             with self.assertRaisesRegex(ValueError, "payload size"):
                 lab.inject_checkpoint(root / "short", template, state, 1234, 32768)
+
+    def test_gsu_source_windows(self):
+        def window(end, core, retired=3000):
+            return (f"[snes-core-state] cpu pc/p/e/signal=008001/34/0/00 spc pc/psw=FFCF/00\n"
+                    f"[snes-gsu-motion] dir=0 frames=120 slow=0 max=1 core={core} gsu=294912 ppu=0 retired={retired} outside=0 fills=0 source-end={end}\n"
+                    f"[snes-gsu-motion] dir=1 frames=0 slow=0 max=0 core=0 gsu=0 ppu=0 retired=0 outside=0 fills=0 source-end={end}\n")
+        prefix = "[snes-gsu-checkpoint] loaded-frame=7500\n"
+        a = window(120, 100) + prefix + window(7620, 35389440) + window(7740, 35389440)
+        b = prefix + window(7620, 17694720) + window(7740, 17694720)
+        result = gsu_ab.compare(a, b)
+        self.assertEqual(result["first"], 7501)
+        self.assertEqual(result["end"], 7740)
+        self.assertEqual(result["checkpoints"], 2)
+        self.assertEqual(result["reference"]["core_ms"], 1)
+        self.assertEqual(result["candidate"]["core_ms"], .5)
+        with self.assertRaisesRegex(ValueError, "mismatched native workload"):
+            gsu_ab.compare(a, prefix + window(7620, 100, retired=4000))
+        with self.assertRaisesRegex(ValueError, "no successful"):
+            gsu_ab.compare(a, window(7620, 100))
+        with self.assertRaisesRegex(ValueError, "different saved source"):
+            gsu_ab.compare(a, b.replace("loaded-frame=7500", "loaded-frame=7499"))
 
     def test_compare(self):
         a = {"variant":"diag1", "rom_sha256":"private", "workload":"external", "status":"observed-frame-progress",

@@ -188,3 +188,22 @@ do checkpoint, não seu conteúdo. Confirme visualmente a cena carregada
 e compare as janelas após a carga; a solicitação de quickload sozinha
 não comprova que o state foi aceito. Não publique os checkpoints, o
 cartão, ROMs, BIOS ou capturas de material privado.
+
+### Comparação SuperFX após carregar checkpoint
+
+Nos builds com diagnóstico, um carregamento SuperFX bem-sucedido inicia
+uma janela nova com o frame de origem restaurado. Use o comparador
+dedicado; ele não usa a posição numa sequência de timestamps de host:
+
+```sh
+python3 tools/pcsx2-lab/compare_gsu_windows.py \
+    /dados/base/diag1/emulog.txt /dados/candidato/diag1/emulog.txt \
+    --skip 1 --limit 8
+```
+
+O resultado exige o mesmo frame salvo, janelas consecutivas, contagens
+de instruções GSU, CPU/SPC e direção iguais. `--skip` e `--limit`
+selecionam janelas completas comuns, e não mudam a execução. A janela
+pré-load nunca é incluída. Logs sem marcador de load e source-end são
+rejeitados; não se deve apresentar a abertura como gameplay. Use ROM
+sem cabeçalho de copier quando comparar a identidade de um savestate.

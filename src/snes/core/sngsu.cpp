@@ -251,6 +251,9 @@ void SNGSU::Reset()
 #if SNGSU_ROM_COPY_KERNEL
     m_RomCopyRuns = m_RomCopyRetired = 0;
 #endif
+#if SNGSU_EDGE_KERNEL
+    m_EdgeRuns=m_EdgeRetired=0;
+#endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
     m_FusedInstructions = m_FusedSlowFetches = 0;
     m_RegisterSpanInstructions = m_RegisterSpanRuns = 0;
@@ -589,6 +592,9 @@ void SNGSU::ClearDiagWindow()
 #endif
 #if SNGSU_ROM_COPY_KERNEL
     m_RomCopyRuns = m_RomCopyRetired = 0;
+#endif
+#if SNGSU_EDGE_KERNEL
+    m_EdgeRuns=m_EdgeRetired=0;
 #endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
     m_FusedInstructions = m_FusedSlowFetches = 0;
@@ -2015,7 +2021,11 @@ fetch_normal:
         if ((Uint16)(m_R[12] - 1) >= 2 && m_R[12] &&
             pipelineClocks == cacheClocks &&
             remaining - instructionClocks >= 4 * cacheClocks &&
-            (pipeline == 0xd1 || pipeline == 0x4c))
+            (pipeline == 0xd1 || pipeline == 0x4c
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+                || (pipeline >= 0xd0 && pipeline <= 0xdb)
+#endif
+            ))
         {
             const Uint32 off = (Uint16)(m_R[13] - m_CBR);
             const Uint32 width = pipeline == 0xd1 ? 4u : 2u;
@@ -2027,7 +2037,11 @@ fetch_normal:
                 const bool store = width == 4 && !m_RomDelay && m_pRamFast &&
                     remaining - instructionClocks >= 2 * (cacheClocks == 1 ? 10 : 14) &&
                     code[0] == 0x31 && code[1] == 0xd1 && code[2] == 0x3c && code[3] == 0xd1;
-                const bool plot = width == 2 && code[0] == 0x3c && code[1] == 0x4c;
+                const bool plot = width == 2 && code[0] == 0x3c && code[1] == 0x4c
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+                    && pipeline == 0x4c
+#endif
+                    ;
 #if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
                 const bool texture = pipeline == 0x4c && code[0] == 0x70 &&
                     remaining - instructionClocks >= 11 * cacheClocks && IsTextureLoop(off);
@@ -2040,7 +2054,15 @@ fetch_normal:
 #else
                 const bool copy = false;
 #endif
-                if (store || plot || texture || copy)
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+                const bool edge = pipeline >= 0xd0 && pipeline <= 0xdb &&
+                    code[0] >= 0x20 && code[0] <= 0x2b &&
+                    remaining - instructionClocks >= 10 * cacheClocks &&
+                    !(m_RomDelay | m_RamDelay) && IsEdgeLoop(off,pipeline);
+#else
+                const bool edge = false;
+#endif
+                if (store || plot || texture || copy || edge)
                 {
                     // Publish exactly the state after LOOP, before the
                     // slot fetch. The existing kernels own all subsequent
@@ -2054,6 +2076,9 @@ fetch_normal:
                     const Int32 budget = remaining - instructionClocks;
                     publishState();
                     const Int32 tail =
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+                        edge ? RunEdgeLoop(budget,cacheClocks) :
+#endif
 #if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
                         copy ? RunRomCopyLoop(budget, cacheClocks) :
 #endif
@@ -2449,6 +2474,12 @@ Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
     if (!distance && m_Pipeline == 0xd1 && code[0] == 0xef &&
         remaining >= (Int32)(9*clock+24) && IsRomCopyLoop(off))
         return RunRomCopyLoop(remaining,clock);
+#endif
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+    if(!distance && m_Pipeline>=0xd0 && m_Pipeline<=0xdb &&
+       code[0]>=0x20 && code[0]<=0x2b && remaining>=(Int32)(10*clock) &&
+       !(m_RomDelay | m_RamDelay) && IsEdgeLoop(off,m_Pipeline))
+        return RunEdgeLoop(remaining,clock);
 #endif
     if (code[0] == 0x3c)
     {
@@ -2850,6 +2881,79 @@ Int32 SNGSU::RunRomCopyLoop(Int32 remaining, Uint32 clock)
     }
 #if SNDBG_LOG
     if(retired){m_Runaway+=retired;m_RomCopyRetired+=retired;++m_RomCopyRuns;
+        m_BlockInstructions+=retired;++m_BlockRuns;}
+#endif
+    return remaining;
+}
+#endif
+
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+// Three WITH/ADD accumulator pairs with a conditional side exit after
+// pair one, followed by LOOP/INC. Recognize the opcode classes only;
+// register indices, condition, displacement and delay slot are live.
+Bool SNGSU::IsEdgeLoop(Uint32 off, Uint8 slot) const
+{
+    if(off>502 || !(m_CacheValid&(1u<<(off>>4))) ||
+       !(m_CacheValid&(1u<<((off+9)>>4))))return FALSE;
+    const Uint8 *c=m_Cache+off;
+    return c[0]>=0x20 && c[0]<=0x2b && c[1]>=0x50 && c[1]<=0x5e &&
+        c[2]>=0x06 && c[2]<=0x0f && c[4]>=0x20 && c[4]<=0x2b &&
+        c[5]>=0x50 && c[5]<=0x5e && c[6]>=0x20 && c[6]<=0x2b &&
+        c[7]>=0x50 && c[7]<=0x5e && c[8]==0x3c &&
+        c[9]==slot && slot>=0xd0 && slot<=0xdb;
+}
+
+Int32 SNGSU::RunEdgeLoop(Int32 remaining, Uint32 clock)
+{
+    if(m_Sreg || m_Dreg || m_bAlt1 || m_bAlt2 || m_bB ||
+       m_R[15]!=m_R[13] || m_R[12]<2 || (m_RomDelay|m_RamDelay))return remaining;
+    const Uint8 *c=m_Cache+(Uint16)(m_R[13]-m_CBR);
+    const unsigned r0=c[0]&15,s0=c[1]&15,r1=c[4]&15,s1=c[5]&15,r2=c[6]&15,s2=c[7]&15;
+    const unsigned slot=c[9]&15;
+    const Uint8 cond=c[2];
+    Uint32 retired=0;
+    const auto add=[&](unsigned d,unsigned src) {
+        const Uint32 a=m_R[d],b=m_R[src],sum=a+b;
+        m_R[d]=(Uint16)sum;
+        m_bCY=sum>0xffffu;
+        m_bOV=((~(a^b))&(a^sum)&0x8000)!=0;
+        SetZSfromWord(m_R[d]);
+    };
+    while(m_R[12]>1 && remaining>=(Int32)(10*clock))
+    {
+#if SNDBG_LOG
+        if(m_Runaway<=2000000u && 2000000u-m_Runaway<retired+9)break;
+        if(0xffffffffu-m_Runaway<retired+9)break;
+#endif
+        ++m_R[slot];add(r0,s0);
+        Bool take=FALSE;
+        switch(cond) {
+            case 0x06:take=FlagS()==m_bOV;break;
+            case 0x07:take=FlagS()!=m_bOV;break;
+            case 0x08:take=!FlagZ();break;
+            case 0x09:take=FlagZ();break;
+            case 0x0a:take=!FlagS();break;
+            case 0x0b:take=FlagS();break;
+            case 0x0c:take=!m_bCY;break;
+            case 0x0d:take=m_bCY;break;
+            case 0x0e:take=!m_bOV;break;
+            case 0x0f:take=m_bOV;break;
+        }
+        if(take) {
+            // Branch costs one instruction plus its displacement fetch.
+            // Delay-slot WITH is prefetched but not executed. The target
+            // may be anywhere (including outside cache); Step owns it.
+            m_Pipeline=c[4];m_R[15]=(Uint16)(m_R[13]+4+(Int8)c[3]);
+            m_LastStepClocks=(Int32)(2*clock);
+            remaining-=(Int32)(5*clock);retired+=4;break;
+        }
+        add(r1,s1);add(r2,s2);
+        --m_R[12];SetZSfromWord(m_R[12]);
+        m_LastStepClocks=(Int32)clock;
+        remaining-=(Int32)(10*clock);retired+=9;
+    }
+#if SNDBG_LOG
+    if(retired){m_Runaway+=retired;m_EdgeRetired+=retired;++m_EdgeRuns;
         m_BlockInstructions+=retired;++m_BlockRuns;}
 #endif
     return remaining;
@@ -4355,7 +4459,11 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
             {
                 const Int32 initial = remaining;
                 if (distance <= 3 && ((op >= 0x30 && op <= 0x3c) ||
-                                      op == 0xd1 || op == 0x4c))
+                                      op == 0xd1 || op == 0x4c
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+                                      || (!distance && op>=0xd0 && op<=0xdb)
+#endif
+                                      ))
                     remaining = RunExactCachedKernel(remaining, off, distance, clock);
                 if (remaining == initial)
                     remaining = TryCachedBlocks(remaining, distance, clock, op);

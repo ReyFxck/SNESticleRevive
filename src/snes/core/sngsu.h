@@ -34,6 +34,9 @@
 #ifndef SNGSU_REGISTER_SPAN
 #define SNGSU_REGISTER_SPAN 0
 #endif
+#ifndef SNGSU_EDGE_KERNEL
+#define SNGSU_EDGE_KERNEL 0
+#endif
 #ifndef SNGSU_ROM_COPY_KERNEL
 #define SNGSU_ROM_COPY_KERNEL 0
 #endif
@@ -249,6 +252,10 @@ public:
     Uint32 RomCopyRuns() const { return m_RomCopyRuns; }
     Uint32 RomCopyRetired() const { return m_RomCopyRetired; }
 #endif
+#if SNGSU_EDGE_KERNEL
+    Uint32 EdgeRuns() const { return m_EdgeRuns; }
+    Uint32 EdgeRetired() const { return m_EdgeRetired; }
+#endif
     Uint32 ExactStoreRuns() const { return m_ExactStoreRuns; }
     Uint32 PlotBlockInstructions() const { return m_PlotBlockInstructions; }
     Uint32 PlotBlockRuns() const { return m_PlotBlockRuns; }
@@ -424,6 +431,9 @@ private:
 #if SNGSU_ROM_COPY_KERNEL
     Uint32 m_RomCopyRuns, m_RomCopyRetired;
 #endif
+#if SNGSU_EDGE_KERNEL
+    Uint32 m_EdgeRuns, m_EdgeRetired;
+#endif
     Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
     Uint32 m_FusedInstructions, m_FusedSlowFetches;
     Uint32 m_RegisterSpanInstructions, m_RegisterSpanRuns;
@@ -531,6 +541,10 @@ private:
 #if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
     Bool IsRomCopyLoop(Uint32 off) const;
     Int32 RunRomCopyLoop(Int32 remaining, Uint32 clock);
+#endif
+#if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
+    Bool IsEdgeLoop(Uint32 off, Uint8 slot) const;
+    Int32 RunEdgeLoop(Int32 remaining, Uint32 clock);
 #endif
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
     Int32  RunCachedWideLoop(Int32 remaining);
