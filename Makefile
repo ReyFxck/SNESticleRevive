@@ -655,6 +655,7 @@ SRCS := \
 	$(AUDIO_SOURCE) \
 	src/snes/cpu/sn65816.S \
 	src/snes/cpu/sn65816_plain.S \
+	src/snes/cpu/sn65816_sa1.S \
 	src/snes/cpu/sncpu.c \
 	src/snes/cpu/sncpu_c.c \
 	src/snes/cpu/sndisasm.c \

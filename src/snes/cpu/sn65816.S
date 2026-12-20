@@ -8,8 +8,8 @@
 #include "ps2reg.h"
 
 /* The ordinary-cartridge specialization keeps SA-1 bookkeeping out of its
-   hot path. SA-1 cartridges share one instruction image between both CPUs to
-   preserve the R5900 instruction cache; separate entry points pass the side. */
+   hot path. The dedicated SA-1 variant removes host event-recording guards
+   and keeps the line-clock base private to each native interpreter entry. */
 #ifndef SNCPU_ASM_EXECUTE
 #define SNCPU_ASM_EXECUTE SNCPUExecute_ASM
 #endif
@@ -79,6 +79,7 @@
 #define SP_Save4   	0x70(sp)
 
 #define SP_SA1Track 0x74(sp)
+#define SP_SA1ClockBase 0x74(sp) /* dedicated SA-1 only; no host recorder */
 #define SP_SA1Exec  0x7C(sp)
 #define SP_SA1RomEnd  0x80(sp)
 #define SP_SA1IramEnd 0x84(sp)
@@ -289,15 +290,28 @@
 
 /* SA-1 control-flow timing: odd PRG-ROM branch targets and PRG-ROM
    jump/return destinations consume one additional SA-1 tick. */
+/* Keep the invariant line-clock base across direct accesses; a C trap can
+   change the abort budget, so refresh after restoring the architecture. */
+#if defined(SNCPU_ASM_VARIANT_SA1)
+#define SNCPU_SA1_ACCESS_CLOCK(_end,...) \
+		lw t0,SP_SA1ClockBase ;\
+		lw t1,_end ;\
+		subu t0,t0,R_Cycles ;\
+		__VA_ARGS__
+#else
+#define SNCPU_SA1_ACCESS_CLOCK(_end,...) \
+		lw t0,SNCPU_Counter2 ;\
+		subu t0,t0,R_Cycles ;\
+		lw t1,SNCPU_nAbortCycles ;\
+		subu t0,t0,t1 ;\
+		__VA_ARGS__ \
+		lw t1,_end ;
+#endif
+
 /* Direct-access penalty paths avoid repeated bus classification. */
 #define SNCPU_SA1_ROM_PENALTY(_cycles) \
 		SNCPU_SA1_EXEC_GUARD(85f)			\
-		lw		t0,SNCPU_Counter2			;\
-		subu		t0,t0,R_Cycles				;\
-        lw t1,SNCPU_nAbortCycles ;\
-        subu t0,t0,t1 ;\
-		subu		t0,t0,_cycles				;\
-		lw t1,SP_SA1RomEnd ;\
+		SNCPU_SA1_ACCESS_CLOCK(SP_SA1RomEnd,subu t0,t0,_cycles ;) \
 		sltu t1,t0,t1 ;\
 		beq		t1,zr,85f				;\
 		nop						;\
@@ -316,12 +330,7 @@
 85:
 
 #define SNCPU_SA1_IRAM_PENALTY() \
-		lw		t0,SNCPU_Counter2			;\
-		subu		t0,t0,R_Cycles				;\
-        lw t1,SNCPU_nAbortCycles ;\
-        subu t0,t0,t1 ;\
-		addiu		t0,t0,-SNCPU_CYCLE_FAST		;\
-		lw t1,SP_SA1IramEnd ;\
+		SNCPU_SA1_ACCESS_CLOCK(SP_SA1IramEnd,addiu t0,t0,-SNCPU_CYCLE_FAST ;) \
 		sltu t1,t0,t1 ;\
 		beq		t1,zr,86f				;\
 		nop						;\
@@ -926,6 +935,16 @@
 		sw		R_CpuCycle,SNCPU_uCpuCycleCount ; \
 		sw		R_Cycles, SNCPU_Cycles
 
+#if defined(SNCPU_ASM_VARIANT_SA1)
+#define SNCPU_SA1_REFRESH_CLOCK() \
+		lw t0,SNCPU_Counter2 ;\
+		lw t1,SNCPU_nAbortCycles ;\
+		subu t0,t0,t1 ;\
+		sw t0,SP_SA1ClockBase
+#else
+#define SNCPU_SA1_REFRESH_CLOCK()
+#endif
+
 #define SNCPU_LOADARCHSTATE() \
         lhu		R_A, SNCPU_rA			   ; \
         lhu		R_X, SNCPU_rX			   ; \
@@ -951,7 +970,8 @@
 		lwu		R_pOpTable, SP_Save2 	   ; \
 		lwu		R_PCCycles, SP_Save3 	   ; \
 		lwu		R_PC, SP_Save4			   ; \
-        SNCPU_LOADARCHSTATE()
+        SNCPU_LOADARCHSTATE(); \
+        SNCPU_SA1_REFRESH_CLOCK()
 
 /*
 //
@@ -1970,7 +1990,7 @@ _SNCPU_Fetch8Fast:
 #if defined(SNCPU_ASM_VARIANT_PLAIN)
 _SNCPU_Fetch8Mapped:
 #endif
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
 		lwu		t0,SP_PCBank
 		subu	R_Addr,R_PC,t0
 #endif
@@ -2071,7 +2091,7 @@ _SNCPU_Fetch16Fast:
 #endif
 		addiu	R_CpuCycle,R_CpuCycle,2
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
 		lwu		t0,SP_PCBank
 		subu	R_Addr,R_PC,t0
 #endif
@@ -2097,6 +2117,9 @@ _SNCPU_Fetch16Fast:
 		jr		ra
 		subu	R_Cycles,R_Cycles,R_PCCycles
 #elif defined(SNCPU_ASM_VARIANT_SA1)
+		lw t0,SP_SA1RomEnd
+		beq t0,zr,_SNCPU_Fetch16HostTiming
+		nop
 		subu	R_Cycles,R_Cycles,R_PCCycles
 		SNCPU_SA1_ROM_PENALTY(R_PCCycles)
 		subu	R_Cycles,R_Cycles,R_PCCycles
@@ -2175,7 +2198,7 @@ _SNCPU_Fetch24Fast:
 #endif
 		addiu	R_CpuCycle,R_CpuCycle,3
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
 		lwu		t0,SP_PCBank
 		subu	R_Addr,R_PC,t0
 #endif
@@ -2205,6 +2228,9 @@ _SNCPU_Fetch24Fast:
 		jr		ra
 		subu	R_Cycles,R_Cycles,R_PCCycles
 #elif defined(SNCPU_ASM_VARIANT_SA1)
+		lw t0,SP_SA1RomEnd
+		beq t0,zr,_SNCPU_Fetch24HostTiming
+		nop
 		subu	R_Cycles,R_Cycles,R_PCCycles
 		SNCPU_SA1_ROM_PENALTY(R_PCCycles)
 		subu	R_Cycles,R_Cycles,R_PCCycles
@@ -2581,6 +2607,7 @@ SNCPU_ASM_EXECUTE:
 		/* Entry initializes all interpreter-private registers below; never
 		   load uninitialized spill slots from the fresh stack frame. */
 		SNCPU_LOADARCHSTATE();
+        SNCPU_SA1_REFRESH_CLOCK();
 
         jal		_SNCPU_DecomposeFlags		// decompose flags
         nop
@@ -2621,7 +2648,7 @@ _SNCPUExecute_Loop:
 		bltz	R_PCCount,_SNCPU_ExecuteFetchUpdate
 		addiu	R_PCCount,R_PCCount,-1
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
 		lwu		t1,SP_PCBank
 		subu	R_Addr,R_PC,t1
 #endif

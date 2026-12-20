@@ -17,6 +17,6 @@ trap 'rm -rf "$TEMP"' EXIT
     -I"$ROOT/src/common/base" -I"$ROOT/src/snes/core" -I"$ROOT/src/snes/cpu" \
     -I"$ROOT/src/common/debug" -I"$ROOT/src" \
     -c "$ROOT/tools/sa1test/ps2_romread_test.c" -o "$TEMP/romread.o"
-"$CC" -o "$OUT" "$TEMP/romread.o" "$OBJ"/{sncpu,sncpu_c,sn65816,sn65816_plain,sndisasm}.o \
+"$CC" -o "$OUT" "$TEMP/romread.o" "$OBJ"/{sncpu,sncpu_c,sn65816,sn65816_plain,sn65816_sa1,sndisasm}.o \
     -L"$PS2SDK/ee/lib" -Wl,--gc-sections -lkernel
 echo "OK -> $OUT"

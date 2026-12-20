@@ -30,7 +30,7 @@ extern "C" void SnesRomLabTraceUnhandledAccess(SNCpuT *pCpu,
 extern "C" {
 #include "sncpu_c.h"
 #if defined(__mips__)
-Int32 SNCPUExecute_ASM_SA1(SNCpuT *pCpu);
+Int32 SNCPUExecute_ASM_SA1Special(SNCpuT *pCpu);
 #endif
 }
 
@@ -1562,10 +1562,9 @@ Bool SNSA1::ExecuteCpuFast()
 	   every tiny S-CPU/SA-1 synchronization slice is redundant and extremely
 	   expensive in games which exchange shared memory thousands of times per
 	   frame. */
-	SNCPUExecute_ASM_SA1(&m_Cpu);
-	/* Keep the I-RAM sidecar live between slices. The SA-1 entry selects those
-	   fast paths inside the shared R5900 instruction image, so the host S-CPU
-	   cannot accidentally use them. The pointer/config is refreshed on every
+	SNCPUExecute_ASM_SA1Special(&m_Cpu);
+	/* Keep the I-RAM sidecar live between slices. The dedicated SA-1 R5900 entry selects
+	   those fast paths, so the host S-CPU cannot accidentally use them. The pointer/config is refreshed on every
 	   architectural mutation instead of per micro-slice. */
 	m_Cpu.bRunning = FALSE;
 	if (m_Cpu.nAbortCycles != 0)

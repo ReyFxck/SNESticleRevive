@@ -1,5 +1,5 @@
-/* Native EE regression for mapped SA-1 ROM reads and short interpreter
-   entries. Synthetic program/data only; run in strict PCSX2 or on PS2. */
+/* Native EE regression for mapped SA-1 ROM/I-RAM accesses and short
+   interpreter entries. Synthetic program/data only; run in strict PCSX2 or on PS2. */
 #include <stdio.h>
 #include <string.h>
 #include <kernel.h>
@@ -10,6 +10,7 @@
 #include "sncpu_c.h"
 
 extern Int32 SNCPUExecute_ASM_SA1(SNCpuT *);
+extern Int32 SNCPUExecute_ASM_SA1Special(SNCpuT *);
 static void report(const char *format, ...)
 {
     char line[256];
@@ -20,20 +21,32 @@ static void report(const char *format, ...)
     sio_putsn(line);
 }
 static SNCpuT cpu, host;
-static Uint8 rom[0x40000];
+static Uint8 rom[0x40000], iram[0x2000];
+static Uint8 abort_read(SNCpuT *pCpu, Uint32 addr)
+{
+    /* Exercise a callback changing the held execution budget. */
+    SNCPUAbort(pCpu);
+    return (Uint8)(addr ^ 0xA5);
+}
 typedef struct {
     SNCpuRegsT regs;
-    Int32 cycles, counter[SNCPU_COUNTER_NUM];
+    Int32 cycles, abort, counter[SNCPU_COUNTER_NUM];
     Uint32 machine, conflicts;
-    Uint8 bus, signal;
+    Uint8 bus, signal, memory[4];
 } Result;
 
-static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int native)
+static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int native, int fixture)
 {
     Result result;
     memset(&result,0,sizeof(result));
     SNCPUNew(&cpu);
     SNCPUSetBank(&cpu,0xC00000,sizeof(rom),rom,FALSE);
+    if (fixture) {
+        memset(iram,0x69,sizeof(iram));
+        SNCPUSetBank(&cpu,0,sizeof(iram),iram,TRUE);
+        SNCPUSetTrap(&cpu,0x2000,0x2000,abort_read,NULL);
+        SNCPUSA1FastMemConfig(iram,0xFF,NULL,0,FALSE,0,0);
+    }
     SNCPUSetMemSpeed(&cpu,0,SNCPU_MEM_SIZE,SNCPU_CYCLE_FAST);
     SNCPUSA1BusTagCpu(&cpu);
     SNCPUSA1BusSetHost(&host);
@@ -43,6 +56,7 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
         for (Uint32 clock=8;clock<=48;clock+=8) {
             host.Counter[SNCPU_COUNTER_LINE]=(Int32)clock;
             SNCPUSA1BusRecord(&host,0xC10000,8,1);
+            if (fixture) SNCPUSA1BusRecord(&host,0x003000,6,1);
         }
         SNCPUSA1BusFinalize(48);
     }
@@ -56,7 +70,8 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
     cpu.uOpenBus=0xAB;
     SNCPUAddCycles(&cpu,budget);
     cpu.bRunning=TRUE;
-    if (native) SNCPUExecute_ASM_SA1(&cpu);
+    if (native==2) SNCPUExecute_ASM_SA1Special(&cpu);
+    else if (native) SNCPUExecute_ASM_SA1(&cpu);
     else {
         SNCPUSetSA1TimingCPU(&cpu);
         SNCPUExecute_C(&cpu);
@@ -64,11 +79,14 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
     }
     result.regs=cpu.Regs;
     result.cycles=cpu.Cycles;
+    result.abort=cpu.nAbortCycles;
     memcpy(result.counter,cpu.Counter,sizeof(result.counter));
     result.machine=cpu.uCpuCycleCount;
     result.conflicts=SNCPUSA1BusGetConflictTicks();
     result.bus=cpu.uOpenBus;
     result.signal=cpu.uSignal;
+    if (fixture) memcpy(result.memory,iram+0x10,sizeof(result.memory));
+    SNCPUSA1FastMemConfig(NULL,0,NULL,0,FALSE,0,0);
     SNCPUSA1BusSetHost(NULL);
     SNCPUSA1BusSetExecCpu(NULL);
     return result;
@@ -97,15 +115,45 @@ int main(void)
             rom[(pc&0x30000u)|((pc+i)&0xFFFFu)]=prog[i];
         rom[addr-0xC00000]=0xD3; rom[addr-0xC00000+1]=0x91;
         const Uint8 flags=width ? 0x34 : 0x04;
-        const Result ref=execute(pc,flags,budgets[b],shared,0);
-        const Result got=execute(pc,flags,budgets[b],shared,1);
-        ++cases;
-        if (memcmp(&ref,&got,sizeof(ref))) {
-            if (++failures<=8)
-                report("SA1 ROM FAIL pc=%06X addr=%06X op=%02X P=%02X budget=%d shared=%d cycles=%d/%d machine=%u/%u conflicts=%u/%u A=%04X/%04X PC=%06X/%06X bus=%02X/%02X\n",
-                    pc,addr,ops[o],flags,budgets[b],shared,ref.cycles,got.cycles,
-                    ref.machine,got.machine,ref.conflicts,got.conflicts,ref.regs.rA.w,got.regs.rA.w,
-                    ref.regs.rPC,got.regs.rPC,ref.bus,got.bus);
+        const Result ref=execute(pc,flags,budgets[b],shared,0,0);
+        for (int native=1;native<=2;++native) {
+            const Result got=execute(pc,flags,budgets[b],shared,native,0);
+            ++cases;
+            if (memcmp(&ref,&got,sizeof(ref))) {
+                if (++failures<=8)
+                    report("SA1 ROM FAIL pc=%06X addr=%06X op=%02X P=%02X budget=%d shared=%d native=%d cycles=%d/%d machine=%u/%u conflicts=%u/%u A=%04X/%04X PC=%06X/%06X bus=%02X/%02X\n",
+                        pc,addr,ops[o],flags,budgets[b],shared,native,ref.cycles,got.cycles,
+                        ref.machine,got.machine,ref.conflicts,got.conflicts,ref.regs.rA.w,got.regs.rA.w,
+                        ref.regs.rPC,got.regs.rPC,ref.bus,got.bus);
+            }
+        }
+    }
+    /* I-RAM direct reads/writes plus memory traps which abort an entry,
+       tested with both widths and with active ROM/I-RAM collision rows. */
+    static const Uint8 fixtures[][8]={
+        {0xA5,0x10,0x85,0x12,0xEA,0xEA,0xEA,0xEA},
+        {0xAD,0x10,0x00,0x8D,0x12,0x00,0xEA,0xEA},
+        {0xAD,0x00,0x20,0xEA,0xEA,0xEA,0xEA,0xEA},
+        {0xAF,0x00,0x20,0x00,0xEA,0xEA,0xEA,0xEA}
+    };
+    for (unsigned f=0;f<sizeof(fixtures)/sizeof(fixtures[0]);++f)
+    for (unsigned b=0;b<sizeof(budgets)/sizeof(budgets[0]);++b)
+    for (unsigned width=0;width<2;++width)
+    for (unsigned shared=0;shared<2;++shared) {
+        memset(rom,0xEA,sizeof(rom));
+        memcpy(rom+0x8000,fixtures[f],sizeof(fixtures[f]));
+        const Uint8 flags=width ? 0x34 : 0x04;
+        const Result ref=execute(0xC08000,flags,budgets[b],shared,0,1);
+        for (int native=1;native<=2;++native) {
+            const Result got=execute(0xC08000,flags,budgets[b],shared,native,1);
+            ++cases;
+            if (memcmp(&ref,&got,sizeof(ref))) {
+                if (++failures<=8)
+                    report("SA1 IRAM/trap FAIL fixture=%u P=%02X budget=%d shared=%u native=%d cycles=%d/%d abort=%d/%d conflicts=%u/%u A=%04X/%04X PC=%06X/%06X bus=%02X/%02X\n",
+                        f,flags,budgets[b],shared,native,ref.cycles,got.cycles,ref.abort,got.abort,
+                        ref.conflicts,got.conflicts,ref.regs.rA.w,got.regs.rA.w,
+                        ref.regs.rPC,got.regs.rPC,ref.bus,got.bus);
+            }
         }
     }
     report("SA1 ROM native differential: %u cases, %u failures\n",cases,failures);
