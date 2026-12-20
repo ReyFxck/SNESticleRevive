@@ -1405,6 +1405,8 @@ _SNCPU_Read8:
 
 		/* $40-$5F are raw SA-1 BW-RAM banks. */
 		srl		t0,R_Addr,16
+        sltiu   t1,t0,0xC0
+        beq     t1,zr,_SNCPU_Read8SA1ROM
 		sltiu		t1,t0,0x40
 		bne		t1,zr,_SNCPU_Read8SA1CheckIRAM
 		nop
@@ -1505,6 +1507,22 @@ _SNCPU_Read8SA1BWRAM:
 		SNCPU_SA1_PENALTY(R_Addr,t2)
 		jr		ra
 		sb		R_Data,SNCPU_uOpenBus
+
+/* Banks C0-FF are mapped program ROM. Long-indexed data loads
+   in active SA-1 code use this same bus, not I-RAM or BW-RAM. */
+_SNCPU_Read8SA1ROM:
+        srl     t0,R_Addr,SNCPU_BANK_SHIFT
+        sll     t0,t0,4
+        addu    t0,t0,R_pCpu
+        lw      t1,SNCPU_pMem(t0)
+        beq     t1,zr,_SNCPU_Read8SA1Generic
+        lbu     t2,SNCPU_uBankCycle(t0)
+        addu    t1,t1,R_Addr
+        lbu     R_Data,0(t1)
+        subu    R_Cycles,R_Cycles,t2
+        SNCPU_SA1_ROM_PENALTY(t2)
+        jr      ra
+        sb      R_Data,SNCPU_uOpenBus
 
 _SNCPU_Read8SA1Generic:
 		srl		t0,R_Addr,SNCPU_BANK_SHIFT
@@ -1612,7 +1630,7 @@ _SNCPU_Read8Trap:
 #if !defined(SNCPU_ASM_VARIANT_PLAIN)
 _SNCPU_Read16SA1IRAM:
 		sltiu t0,R_Addr,0x07FF
-		beq t0,zr,_SNCPU_Read16_Slow
+		beq t0,zr,_SNCPU_Read16SA1ROM
 		nop
 		lui t1,%hi(g_SNCPU_SA1IRAM)
 		lw t1,%lo(g_SNCPU_SA1IRAM)(t1)
@@ -1631,6 +1649,34 @@ _SNCPU_Read16SA1IRAM:
 		srl t0,R_Data,8
 		jr ra
 		sb t0,SNCPU_uOpenBus
+/* Two individually timed ROM bytes in one mapped page. Keep the
+   byte path for page/wrap boundaries and every non-ROM device. */
+_SNCPU_Read16SA1ROM:
+        srl     t0,R_Addr,16
+        sltiu   t0,t0,0xC0
+        bne     t0,zr,_SNCPU_Read16_Slow
+        andi    t0,R_Addr,SNCPU_BANK_MASK
+        xori    t0,t0,SNCPU_BANK_MASK
+        beq     t0,zr,_SNCPU_Read16_Slow
+        srl     t0,R_Addr,SNCPU_BANK_SHIFT
+        sll     t0,t0,4
+        addu    t0,t0,R_pCpu
+        lw      t1,SNCPU_pMem(t0)
+        beq     t1,zr,_SNCPU_Read16_Slow
+        lbu     t2,SNCPU_uBankCycle(t0)
+        addu    t1,t1,R_Addr
+        lbu     R_Data,0(t1)
+        lbu     t0,1(t1)
+        sll     t0,t0,8
+        or      R_Data,R_Data,t0
+        addiu   R_CpuCycle,R_CpuCycle,2
+        subu    R_Cycles,R_Cycles,t2
+        SNCPU_SA1_ROM_PENALTY(t2)
+        subu    R_Cycles,R_Cycles,t2
+        SNCPU_SA1_ROM_PENALTY(t2)
+        srl     t0,R_Data,8
+        jr      ra
+        sb      t0,SNCPU_uOpenBus
 #endif
 
 _SNCPU_Read16_Slow:
@@ -2544,6 +2590,28 @@ SNCPU_ASM_EXECUTE:
 		sw		zr,SP_PCBank
         move	R_PCCycles,zr
 		lui		R_PCCount,0xC000							// invalidate PCCount
+
+#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+        /* SA-1 often enters for only one or two instructions. Map the
+           initial PC directly instead of bouncing through Fetch8Update
+           and its subroutine return. Only mapped pages qualify; traps
+           retain the canonical fetch path. Host bus recording is unchanged. */
+#if !defined(SNCPU_ASM_VARIANT_SA1)
+        lw      t0,SP_SA1Exec
+        beq     t0,zr,_SNCPUExecute_Loop
+        nop
+#endif
+        srl     t0,R_PC,SNCPU_BANK_SHIFT
+        sll     t0,t0,4
+        addu    t0,t0,R_pCpu
+        lw      t1,SNCPU_pMem(t0)
+        beq     t1,zr,_SNCPUExecute_Loop
+        lbu     R_PCCycles,SNCPU_uBankCycle(t0)
+        sw      t1,SP_PCBank
+        andi    R_PCCount,R_PC,SNCPU_BANK_MASK
+        xori    R_PCCount,R_PCCount,SNCPU_BANK_MASK
+        addu    R_PC,R_PC,t1
+#endif
 
 // interpreter loop
 

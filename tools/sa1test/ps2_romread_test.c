@@ -1,0 +1,114 @@
+/* Native EE regression for mapped SA-1 ROM reads and short interpreter
+   entries. Synthetic program/data only; run in strict PCSX2 or on PS2. */
+#include <stdio.h>
+#include <string.h>
+#include <kernel.h>
+#include <sio.h>
+#include <stdarg.h>
+#include "types.h"
+#include "sncpu.h"
+#include "sncpu_c.h"
+
+extern Int32 SNCPUExecute_ASM_SA1(SNCpuT *);
+static void report(const char *format, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap,format);
+    vsnprintf(line,sizeof(line),format,ap);
+    va_end(ap);
+    sio_putsn(line);
+}
+static SNCpuT cpu, host;
+static Uint8 rom[0x40000];
+typedef struct {
+    SNCpuRegsT regs;
+    Int32 cycles, counter[SNCPU_COUNTER_NUM];
+    Uint32 machine, conflicts;
+    Uint8 bus, signal;
+} Result;
+
+static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int native)
+{
+    Result result;
+    memset(&result,0,sizeof(result));
+    SNCPUNew(&cpu);
+    SNCPUSetBank(&cpu,0xC00000,sizeof(rom),rom,FALSE);
+    SNCPUSetMemSpeed(&cpu,0,SNCPU_MEM_SIZE,SNCPU_CYCLE_FAST);
+    SNCPUSA1BusTagCpu(&cpu);
+    SNCPUSA1BusSetHost(&host);
+    SNCPUSA1BusSetExecCpu(&cpu);
+    if (shared) {
+        /* Overlapping and disjoint accesses in the first few SA-1 ticks. */
+        for (Uint32 clock=8;clock<=48;clock+=8) {
+            host.Counter[SNCPU_COUNTER_LINE]=(Int32)clock;
+            SNCPUSA1BusRecord(&host,0xC10000,8,1);
+        }
+        SNCPUSA1BusFinalize(48);
+    }
+    cpu.Regs.rPC=pc;
+    cpu.Regs.rP=flags;
+    cpu.Regs.rE=0;
+    cpu.Regs.rA.w=0x9A57;
+    cpu.Regs.rX.w=0;
+    cpu.Regs.rY.w=0;
+    cpu.Regs.rS.w=0x1ff;
+    cpu.uOpenBus=0xAB;
+    SNCPUAddCycles(&cpu,budget);
+    cpu.bRunning=TRUE;
+    if (native) SNCPUExecute_ASM_SA1(&cpu);
+    else {
+        SNCPUSetSA1TimingCPU(&cpu);
+        SNCPUExecute_C(&cpu);
+        SNCPUSetSA1TimingCPU(NULL);
+    }
+    result.regs=cpu.Regs;
+    result.cycles=cpu.Cycles;
+    memcpy(result.counter,cpu.Counter,sizeof(result.counter));
+    result.machine=cpu.uCpuCycleCount;
+    result.conflicts=SNCPUSA1BusGetConflictTicks();
+    result.bus=cpu.uOpenBus;
+    result.signal=cpu.uSignal;
+    SNCPUSA1BusSetHost(NULL);
+    SNCPUSA1BusSetExecCpu(NULL);
+    return result;
+}
+
+int main(void)
+{
+    static const Uint32 pcs[]={0xC08000,0xC09FFC,0xC09FFF,0xC0FFFE};
+    static const Uint32 data[]={0xC10000,0xC10001,0xC11FFE,0xC11FFF,0xC1FFFF};
+    static const Uint8 ops[]={0xAF,0xBF,0x2F,0xCF};
+    static const Int32 budgets[]={1,7,24,48};
+    unsigned cases=0, failures=0;
+    sio_init(38400,0,0,0,0);
+    report("SA1 ROM native differential start\n");
+    SNCPUNew(&host);
+    for (unsigned p=0;p<sizeof(pcs)/sizeof(pcs[0]);++p)
+    for (unsigned a=0;a<sizeof(data)/sizeof(data[0]);++a)
+    for (unsigned o=0;o<sizeof(ops)/sizeof(ops[0]);++o)
+    for (unsigned b=0;b<sizeof(budgets)/sizeof(budgets[0]);++b)
+    for (unsigned width=0;width<2;++width)
+    for (unsigned shared=0;shared<2;++shared) {
+        const Uint32 pc=pcs[p],addr=data[a];
+        const Uint8 prog[]={ops[o],(Uint8)addr,(Uint8)(addr>>8),(Uint8)(addr>>16),0xEA,0xEA,0xEA,0xEA,0xEA};
+        memset(rom,0xEA,sizeof(rom));
+        for (unsigned i=0;i<sizeof(prog);++i)
+            rom[(pc&0x30000u)|((pc+i)&0xFFFFu)]=prog[i];
+        rom[addr-0xC00000]=0xD3; rom[addr-0xC00000+1]=0x91;
+        const Uint8 flags=width ? 0x34 : 0x04;
+        const Result ref=execute(pc,flags,budgets[b],shared,0);
+        const Result got=execute(pc,flags,budgets[b],shared,1);
+        ++cases;
+        if (memcmp(&ref,&got,sizeof(ref))) {
+            if (++failures<=8)
+                report("SA1 ROM FAIL pc=%06X addr=%06X op=%02X P=%02X budget=%d shared=%d cycles=%d/%d machine=%u/%u conflicts=%u/%u A=%04X/%04X PC=%06X/%06X bus=%02X/%02X\n",
+                    pc,addr,ops[o],flags,budgets[b],shared,ref.cycles,got.cycles,
+                    ref.machine,got.machine,ref.conflicts,got.conflicts,ref.regs.rA.w,got.regs.rA.w,
+                    ref.regs.rPC,got.regs.rPC,ref.bus,got.bus);
+        }
+    }
+    report("SA1 ROM native differential: %u cases, %u failures\n",cases,failures);
+    SleepThread();
+    return failures!=0;
+}

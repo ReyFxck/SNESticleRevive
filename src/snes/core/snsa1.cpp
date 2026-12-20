@@ -1922,5 +1922,20 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 		m_State.ExecutedCycles += uTicks;
 		return;
 	}
+	// A short slice may only repay an instruction's previous overshoot.
+	// In that case there is no bus access, IRQ check or idle decoding.
+	// DMA, STOP and latched polling retain their existing precedence.
+	if (uTicks && !m_State.DMARunning && !m_bIdlePollSleeping &&
+	    !(m_Cpu.uSignal & SNCPU_SIGNAL_STP))
+	{
+		const Int32 units=(Int32)(uTicks*SNCPU_CYCLE_FAST);
+		if (m_Cpu.Cycles<=-units)
+		{
+			SNCPUAddCycles(&m_Cpu,units);
+			m_State.ExecutionSlices++;
+			m_State.ExecutedCycles+=uTicks;
+			return;
+		}
+	}
 	RunScheduled(uTicks, nBusClock, pBusCycles);
 }

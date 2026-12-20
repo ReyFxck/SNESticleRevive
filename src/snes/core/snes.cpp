@@ -2479,7 +2479,7 @@ void SnesSystem::RescheduleLineIRQ(Bool bAllowImmediate)
 struct SCPUIRAMPollPair
 {
     Uint32 pc, addr;
-    Uint8 loadBytes, branch, rel;
+    Uint8 loadBytes, branch, rel, speed, loadCost, lastOperand;
 };
 
 static Bool DecodeSCPUIRAMPollPair(const SNCpuT &cpu, Uint32 pc,
@@ -2544,19 +2544,28 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
     for (unsigned i=0;i<count;++i) {
         const SNCpuBankT &mem=m_Cpu.Bank[pairs[i].addr>>SNCPU_BANK_SHIFT];
         if (mem.pMem || mem.pReadTrapFunc!=Read2000) return FALSE;
+        pairs[i].speed=mem.uBankCycle;
+        pairs[i].loadCost=pairs[i].loadBytes*bank.uBankCycle+mem.uBankCycle;
+        pairs[i].lastOperand=bank.pMem[pairs[i].pc+pairs[i].loadBytes-1];
     }
     m_Cpu.nAbortCycles=0;
     m_Cpu.bRunning=TRUE;
     while (m_Cpu.Cycles>0 && !m_Cpu.uSignal && !m_bLineIRQReschedule) {
         const SCPUIRAMPollPair &pair=pairs[phase];
         if (pc==pair.pc) {
-            const Uint32 speed=m_Cpu.Bank[pair.addr>>SNCPU_BANK_SHIFT].uBankCycle;
-            m_Cpu.Cycles -= pair.loadBytes*bank.uBankCycle+speed;
+            m_Cpu.Cycles -= pair.loadCost;
             m_Cpu.uCpuCycleCount += pair.loadBytes+1;
-            // The last operand byte is on the bus before the data read.
-            m_Cpu.uOpenBus=bank.pMem[pc+pair.loadBytes-1];
-            SNCPUSA1BusRecord(&m_Cpu,pair.addr,speed,1);
-            const Uint8 value=SNCPURead8(&m_Cpu,pair.addr);
+            // The admitted $3000-$37FF physical I-RAM read has no
+            // other trap side effects. Keep the original bus timestamp,
+            // synchronization, chip read accounting and open-bus latch.
+            m_Cpu.uOpenBus=pair.lastOperand;
+            SNCPUSA1BusRecord(&m_Cpu,pair.addr,pair.speed,1);
+            SyncSA1();
+#if SNDBG_LOG
+            ++g_DbgChipReads[SNDBG_CHIP_SA1];
+#endif
+            const Uint8 value=m_SA1.ReadIRAM((Uint16)pair.addr);
+            m_Cpu.uOpenBus=value;
             m_Cpu.Regs.rA.b.l=value;
             m_Cpu.Regs.rP=(m_Cpu.Regs.rP & ~(SNCPU_FLAG_N|SNCPU_FLAG_Z)) |
                           (value & SNCPU_FLAG_N) | (value?0:SNCPU_FLAG_Z);

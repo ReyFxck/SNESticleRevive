@@ -197,21 +197,44 @@ void SNCPUSA1BusRecord(SNCpuT *pCpu, Uint32 uAddr, Uint32 uCyclesPerByte, Uint32
 void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 {
 	Uint32 uCount=g_SNCPU_SA1BusEventCount;
-	while (g_SNCPU_SA1BusFinalized<uCount) {
-		Uint32 i=g_SNCPU_SA1BusFinalized, uInfo=g_SNCPU_SA1BusEventInfo[i];
+	Uint32 i=g_SNCPU_SA1BusFinalized;
+	while (i<uCount) {
+		Uint32 uInfo=g_SNCPU_SA1BusEventInfo[i];
 		Uint32 uEnd=uInfo&0xFFFFu, nBytes=(uInfo>>17)&3u;
 		Bool bFast=(uInfo&(1u<<16))?TRUE:FALSE;
 		Uint32 uSpeed=bFast?SNCPU_CYCLE_FAST:SNCPU_CYCLE_SLOW, uDuration, uStart;
 		Uint8 uType;
 		if (uEnd>uMasterClock) break;
 		uType=(Uint8)((uInfo>>19)&3u);
-		if (uType && uEnd) {
+		/* A single aligned slow byte occupies exactly four SA-1 ticks.
+		   ROM and I-RAM dominate short active synchronization slices.
+		   Keep the generic path for odd clocks, boundaries and every
+		   other bus event. Preserve a stronger overlapping I-RAM mark. */
+		if (nBytes==1 && !bFast && uEnd>=8 && !(uEnd&1) &&
+		    uEnd<=2*SNCPU_SA1_BUS_TICK_MAX &&
+		    (uType==SNCPU_SA1_BUS_ROM || uType==SNCPU_SA1_BUS_IRAM) &&
+		    (((uEnd-8)>>1)&31)<=28) {
+			const Uint32 first=(uEnd-8)>>1;
+			const Uint32 end=(first+3)*SNCPU_CYCLE_FAST+1;
+			Uint8 *p=g_SNCPU_SA1BusPenaltyUnits[uType]+first*SNCPU_CYCLE_FAST;
+			g_SNCPU_SA1BusBits[uType][first>>5]|=15u<<(first&31);
+			if (end>g_SNCPU_SA1BusDirtyEnd[uType]) g_SNCPU_SA1BusDirtyEnd[uType]=end;
+			if (uType==SNCPU_SA1_BUS_ROM) {
+				p[0]=p[6]=p[12]=p[18]=SNCPU_CYCLE_FAST;
+			} else {
+				if (!p[0]) p[0]=SNCPU_CYCLE_FAST;
+				if (!p[6]) p[6]=SNCPU_CYCLE_FAST;
+				if (!p[12]) p[12]=SNCPU_CYCLE_FAST;
+				if (!p[18]) p[18]=SNCPU_CYCLE_FAST;
+			}
+		} else if (uType && uEnd) {
 			if (!nBytes) nBytes=1;
 			uDuration=uSpeed*nBytes; uStart=(uEnd>=uDuration)?uEnd-uDuration:0;
 			SNCPUSA1BusMark(uType,uStart>>1,(uEnd-1)>>1,bFast);
 		}
-		g_SNCPU_SA1BusFinalized++;
+		++i;
 	}
+	g_SNCPU_SA1BusFinalized=i;
 }
 Uint32 SNCPUSA1BusPenalty(SNCpuT *pSA1Cpu, Uint32 uAddr, Uint32 uCyclesPerByte)
 {
