@@ -3,9 +3,12 @@
 # Generates the embedded user-interface font assets.
 
 from PIL import Image, ImageFont, ImageDraw
-FONT="/projects/sandbox/_fontwork/m5x7.ttf"; SIZE=16; NAME="ui"; ATLAS_W=256; GAP=1
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+FONT=str(ROOT / "assets/font/m5x7.ttf"); SIZE=16; NAME="ui"; ATLAS_W=256; GAP=1
 charset=list("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 charset+=list("({[<!@#$%^&*?_+-=;,")+['"']+list("/~>]}).:'")+['\\','|']
+charset+=list("áí")
 f=ImageFont.truetype(FONT,SIZE); asc,desc=f.getmetrics(); canvasH=asc+desc+4
 
 glyphs={}; gMinY,gMaxY=999,-1
@@ -16,7 +19,7 @@ for ch in charset:
         for x in range(W):
             if px[x,y]>=128: mnx=min(mnx,x);mxx=max(mxx,x);mny=min(mny,y);mxy=max(mxy,y)
     glyphs[ch]=(px,mnx,mny,mxx,mxy)
-    if mxx>=0: gMinY=min(gMinY,mny);gMaxY=max(gMaxY,mxy)
+    if mxx>=0 and ord(ch)<128: gMinY=min(gMinY,mny);gMaxY=max(gMaxY,mxy)
 bandH=gMaxY-gMinY+1; print("band",gMinY,gMaxY,"bandH",bandH)
 
 # Build a per-glyph 0/1 matrix over the shared band, at its NATURAL size.
@@ -30,6 +33,12 @@ for ch in charset:
         mats[ch]=[[0,0,0] for _ in range(bandH)]; continue
     w=mxx-mnx+1
     mat=[[1 if px[mnx+xx,gMinY+yy]>=128 else 0 for xx in range(w)] for yy in range(bandH)]
+    # Accents above the original ASCII band use its first spare rows.
+    # Do not change the existing nine-pixel line height or any ASCII glyph.
+    if ord(ch)>=128 and mny<gMinY:
+        for yy in range(mny,gMinY):
+            for xx in range(w):
+                mat[yy-mny][xx] |= int(px[mnx+xx,yy]>=128)
     mats[ch]=mat
 
 entries=[];x=GAP;y=GAP
@@ -65,10 +74,11 @@ print("=== verify 'Hi. A:b! v0.3' ===")
 for r in ds("Hi. A:b! v0.3"): print(r)
 
 data=atlas.tobytes()
-with open("/projects/sandbox/_fontwork/font_%s.cpp"%NAME,"w") as o:
+with open(ROOT / ("src/common/base/font_%s.cpp"%NAME),"w") as o:
+    o.write("/*\n * Copyright (c) 1997-2004-2022 Icer Addis\n * Re-Worked By ReyFxck, Claude Aí, ChatGPT\n *\n * Description:\n *   Implements font ui behavior for shared base utilities.\n */\n\n")
     o.write("/* UI font atlas - generated from m5x7 (Daniel Linssen, CC0) @ size %d.\n"%SIZE)
     o.write("   Atlas %dx%d RGBA8 + explicit glyph map. Natural (un-dilated) glyphs;\n"%(ATLAS_W,H))
-    o.write("   the 2x integer draw makes 1px ink crisp on screen. Regen via tools/font_gen_ui.py. */\n")
+    o.write("   integer 1x/2x drawing keeps 1px ink crisp. Regen via tools/font_gen_ui.py. */\n")
     o.write('#include "types.h"\n#include "font.h"\n\n')
     o.write("unsigned char _FontData_%s[%d] _ALIGN(16) = {\n"%(NAME,ATLAS_W*H*4))
     for i in range(0,len(data),16): o.write("    "+",".join("0x%02X"%b for b in data[i:i+16])+",\n")

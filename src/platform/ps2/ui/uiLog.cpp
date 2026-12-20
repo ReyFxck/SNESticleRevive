@@ -53,58 +53,79 @@ static void _MenuPrintAlignCenter(int x, int y, const char *str, Bool bHighlight
     }
 }
 
-static void _MenuHeader(int vy, const char *str)
-{
-    PolyColor4f(0.0f, 0.2f, 0.2f, 0.5f);
-	PolyRect(32, vy, 256-64, 9);
-	FontColor4f(0.0, 0.8f, 0.8f, 1.0f);
-    _MenuPrintAlignCenter(128, vy, str);
-}
-
 /* Credit roles reflect README and NOTICE; no network or image decoding at
    runtime. The original project logo occupies the lower half of the IIF. */
-static const char *const s_CreditLines[] = {
-    "ReyFxck - revival, PS2 & RF-AUDS2",
-    "Icer Addis (iaddis) - SNESticle",
-    "Sardu - recovered MIT source (2022)",
-    "tmaul / Wolf3s - earlier improvements",
-    "nesdev-org - MesenCE NES core",
-    "Mesen2 - NES palette reference",
-    "Vinicius Nunes (itsveenee) - Aurora",
-    "yan00png - Super FX reference",
-    "Hugo Garcia - PS2SNESticle / netplay",
-    "Adriano Oliveira - hardware tests",
-    "anyi - CJK localization reference",
-    "SingleStepTests/65816 - CPU vectors",
-    "ares / snes_spc (Shay Green) - APU",
-    "Snes9x family - cartridge references",
-    "PS2SDK / ps2dev / gsKit",
-    "OPL / PicoDrive PS2 / uLaunchELF",
-    "libxmp - Claudio Matsuoka",
-    "Hipolito Carraro Jr / tatokis",
-    "upng - Sean Middleditch",
-    "Lode Vandevenne - PNG reference",
-    "Daniel Linssen - m5x7 font",
-    "Claude AI / ChatGPT - development",
-    "Thanks to testers and contributors",
-    "GPL v3+ / original MIT / NOTICE"
+static const struct { const char *text; Bool heading; } s_CreditLines[] = {
+    { "SNESticle Revive Emulator for PS2", TRUE },
+    { "Modder - ReyFxck - Thomas Reis.", FALSE },
+    { "", FALSE },
+    { "SPECIAL THANKS:", TRUE },
+    { "Icer Addis (iaddis) - SNESticle (Creator)", FALSE },
+    { "Sardu - recovered MIT source (2022)", FALSE },
+    { "tmaul / Wolf3s - fork VARIOUS fixed", FALSE },
+    { "", FALSE },
+    { "CORE AND FIXES:", TRUE },
+    { "nesdev-org - MesenCE NES core", FALSE },
+    { "Icer Addis (iaddis) - SNESticle", FALSE },
+    { "ares / snes_spc (Shay Green) - APU", FALSE },
+    { "", FALSE },
+    { "FIXES AND HELP:", TRUE },
+    { "Mesen2 - NES palette reference", FALSE },
+    { "Vinicius Nunes (itsveenee) - Aurora", FALSE },
+    { "yan00png - Super FX reference", FALSE },
+    { "Hugo Garcia - PS2SNESticle / netplay", FALSE },
+    { "", FALSE },
+    { "SPREAD THE WORD AND HELP", TRUE },
+    { "Adriano Oliveira - hardware various tests", FALSE },
+    { "Iran Games - YouTube vídeos and hw tests", FALSE },
+    { "Hard Level - YouTube vídeos and hw tests", FALSE },
+    { "yan00png - hardware Various tests", FALSE },
+    { "Vito - hardware Various tests", FALSE },
+    { "", FALSE },
+    { "EXTRAS", TRUE },
+    { "anyi - CJK localization reference", FALSE },
+    { "SingleStepTests/65816 - CPU vectors", FALSE },
+    { "Snes9x family - cartridge references", FALSE },
+    { "", FALSE },
+    { "TOOLS:", TRUE },
+    { "PS2SDK / ps2dev / gsKit", FALSE },
+    { "RFAuds2 áudio by me", FALSE },
+    { "libxmp - Claudio Matsuoka", FALSE },
+    { "Lode Vandevenne - PNG reference", FALSE },
+    { "Daniel Linssen - m5x7 font", FALSE },
+    { "Hipolito Carraro Jr / tatokis", FALSE },
+    { "upng - Sean Middleditch", FALSE },
+    { "", FALSE },
+    { "Claude AI / ChatGPT - development", FALSE },
+    { "Thanks to testers and contributors", FALSE },
+    { "", FALSE },
+    { "OTHER REFERENCES:", TRUE },
+    { "OPL / PicoDrive PS2 / uLaunchELF", FALSE },
+    { "", FALSE },
+    { "LICENSE:", TRUE },
+    { "GPL v3+ / original MIT / NOTICE", FALSE },
 };
 enum { CREDIT_ROWS=11, CREDIT_COUNT=sizeof(s_CreditLines)/sizeof(s_CreditLines[0]) };
 
 void CLogScreen::DrawCredits()
 {
     UiChromeHeader(I18nTranslate("CREDITS"), TRUE);
-    UiIconsDrawLogo(36,24,184,46);
+    UiIconsDrawLogo(46,25,164,46);
     FontSelect(0);
-    FontColor4f(1,1,1,1);
     if (m_iCreditScroll < 0) m_iCreditScroll=0;
     if (m_iCreditScroll > CREDIT_COUNT-CREDIT_ROWS) m_iCreditScroll=CREDIT_COUNT-CREDIT_ROWS;
     for (Int32 i=0;i<CREDIT_ROWS;++i) {
-        const char *line=s_CreditLines[m_iCreditScroll+i];
-        _MenuPrintAlignCenter(128,72+i*11,line);
+        const Int32 index=m_iCreditScroll+i;
+        const char *line=s_CreditLines[index].text;
+        if (s_CreditLines[index].heading)
+            FontColorExact4f(0,1,1,1);
+        else
+            FontColor4f(1,1,1,1);
+        _MenuPrintAlignCenter(128,74+i*11,line);
     }
-    UiChromeScroll(m_iCreditScroll>0,m_iCreditScroll+CREDIT_ROWS<CREDIT_COUNT,238,73,183);
-    UiChromeHint(UI_ICON_SQUARE,UI_ICON_COUNT,58,198,I18nTranslate("Back to log"));
+    UiChromeScroll(m_iCreditScroll>0,m_iCreditScroll+CREDIT_ROWS<CREDIT_COUNT,242,73,184);
+    UiChromeHint(UI_ICON_UP,UI_ICON_DOWN,22,198,I18nTranslate("Scroll"));
+    UiChromeHint(UI_ICON_SQUARE,UI_ICON_COUNT,129,198,I18nTranslate("Back to log"));
 }
 
 void CLogScreen::Draw()
@@ -153,8 +174,8 @@ void CLogScreen::Process()
 
 void CLogScreen::Input(Uint32 buttons, Uint32 trigger)
 {
+    if (trigger & PAD_SQUARE) { m_bCredits=!m_bCredits; return; }
     if (m_bCredits) {
-        if (trigger & PAD_SQUARE) m_bCredits=FALSE;
         if (trigger & PAD_UP) --m_iCreditScroll;
         if (trigger & PAD_DOWN) ++m_iCreditScroll;
         return;

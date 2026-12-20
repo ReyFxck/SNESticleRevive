@@ -293,7 +293,8 @@ struct HudLines {
         if (maxWidth > 244) FontSetCompact(TRUE);
         const int h=FontGetHeight()+2;
         const int corner=MainLoopFPSGetCorner();
-        const int y=(corner&2) ? 218-count*h : 6;
+        // Keep top HUD below the field/overscan edge (including mobile emulators).
+        const int y=(corner&2) ? 218-count*h : 24;
         PolyBlend(TRUE);
         _FPSColor();
         for (int i=0;i<count;++i) {

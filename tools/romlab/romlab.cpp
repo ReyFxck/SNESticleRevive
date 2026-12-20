@@ -56,6 +56,7 @@ extern "C" void DLog(const char *format, ...)
 }
 
 extern Bool g_RomLabSCPUPollFastPath;
+extern Bool g_RomLabSA1ROMPollOnly;
 extern Bool g_RomLabWRAMPollFastPath;
 extern Uint64 g_RomLabWRAMPollSkipped;
 extern Uint64 g_RomLabBlockMoveBytes;
@@ -550,6 +551,10 @@ static void PrintRunSummary(const Options &options, const RunResult &result,
 
 static int RunCommand(const Options &options)
 {
+    // Opt in to the SA-1 ROM/private-WRAM span alone for replay differential.
+    const char *sa1RomPoll=getenv("ROMLAB_SA1_ROM_POLL");
+    g_RomLabSA1ROMPollOnly=sa1RomPoll && strcmp(sa1RomPoll,"1")==0;
+
     std::string error;
     SnesRom rom;
     if (!OpenRom(options.RomPath, &rom, &error))
@@ -2505,6 +2510,54 @@ static bool CheckSCPUPollDifferential()
     puts("S-CPU polling differential: PASS"); return true;
 }
 
+static bool CheckSA1ROMPollDifferential()
+{
+    for (unsigned fixture=0; fixture<5; ++fixture) {
+        std::unique_ptr<SnesStateT> states[2];
+        Uint32 machine[2], conflicts[2]; Uint8 openBus[2];
+        for (int fast=0;fast<2;++fast) {
+            auto image=BuildSelfTestRom();
+            auto *header=(SNRomInfoT *)&image[0x7fc0];
+            header->RomMakeup=0x23; header->RomType=0x35; header->SRAMSize=3;
+            const Uint8 sa1[]={0xea,0xea,0x80,0xfc};
+            const Uint8 poll[]={0xa5,0x90,(Uint8)(fixture==2?0xd0:0xf0),0xfc};
+            memcpy(image.data(),sa1,sizeof(sa1));
+            memcpy(image.data()+0x100,poll,sizeof(poll));
+            CMemFileIO file; file.Open(image.data(),(Uint32)image.size());
+            SnesRom rom;
+            if (rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE || rom.m_eMapping!=SNROM_MAPPING_SA1) return false;
+            SnesSystem system; system.SetSnesRom(&rom); system.Reset();
+            SNCpuT *cpu=system.GetCpu();
+            SNCPUWrite8(cpu,0x002203,0); SNCPUWrite8(cpu,0x002204,0x80);
+            SNCPUWrite8(cpu,0x002200,0);
+            SNCPUWrite8(cpu,0x7e0090,fixture==2?0x80:0);
+            cpu->Regs.rPC=(fixture==4?0x808100:0x008100)+(fixture==1?2:0);
+            if (fixture==4) SNCPUWrite8(cpu,0x00420d,1);
+            cpu->Regs.rE=0; cpu->Regs.rP=SNCPU_FLAG_M|SNCPU_FLAG_X|SNCPU_FLAG_I|SNCPU_FLAG_Z;
+            cpu->Regs.rA.w=0x4200; cpu->Regs.rDB=0; cpu->Regs.rDP=fixture==3?0x3000:0;
+            cpu->uSignal=0;
+            Emu::SysInputT input={};
+            for (size_t i=1;i<EMUSYS_DEVICE_NUM;++i) input.uPad[i]=EMUSYS_DEVICE_DISCONNECTED;
+            g_RomLabSCPUPollFastPath=(Bool)fast; g_RomLabSCPUPollSkipped=0;
+            for (int f=0;f<3;++f) system.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
+            if (fast && ((g_RomLabSCPUPollSkipped!=0)!=(fixture!=3))) {
+                fprintf(stderr,"SA1 ROM poll admission %u: %llu\n", fixture,(unsigned long long)g_RomLabSCPUPollSkipped);
+                return false;
+            }
+            states[fast].reset(new SnesStateT); system.SaveState(states[fast].get());
+            machine[fast]=cpu->uCpuCycleCount; openBus[fast]=cpu->uOpenBus;
+            conflicts[fast]=SNCPUSA1BusGetConflictTicks();
+        }
+        g_RomLabSCPUPollFastPath=FALSE;
+        if (memcmp(states[0].get(),states[1].get(),sizeof(SnesStateT)) ||
+            machine[0]!=machine[1] || openBus[0]!=openBus[1] || conflicts[0]!=conflicts[1]) {
+            fprintf(stderr,"SA1 ROM poll differential %u machine=%u/%u open=%02x/%02x conflicts=%u/%u\n",
+                    fixture,machine[0],machine[1],openBus[0],openBus[1],conflicts[0],conflicts[1]); return false;
+        }
+    }
+    puts("SA1 ROM/private WRAM polling differential: PASS (5 fixtures)"); return true;
+}
+
 static bool CheckActiveSCPUPollDifferential()
 {
     const Uint8 activeCode[]={0x18,0xFB,0xA9,0xFF,0x8D,0x2A,0x22,0xC2,0x10,0xA2,0xFF,0x7F,0xCA,0xD0,0xFD,
@@ -2665,7 +2718,7 @@ static int SelfTestCommand()
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;
-    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
+    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckSA1ROMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
     if (!CheckMappedVRAMDMA()) return 1;

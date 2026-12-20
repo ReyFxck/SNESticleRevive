@@ -141,21 +141,20 @@ static int _UIGetIdx(void)
     if (_MainLoop_pScreen == (CScreen*)_MainLoop_pStateScreen ||
         _MainLoop_pScreen == (CScreen*)_MainLoop_pStateBrowserScreen) return 1;
     if (_MainLoop_pScreen == (CScreen*)_MainLoop_pNetworkScreen) return 2;
-    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pLogScreen) return _MainLoop_pLogScreen->IsCredits() ? 4 : 3;
-    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pVideoScreen) return 5;
+    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pLogScreen) return 3;
+    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pVideoScreen) return 4;
     return 0;
 }
 
 static CScreen* _UIByIdx(int idx)
 {
-    switch (idx % 6)
+    switch (idx % 5)
     {
         case 0: return (CScreen*)_MainLoop_pBrowserScreen;
         case 1: return (CScreen*)_MainLoop_pStateScreen;
         case 2: return (CScreen*)_MainLoop_pNetworkScreen;
-        case 3: if (_MainLoop_pLogScreen) _MainLoop_pLogScreen->SetCredits(FALSE); return (CScreen*)_MainLoop_pLogScreen;
-        case 4: if (_MainLoop_pLogScreen) _MainLoop_pLogScreen->SetCredits(TRUE); return (CScreen*)_MainLoop_pLogScreen;
-        case 5: return (CScreen*)_MainLoop_pVideoScreen;
+        case 3: if (_MainLoop_pLogScreen) _MainLoop_pLogScreen->SetCredits(TRUE); return (CScreen*)_MainLoop_pLogScreen;
+        case 4: return (CScreen*)_MainLoop_pVideoScreen;
     }
     return (CScreen*)_MainLoop_pBrowserScreen;
 }
@@ -163,9 +162,9 @@ static CScreen* _UIByIdx(int idx)
 void _UICycle(int dir)
 {
     int idx = _UIGetIdx();
-    for (int n = 0; n < 6; n++)
+    for (int n = 0; n < 5; n++)
     {
-        idx = (idx + dir + 6) % 6;
+        idx = (idx + dir + 5) % 5;
         CScreen *scr = _UIByIdx(idx);
         if (scr)
         {
@@ -186,54 +185,9 @@ void _UICycle(int dir)
     }
 }
 
-static int _MainLoopGetScreenIndex(void)
-{
-    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pBrowserScreen) return 0;
-    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pStateScreen ||
-        _MainLoop_pScreen == (CScreen*)_MainLoop_pStateBrowserScreen) return 1;
-    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pNetworkScreen) return 2;
-    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pLogScreen) return _MainLoop_pLogScreen->IsCredits() ? 4 : 3;
-    if (_MainLoop_pScreen == (CScreen*)_MainLoop_pVideoScreen) return 5;
-    return 0;
-}
-
-static CScreen* _MainLoopGetScreenByIndex(int idx)
-{
-    switch (idx % 6)
-    {
-        case 0: return (CScreen*)_MainLoop_pBrowserScreen;
-        case 1: return (CScreen*)_MainLoop_pStateScreen;
-        case 2: return (CScreen*)_MainLoop_pNetworkScreen;
-        case 3: if (_MainLoop_pLogScreen) _MainLoop_pLogScreen->SetCredits(FALSE); return (CScreen*)_MainLoop_pLogScreen;
-        case 4: if (_MainLoop_pLogScreen) _MainLoop_pLogScreen->SetCredits(TRUE); return (CScreen*)_MainLoop_pLogScreen;
-        case 5: return (CScreen*)_MainLoop_pVideoScreen;
-    }
-    return (CScreen*)_MainLoop_pBrowserScreen;
-}
-
 void _MainLoopCycleScreen(int dir)
 {
-    int idx = _MainLoopGetScreenIndex();
-    for (int n = 0; n < 6; n++)
-    {
-        idx = (idx + dir + 6) % 6;
-        CScreen *scr = _MainLoopGetScreenByIndex(idx);
-        if (scr)
-        {
-            if (scr == (CScreen*)_MainLoop_pStateScreen)
-            {
-                _MainLoopStateMenuSyncStorage();
-                _MainLoopStateMenuRefresh();
-            }
-            else if (scr == (CScreen*)_MainLoop_pBrowserScreen)
-            {
-                _MainLoop_pBrowserScreen->RefreshRootDevices();
-            }
-            _MainLoopSetScreen(scr);
-            _bMenu = TRUE;
-            return;
-        }
-    }
+    _UICycle(dir);
 }
 
 void MainLoopShutdown()

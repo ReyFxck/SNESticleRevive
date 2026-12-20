@@ -215,3 +215,12 @@ leitura/escrita, cruzamento de página, remapeamento e abort. No emulog
 DIAG1, `[snes-cpu-word-trap] reads=N writes=N` conta as palavras atendidas
 pelos helpers, não os bytes. A redução real no tempo do EE deve ser
 medida no hardware.
+
+### Reproduzir o caminho de espera S-CPU particular de cartuchos SA-1
+
+O ambiente `ROMLAB_SA1_ROM_POLL=1` ativa somente o caminho de espera
+em ROM / WRAM privada da S-CPU durante `run`. Compare a mesma ROM e
+o mesmo estado/input contra o modo padrão com `--reference`; o resultado
+serve para equivalência funcional, não para estimar FPS do PS2.
+O `self-test` também compara esse caminho com o interpretador portátil
+em cinco cenários sintéticos, incluindo contenção de ROM pelo SA-1.

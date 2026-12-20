@@ -1195,6 +1195,24 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 		}
 	}
 
+    /* The preserved Batman prototype contains its metadata in the HiROM
+       header area, but its reset vector and program actually use LoROM.
+       Keep the valid metadata, change only the bus wiring, and do not
+       deinterleave. This is a known exception documented by Snes9x.
+       Restrict it to this 8-Mbit ROM-only layout with no valid Lo header. */
+    if (m_uRomBytes == 0x100000u && m_eMapping == SNROM_MAPPING_HIROM &&
+        pCartInfo == pCandidates[1] && pCartInfo &&
+        pCartInfo->RomMakeup == 0x31 && pCartInfo->RomType == 0 &&
+        nScores[0] <= -1000 &&
+        !memcmp(pCartInfo->Title, "BATMAN--REVENGE JOKER", 21))
+    {
+        const Uint16 reset = (Uint16)(m_pRomData[0x7FFC] |
+                                    (m_pRomData[0x7FFD] << 8));
+        // Do not apply the exception to a broken/incomplete reset vector.
+        if (reset >= 0x8000 && m_pRomData[reset & 0x7FFF] == 0x78)
+            m_eMapping = SNROM_MAPPING_LOROM;
+    }
+
 	/* Map modes 25h/35h identify ExHiROM even when a legacy dump duplicates
 	   its header in the ordinary HiROM position. */
 	if (pCartInfo && m_eMapping == SNROM_MAPPING_HIROM &&

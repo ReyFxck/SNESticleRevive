@@ -280,6 +280,28 @@ static void TestVideoRegionHeaderCodes(void)
 	}
 }
 
+// Synthetic metadata and reset markers only; no game bytes in this fixture.
+static void TestBatmanPrototypeMap()
+{
+    for (int kind=0; kind<4; ++kind) {
+        std::vector<Uint8> rom(0x100000, 0);
+        PutHeader(rom, 0xFFC0, kind==3 ? "OTHER HIROM" : "BATMAN--REVENGE JOKER",
+                  0x31, 0x1234, 0x8011, 0x8000);
+        rom[0x7FFC]=0; rom[0x7FFD]=0x80;
+        rom[0]=kind==1 ? 0xFF : 0x78;
+        if (kind==2) PutHeader(rom,0x7FC0,"VALID LOROM",0x20,0xabcd,0x8000,0);
+        CMemFileIO io; SnesRom actual;
+        io.Open(rom.data(),(Uint32)rom.size());
+        CHECK(actual.LoadRom(&io)==Emu::Rom::LOADERROR_NONE, "prototype fixture loads");
+        CHECK(actual.m_eMapping==(kind==0 ? SNROM_MAPPING_LOROM : SNROM_MAPPING_HIROM),
+              "prototype exception must not change normal HiROM or invalid reset");
+        if (kind==0) {
+            CHECK(!strcmp(actual.GetRomTitle(),"BATMAN--REVENGE JOKER"), "retain prototype metadata");
+            CHECK(actual.GetData()[0]==0x78, "do not deinterleave prototype");
+        }
+    }
+}
+
 static void TestPinocchioFalseType1Regression(void)
 {
 	std::vector<Uint8> rom(0x300000, 0xFF);
@@ -596,6 +618,7 @@ int main(void)
 	TestSA1HeaderDetection();
 	TestVideoRegionHeaderCodes();
 	TestPinocchioFalseType1Regression();
+	TestBatmanPrototypeMap();
 	TestStaleChecksumHeaders();
 	TestRealType1StillWorks();
 	Test24MbitBoardDetection();

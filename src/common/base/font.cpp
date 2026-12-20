@@ -371,7 +371,7 @@ Int32 FontGetStrWidth(const Char *pStr)
         Uint32 cp;
         pStr = _FontNextCode(pStr, &cp);
 
-        if (cp < 128)
+        if (cp < 128 || (cp < 256 && pFont->CharMap[cp].u1 > pFont->CharMap[cp].u0))
         {
             if (cp != ' ')
             {
@@ -418,7 +418,7 @@ static void _FontDrawStr(FontT *pFont, Float32 vx, Float32 vy, Float32 vz, const
         Uint32 cp;
         pStr = _FontNextCode(pStr, &cp);
 
-        if (cp < 128)
+        if (cp < 128 || (cp < 256 && pFont->CharMap[cp].u1 > pFont->CharMap[cp].u0))
         {
             /* Re-bind ASCII atlas if we were on CJK (fixes garbled
                English/symbols after Chinese text). */

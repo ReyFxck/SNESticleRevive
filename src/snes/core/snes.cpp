@@ -66,6 +66,7 @@ Bool g_SnesTargetProfileEnabled = FALSE;
 #if SNESTICLE_ROMLAB
 // Trace runs keep every instruction; the ROM Lab differential test opts in.
 Bool g_RomLabSCPUPollFastPath = FALSE;
+Bool g_RomLabSA1ROMPollOnly = FALSE;
 Bool g_RomLabWRAMPollFastPath = TRUE;
 Uint64 g_RomLabWRAMPollSkipped = 0;
 Uint64 g_RomLabBlockMoveBytes = 0;
@@ -108,7 +109,7 @@ static Uint32 g_SA1SyncCalls = 0, g_SA1SyncNoAdvance = 0, g_SA1SyncSamples = 0;
 static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
 static Uint32 g_WRAMPollSkipped = 0, g_HVBJOYPollSkipped = 0;
 static Uint32 g_CPUBlockMoveBytes = 0, g_CPUAPUPollReads = 0;
-static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0;
+static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0, g_SCPUPollROM = 0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
 static Uint32 g_DbgGSURomMapped = 0, g_DbgGSURomRevoked = 0;
@@ -450,7 +451,7 @@ static void SnesDbgResetWindow(void)
 	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
 	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
-	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = 0;
+	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = g_SCPUPollROM = 0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
     memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
     memset(g_DbgGSUSyncTicks, 0, sizeof(g_DbgGSUSyncTicks));
@@ -2587,6 +2588,99 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
     return TRUE;
 }
 
+// Private WRAM cannot be modified by the SA-1. A ROM LDA dp / BEQ or
+// BNE wait can therefore retire without dispatch, provided every ROM
+// fetch is still recorded at its original clock for the shared bus.
+Bool SnesSystem::TryFastForwardSA1ROMPoll(Uint32 pc, const SNCpuBankT &bank)
+{
+    if (bank.bRAM || !bank.pMem || !m_pRom || (m_Cpu.Regs.rDP & 0xff) ||
+        m_Cpu.nAbortCycles || g_SNCPU_SA1BusHostCpu != &m_Cpu ||
+        !g_SNCPU_SA1BusTrackEnabled ||
+        g_SNCPU_SA1HostBusPage[pc >> SNCPU_BANK_SHIFT] != SNCPU_SA1_BUS_ROM)
+        return FALSE;
+    const Uint8 *code = bank.pMem + pc;
+    const bool branch = *code == 0xf0 || *code == 0xd0;
+    if (branch) {
+        if ((pc & SNCPU_BANK_MASK) < 2u) return FALSE;
+        pc -= 2; code -= 2;
+    }
+    if ((pc & SNCPU_BANK_MASK) > SNCPU_BANK_SIZE - 4u ||
+        (pc & 0xffffu) > 0xfffbu || m_pRom->GetBytes() < 4u ||
+        (uintptr_t)code - (uintptr_t)m_pRom->GetData() > m_pRom->GetBytes() - 4u ||
+        code[0] != 0xa5 || (code[2] != 0xf0 && code[2] != 0xd0) || code[3] != 0xfc)
+        return FALSE;
+    const Uint32 addr = (Uint16)(m_Cpu.Regs.rDP + code[1]);
+    const SNCpuBankT &data = m_Cpu.Bank[addr >> SNCPU_BANK_SHIFT];
+    if (!data.pMem || !data.bRAM ||
+        (uintptr_t)data.pMem + addr - (uintptr_t)m_Ram >= sizeof(m_Ram) ||
+        g_SNCPU_SA1HostBusPage[addr >> SNCPU_BANK_SHIFT] != SNCPU_SA1_BUS_NONE)
+        return FALSE;
+    const Uint8 value = data.pMem[addr];
+    const bool wantZero = code[2] == 0xf0;
+    if ((value == 0) != wantZero ||
+        (branch && ((m_Cpu.Regs.rP & SNCPU_FLAG_Z) != 0) != wantZero))
+        return FALSE;
+    const Uint32 speed = bank.uBankCycle;
+    if (speed != (Uint32)SNCPU_CYCLE_FAST && speed != (Uint32)SNCPU_CYCLE_SLOW) return FALSE;
+    const Int32 loadCost = 2u * speed + data.uBankCycle;
+    const Int32 branchCost = 2u * speed + SNCPU_CYCLE_FAST;
+    const Int32 cost = loadCost + branchCost;
+    const Int32 repeat = (m_Cpu.Cycles - 1) / cost;
+    if (repeat <= 0) return FALSE;
+    const Uint32 index = g_SNCPU_SA1BusEventCount;
+    if (index > SNCPU_SA1_BUS_EVENT_MAX ||
+        (Uint32)(repeat+1) > (SNCPU_SA1_BUS_EVENT_MAX - index) / 4u)
+        return FALSE;
+    Uint32 clock = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
+    const Uint32 event = (SNCPU_SA1_BUS_ROM << 19) | (1u << 17) |
+                         (speed == (Uint32)SNCPU_CYCLE_FAST ? (1u << 16) : 0u);
+    Uint32 *out = g_SNCPU_SA1BusEventInfo + index;
+    const Uint32 second = branch ? branchCost : loadCost;
+    for (Int32 i=0; i<repeat; ++i, clock+=cost) {
+        *out++ = event | (clock + speed);
+        *out++ = event | (clock + 2u*speed);
+        *out++ = event | (clock + second + speed);
+        *out++ = event | (clock + second + 2u*speed);
+#if SNESTICLE_ROMLAB
+        if (branch) SnesRomLabTraceCpuHandledOpcode(&m_Cpu, pc+2,code[2]);
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc,code[0]);
+        if (!branch) SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc+2,code[2]);
+#endif
+    }
+    SNCPUConsumeCycles(&m_Cpu, repeat*cost);
+    m_Cpu.uCpuCycleCount += (Uint32)repeat*6u;
+    m_Cpu.Regs.rA.b.l = value;
+    m_Cpu.Regs.rP = (m_Cpu.Regs.rP & ~(SNCPU_FLAG_N|SNCPU_FLAG_Z)) |
+                    (value & SNCPU_FLAG_N) | (value ? 0 : SNCPU_FLAG_Z);
+    m_Cpu.uOpenBus = branch ? value : code[3];
+
+    // Finish exactly the same partial iteration as the interpreter. The
+    // scheduler starts an instruction iff the remaining budget is positive.
+    bool atBranch = branch;
+    while (m_Cpu.Cycles > 0) {
+        *out++ = event | (clock + speed);
+        *out++ = event | (clock + 2u*speed);
+#if SNESTICLE_ROMLAB
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc+(atBranch?2:0),code[atBranch?2:0]);
+#endif
+        const Int32 elapsed = atBranch ? branchCost : loadCost;
+        SNCPUConsumeCycles(&m_Cpu,elapsed);
+        m_Cpu.uCpuCycleCount += 3u;
+        m_Cpu.uOpenBus = atBranch ? code[3] : value;
+        clock += elapsed;
+        atBranch = !atBranch;
+    }
+    m_Cpu.Regs.rPC = pc + (atBranch ? 2u : 0u);
+    g_SNCPU_SA1BusEventCount = (Uint32)(out-g_SNCPU_SA1BusEventInfo);
+#if SNESTICLE_ROMLAB
+    g_RomLabSCPUPollSkipped += (Uint32)repeat;
+#endif
+#if SNDBG_LOG
+    g_SCPUPollROM += (Uint32)repeat;
+#endif
+    return TRUE;
+}
+
 // Skip only complete, side-effect-free iterations of two known polling
 // instruction shapes in private WRAM. Measure one real iteration in the
 // selected backend, and leave the last iteration to normal execution.
@@ -2596,7 +2690,7 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 	return FALSE;
 #endif
 #if SNESTICLE_ROMLAB
-	if (!g_RomLabSCPUPollFastPath) return FALSE;
+	if (!g_RomLabSCPUPollFastPath && !g_RomLabSA1ROMPollOnly) return FALSE;
 #endif
 	if (!m_bSA1 || m_Cpu.Cycles < 160 || m_Cpu.uSignal ||
 	    m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_Cpu.Regs.rE ||
@@ -2606,10 +2700,15 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 	if (clock < 0 || clock + m_Cpu.Cycles > SNES_CYCLESPERLINE)
 		return FALSE;
 	Uint32 pc = m_Cpu.Regs.rPC & 0xFFFFFFu;
+	const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
+	if (bank.pMem && !bank.bRAM)
+		return TryFastForwardSA1ROMPoll(pc, bank);
+#if SNESTICLE_ROMLAB
+	if (g_RomLabSA1ROMPollOnly && !g_RomLabSCPUPollFastPath) return FALSE;
+#endif
 	if ((pc & 0xFE0000u) != 0x7E0000u ||
 	    (pc & SNCPU_BANK_MASK) > SNCPU_BANK_SIZE - 6u)
 		return FALSE;
-	const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
 	if (!bank.pMem || !bank.bRAM) return FALSE;
 	if (TryExecuteSCPUIRAMPoll(pc, bank)) return TRUE;
 	const Uint8 *code = bank.pMem + pc;
@@ -4821,7 +4920,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 					(unsigned long long)g_SA1SampleStep, (unsigned long long)g_SA1SampleIRQ);
 				DLog("[snes-cpu-poll] iterations vblank/iram=%u/%u",
 				     (unsigned)g_SCPUPollVBlank, (unsigned)g_SCPUPollIRAM);
-				DLog("[snes-cpu-poll-active] iram-reads=%u", (unsigned)g_SCPUPollIRAMExecuted);
+				DLog("[snes-cpu-poll-active] iram-reads=%u rom-wram-iterations=%u", (unsigned)g_SCPUPollIRAMExecuted, (unsigned)g_SCPUPollROM);
 				DLog("[snes-sa1-bus] conflict-ticks=%u dropped-events=%u",(unsigned)SNCPUSA1BusGetConflictTicks(),(unsigned)SNCPUSA1BusGetDroppedEvents());
 				DLog("[snes-sa1-idle] fast-forward-ticks=%llu sleep-slices=%llu active=%u",
 					(unsigned long long)m_SA1.GetIdleFastForwardTicks(),
