@@ -76,3 +76,37 @@ execution while the coprocessor is working, with precise bus timing.
 - Secret of Mana's hi-res menu and mixed Mode 7 jitter remain open;
   Trials of Mana untouched as requested. Audible crackle remains
   unverified and no audio changes were made in this batch.
+
+## Additional post-build observations
+
+The heavy f=960–1560 window above is the **save-slot selection screen**,
+not a battle or overworld. A longer 67-second native run with A-button
+inputs advanced both builds to the Peach opening after New Game. The
+guest timelines are not state-matched (wall-timed input); these samples
+describe observed workloads, not a controlled per-frame speedup.
+
+| Native opening window | Selected build core ms | Display FPS | SA-1 inclusive % |
+|---:|---:|---:|---:|
+| 1680 | 26.60 | 29.97 | 38 |
+| 1800 | 30.11 | 26.25 | 43 |
+| 1920 | 39.02 | 20.73 | 51 |
+| 2040 | 28.12 | 29.97 | 40 |
+| 2160 | 28.86 | 29.85 | 40 |
+| 2280 | 29.59 | 29.85 | 39 |
+
+The comparable late intro windows in the earlier build were 31.69 and
+32.53 ms at f=2040 and 2160 (27.77 and 27.67 displayed FPS); do not
+treat the unmatched timestamps as exact scene-aligned A/B. The active
+coprocessor is the major remaining cost here (unlike the menu).
+A standalone R5900 SA-1 interpreter specialization was also built and
+tested privately: 17.31 ms versus 17.61 ms for the shared interpreter
+in seven common menu windows, ~1.7% gain. Kept the shared interpreter
+because the dedicated version needs broader native accuracy testing
+and did not reach 60 FPS.
+
+The published packed Release ELF from CI run 50680118014 booted
+Super Mario RPG through the opening/title to the save menu.
+No detailed performance counters are present in that Release build.
+The longer Batman Diag1 test reached Stage 1 gameplay; three final
+windows measured 11.67 ms core average, 59.94 displayed FPS and zero
+skipped frames. Full-game completion still not tested.
