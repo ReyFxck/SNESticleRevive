@@ -43,6 +43,20 @@ reports implicated this carrier in missing horizontal lines (see
 screenshots showed the menu at 512 dots, but cannot validate the
 historical real-console issue.
 
+An additional native comparison of the Trials of Mana name/menu
+screen (seven common 120-frame windows, frames 1320–2040):
+
+| Metric | Baseline Diag1 | Final 256-dot path | Experimental 512-dot path |
+|---|---:|---:|---:|
+| Core time, ms | 14.095 | 9.042 | 8.983 |
+| GS copy cycles/line | 7659 | 998 | 998 |
+| Guest displayed FPS | 59.94 | 59.94 | 59.94 |
+
+Same scene, wall-timed inputs; no sampled state hash match. The
+35.8% lower core time provides headroom, not above-60 displayed FPS.
+The audio underrun count was 4/5 from cold start, so this is not an
+audio improvement claim.
+
 ## Mode 7 mosaic
 
 Latch the vertical block size until its remaining lines finish when a
@@ -51,9 +65,15 @@ immediately. Reset the block on disable, frame start, and frame-boundary
 save restore. Hardware-oriented tests cover 10,752 fixed samples and
 2,176 mid-field size changes, plus disable/restart, under both HDMA paths.
 The reported Secret of Mana trembling scene was not conclusively
-identified. The automated name-to-gameplay replay observed Mode 7 only
-in a two-frame black transition, so this is not proof of a fix for
-the visible report.
+identified visually. The frame-end register trace alone showed only
+two black Mode 7 frames, but the *scanline* counters reveal another
+18 diagnostic windows with a total of 66,956 Mode 7 lines in the
+name-to-gameplay replay. During the visible effect the game switches
+Mode 7 to Mode 1 mid-frame with horizontal IRQs, and reports no
+mosaic lines. Both baseline and candidate have the same counters
+and identical portable trace hashes. Thus the mosaic fix is not
+proof of a fix for this report; investigate raster IRQ/PPU timing
+and presentation of mixed-mode frames next.
 
 ## SA-1
 
