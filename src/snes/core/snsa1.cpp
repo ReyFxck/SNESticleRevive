@@ -484,6 +484,10 @@ void SNSA1::WriteRegister(Uint16 uAddr, Uint8 uData)
 			IncrementVariablePosition();
 		break;
 	case 0x2259:
+        // The ROM input bus is word addressed. A programmed odd address
+        // selects the same first word as its preceding even address.
+        m_State.Registers[0x059] &= 0xFEu;
+        break;
 	case 0x225A:
 		break;
 	case 0x225B:
@@ -1099,33 +1103,25 @@ void SNSA1::ExecuteArithmetic()
 }
 Uint8 SNSA1::ReadVariableBus(Uint32 uAddr)
 {
-	uAddr &= 0xFFFFFF;
-	Uint8 uBank = (Uint8)(uAddr >> 16);
-	Uint16 uLow = (Uint16)uAddr;
-	Bool bSystemBank = (uBank <= 0x3F || (uBank >= 0x80 && uBank <= 0xBF));
+    uAddr &= 0xFFFFFFu;
+    const Uint8 bank = (Uint8)(uAddr >> 16);
 
-	// VBR intentionally cannot access MMIO. ROM follows the active MMC map.
-	if ((bSystemBank && uLow >= 0x8000) || uBank >= 0xC0)
-		return SNCPURead8(&m_Cpu, uAddr);
+    // The variable-length reader is wired to the cartridge ROM bus,
+    // not the SA-1 CPU bus (Nintendo manual, ch. 8; SnesLab hardware tests).
+    // Lower system-bank halves mirror their upper ROM half; $40-$7F
+    // select the equivalent offset in LoROM bank zero, never BW-RAM.
+    if (bank < 0xC0)
+    {
+        if (bank >= 0x40 && bank < 0x80)
+            uAddr &= 0xFFFFu;
+        uAddr |= 0x8000u;
+    }
 
-	if (bSystemBank)
-	{
-		if (uLow < 0x1000)
-			return (uLow < 0x0800) ?
-			       m_IRAM[uLow & (SNSA1_IRAM_SIZE - 1)] : 0;
-		if (uLow >= 0x3000 && uLow <= 0x3FFF)
-			return (uLow < 0x3800) ?
-			       m_IRAM[uLow & (SNSA1_IRAM_SIZE - 1)] : 0;
-		if (uLow >= 0x6000 && uLow <= 0x7FFF)
-			return ReadSA1BWRAMWindow(uLow);
-	}
-
-	if (uBank >= 0x40 && uBank <= 0x5F)
-		return ReadBWRAMDirect(uAddr);
-	if (uBank >= 0x60 && uBank <= 0x6F)
-		return ReadBitmap(uAddr & 0x0FFFFF);
-
-	return 0;
+    const SNCpuBankT &page = m_Cpu.Bank[uAddr >> SNCPU_BANK_SHIFT];
+    // Honor the live MMC mapping, without invoking an I/O or RAM trap.
+    if (!page.pMem || page.bRAM)
+        return 0xFF;
+    return SNCPURead8(&m_Cpu, uAddr);
 }
 
 void SNSA1::LoadVariableData()

@@ -52,11 +52,19 @@ public:
         (void)pLine512;
         (void)iLine;
     }
+    /* A cache entry is an opaque 1024-byte row in this backend's output
+       format; it must be replayed through ExecHiresCached on the same
+       backend. The default format is still 512 packed BGR555 dots. */
+    virtual void ExecHiresCached(const Uint32 *pRow, Int32 iLine)
+    {
+        ExecHires512((const Uint16 *)pRow, iLine);
+    }
     /* A backend with writable DMA staging can expand indices directly there.
        Other backends retain the ordinary finalized-line contract. */
     virtual Bool ExecHiresIndexed(const Uint8 *pMain, const Uint8 *pSub,
-        const Uint16 *pPalette, Int32 iLine, Uint16 *pCache = NULL)
+        const Uint16 *pPalette, Int32 iLine, Uint32 *pCache = NULL, const Uint32 *pPacked = NULL)
     {
+        (void)pPacked;
         Uint32 Line[256] _ALIGN(64);
         SnesPPUBuildHiresOutput32(Line, pMain, pSub, pPalette);
         if (pCache) memcpy(pCache, Line, sizeof(Line));

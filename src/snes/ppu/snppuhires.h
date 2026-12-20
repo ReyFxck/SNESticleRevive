@@ -48,6 +48,15 @@ _INLINE void SnesPPUBuildHiresPalette16(Uint16 *pOut,
 		pOut[i] = SnesPPUColor15ToGS16(pCGRAM[i], uIntensity);
 }
 
+/* Three independent five-bit components in byte lanes. Adding two such
+   colors cannot carry into another component. Useful for the 256-dot GS
+   compatibility carrier: after adding, discard the half-bit and expand. */
+_INLINE Uint32 SnesPPUHiresPackedColor(Uint16 color)
+{
+    return (color & 31u) | ((Uint32)(color & 0x03e0u) << 3) |
+        ((Uint32)(color & 0x7c00u) << 6);
+}
+
 /* One 32-bit EE store publishes the even/sub and odd/main physical dots.
    pOut contains 256 packed pairs, or 512 PSMCT16 pixels. */
 _INLINE void SnesPPUBuildHiresOutput32(Uint32 *pOut,

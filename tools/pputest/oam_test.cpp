@@ -688,7 +688,29 @@ static void CheckMode7Mosaic()
     ppu.Reset(); ppu.BeginFrame(); ppu.Sync(7);
     ppu.EnqueueWrite(7,0x2106,0x31); ppu.Sync(19);
     for(unsigned line=8;line<=19;++line) Check("mosaic midframe enable",r.sampled[line],8+(line-8)/4*4);
-    std::puts("Mode7 mosaic: 10752 static samples + midframe enable PASS");
+    // Across every size change and position in the first block, horizontal
+    // size changes immediately but the old vertical block must finish.
+    unsigned cases=0;
+    for(unsigned oldSize=1;oldSize<=16;++oldSize)
+    for(unsigned newSize=1;newSize<=16;++newSize)
+    for(unsigned before=1;before<=oldSize;++before) {
+        ppu.Reset(); ppu.BeginFrame();
+        ppu.Write8(0x2106,(Uint8)(((oldSize-1)<<4)|1));
+        ppu.Sync(before);
+        ppu.EnqueueWrite(before,0x2106,(Uint8)(((newSize-1)<<4)|1));
+        ppu.Sync(oldSize+2*newSize);
+        for(unsigned line=before+1;line<=oldSize+2*newSize;++line) {
+            unsigned want=line<=oldSize?1:oldSize+1+(line-oldSize-1)/newSize*newSize;
+            Check("mode7 mosaic active block survives size change",r.sampled[line],want);
+        }
+        ++cases;
+    }
+    ppu.Reset(); ppu.BeginFrame(); ppu.Write8(0x2106,0xf1); ppu.Sync(3);
+    ppu.EnqueueWrite(3,0x2106,0xf0); ppu.Sync(5);
+    ppu.EnqueueWrite(5,0x2106,0x21); ppu.Sync(12);
+    for(unsigned line=4;line<=12;++line)
+        Check("mosaic disable and restart",r.sampled[line],line<6?line:6+(line-6)/3*3);
+    std::printf("Mode7 mosaic: 10752 static samples + %u size changes + disable/restart %s\n",cases,g_Failures?"FAIL":"PASS");
 }
 static void CheckFixedScrollHDMA()
 {

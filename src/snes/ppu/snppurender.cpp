@@ -76,6 +76,7 @@ Uint8 _tsw = 0x3F;
 
 #if CODE_PLATFORM == CODE_PS2
 static Uint16 _SnesPPU_HiresPalette16[256] _ALIGN(64);
+static Uint32 _SnesPPU_HiresPalettePacked[256] _ALIGN(64);
 static Uint32 _SnesPPU_HiresPaletteIntensity = 0xFFFFFFFFu;
 static Bool _SnesPPU_HiresPaletteReady = FALSE;
 
@@ -87,6 +88,8 @@ static _INLINE void _SnesPPUPrepareHiresPalette(
 	{
 		SnesPPUBuildHiresPalette16(_SnesPPU_HiresPalette16,
 			pCGRAM, uIntensity);
+		for (Uint32 i=0;i<256;++i)
+			_SnesPPU_HiresPalettePacked[i] = SnesPPUHiresPackedColor(_SnesPPU_HiresPalette16[i]);
 		_SnesPPU_HiresPaletteIntensity = uIntensity;
 		_SnesPPU_HiresPaletteReady = TRUE;
 	}
@@ -110,7 +113,7 @@ struct SnesPPUHiresLineCacheEntryT
 	   admits the large payload only after the exact key repeats. */
 	Uint32 uReady;
 	Uint8 uAdmissionPad[60];
-	Uint16 uPixels[SNPPU_HIRES_LINE_PIXELS];
+	Uint32 uCarrier[SNPPU_HIRES_LINE_PIXELS / 2];
 };
 
 static SnesPPUHiresLineCacheEntryT
@@ -323,6 +326,7 @@ void SnesPPURender::UpdateCGRAM(Uint32 uAddr, Uint16 uData)
 	{
 		_SnesPPU_HiresPalette16[uAddr] = SnesPPUColor15ToGS16(
 			uData, _SnesPPU_HiresPaletteIntensity);
+		_SnesPPU_HiresPalettePacked[uAddr] = SnesPPUHiresPackedColor(_SnesPPU_HiresPalette16[uAddr]);
 	}
 #endif
 
@@ -486,7 +490,7 @@ void SnesPPURender::RenderLine32(Int32 iLine, Bool bPlanar)
 			g_DbgHiresLineCacheHits++;
 #endif
 			SNTARGET_BEGIN(_targetCachedHires);
-			m_pBlend->ExecHires512(pHiresLineCache->uPixels, iLine);
+			m_pBlend->ExecHiresCached(pHiresLineCache->uCarrier, iLine);
 			SNTARGET_END(Output, _targetCachedHires);
 			return;
 		}
@@ -703,14 +707,14 @@ static Bool bPrint = TRUE;
         {
 #if CODE_PLATFORM == CODE_PS2
 			_SnesPPUPrepareHiresPalette(m_pPPU->GetCGData(), m_pPPU->GetIntensity());
-			Uint16 *pCachePixels = NULL;
+			Uint32 *pCachePixels = NULL;
 #if SNPPU_BG_CACHE
 			if (pHiresLineCache && bHiresLineCachePromote)
-				pCachePixels = pHiresLineCache->uPixels;
+				pCachePixels = pHiresLineCache->uCarrier;
 #endif
 			Bool bProduced = m_pBlend->ExecHiresIndexed(
 				pBlendInfo->uMain8, pBlendInfo->uSub8,
-				_SnesPPU_HiresPalette16, iLine, pCachePixels);
+				_SnesPPU_HiresPalette16, iLine, pCachePixels, _SnesPPU_HiresPalettePacked);
 #if SNPPU_BG_CACHE
 			if (pHiresLineCache)
 			{

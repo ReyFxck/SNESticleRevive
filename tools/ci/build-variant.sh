@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 case "${1:-}" in
     release) diagnostics=0; target_profile=${CI_TARGET_PROFILE:-0}; filename=SNESticle.elf ;;
     diag1) diagnostics=1; target_profile=0; filename=SNESticle-diag1.elf ;;
+    diag1-hires) diagnostics=1; target_profile=0; filename=SNESticle-diag1-hires.elf ;;
     diag2) diagnostics=2; target_profile=0; filename=SNESticle-diag2.elf ;;
     diag1-gsu-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-ref.elf ;;
     diag1-gsu-span-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-span-ref.elf ;;
@@ -23,7 +24,7 @@ case "${1:-}" in
     diag1-gsu-copy) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-copy.elf ;;
     diag1-gsu-texture-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-texture-ref.elf ;;
     diag1-gsu-texture) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-texture.elf ;;
-    *) echo 'usage: build-variant.sh release|diag1|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-gsu-local-pc' >&2; exit 2 ;;
+    *) echo 'usage: build-variant.sh release|diag1|diag1-hires|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-gsu-local-pc' >&2; exit 2 ;;
 esac
 if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
     echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
@@ -77,11 +78,13 @@ if [[ "$1" == diag1-jit || "$1" == diag1-jit-compact || "$1" == diag1-jit-slice 
 fi
 if [[ "$1" == diag1-gsu-span-ref ]]; then structural_setting=1; jit_setting=0; plot_setting=0; mmi_setting=0; fi
 if [[ "$1" == diag1-gsu-ref ]]; then structural_setting=0; jit_setting=0; plot_setting=0; mmi_setting=0; fi
+hires_carrier=0
+if [[ "$1" == diag1-hires ]]; then hires_carrier=1; fi
 vu0_shadow=0
 if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
 make -j"$jobs" --output-sync=target OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}" strip \
-    SNES_DIAGNOSTICS="$diagnostics" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0 \
+    SNES_DIAGNOSTICS="$diagnostics" SNES_CARRIER_NATIVE_HIRES="$hires_carrier" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0 \
     SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="$opt_level" \
     SNGSU_FETCH_RANGE="$range_setting" SNGSU_TEXTURE_KERNEL="$texture_setting" SNGSU_ROM_COPY_KERNEL="$copy_setting" SNGSU_EDGE_KERNEL="$edge_setting" SNGSU_JIT="$jit_setting" SNGSU_STRUCTURAL="$structural_setting" SNGSU_JIT_WIDE="${CI_GSU_JIT_WIDE:-1}" SNGSU_LOCAL_PC="$local_pc" SNGSU_LOCAL_PIPELINE="$local_pipeline" SNGSU_LOCAL_PREFIX="$local_prefix" SNGSU_JIT_ROM_REGION="$rom_region" SNGSU_JIT_SLICE_ONLY="$slice_only" SNGSU_JIT_COMPACT_DISPATCH="$compact_dispatch" SNGSU_JIT_DIRECT_TRACE="$direct_trace" SNGSU_JIT_CONDITIONAL_CHAIN="$conditional_chain" SNGSU_PLOT_SPANS="$plot_setting" SNGSU_MMI_STORE="$mmi_setting" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0
 

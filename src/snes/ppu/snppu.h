@@ -189,7 +189,7 @@ public:
 	Int32                   GetMode7MosaicLine(Int32 line) const
 	{
 		return (m_Regs.mosaic & 1) && m_uMosaicCounter ?
-			line - ((Int32)(m_Regs.mosaic >> 4) + 1 - (Int32)m_uMosaicCounter) : line;
+			line - ((Int32)m_uMosaicBlockSize - (Int32)m_uMosaicCounter) : line;
 	}
 	Uint32                  GetFrameVisibleLines() const                {return m_uFrameVisibleLines;}
 	Bool                    IsFrameInterlace() const                    {return m_bFrameInterlace;}
@@ -330,6 +330,7 @@ private:
 
     Uint32			        m_uLine;
     Uint8                   m_uMosaicCounter;
+    Uint8                   m_uMosaicBlockSize;
     Bool                    m_bVBlank;
     Uint32                  m_uFrameVisibleLines;
     Bool                    m_bFrameInterlace;

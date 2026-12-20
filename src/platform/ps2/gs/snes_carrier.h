@@ -42,4 +42,39 @@ static inline void SnesCarrierFinishHires(u32 *row)
     (void)row;
 #endif
 }
+/* Convert both 512-dot phases directly to the selected DMA carrier.
+   Admitted cache rows can retain this final representation. */
+static inline void SnesCarrierWriteHires(u32 *row, const u16 *pixels)
+{
+    for (unsigned i = 0; i < 256; ++i) {
+        const u32 pair = (u32)pixels[2*i] | ((u32)pixels[2*i+1] << 16);
+#if SNES_CARRIER_NATIVE_HIRES
+        row[i] = pair;
+#else
+        row[i] = SnesCarrierCollapsePair(pair);
+#endif
+    }
+}
+
+static inline void SnesCarrierWriteHiresIndexed(u32 *row,
+    const unsigned char *main, const unsigned char *sub, const u16 *palette)
+{
+    for (unsigned i = 0; i < 256; ++i) {
+        const u32 pair = (u32)palette[sub[i]] | ((u32)palette[main[i]] << 16);
+#if SNES_CARRIER_NATIVE_HIRES
+        row[i] = pair;
+#else
+        row[i] = SnesCarrierCollapsePair(pair);
+#endif
+    }
+}
+/* Packed five-bit channels are precomputed when CGRAM or brightness
+   changes. RGB sums fit in separate bytes; the mask floors each average
+   before expansion, exactly like SnesCarrierCollapsePair. */
+static inline void SnesCarrierWriteHiresIndexedPacked(u32 *row,
+    const unsigned char *main, const unsigned char *sub, const u32 *palette)
+{
+    for (unsigned i = 0; i < 256; ++i)
+        row[i] = 0x80000000u | (((palette[sub[i]] + palette[main[i]]) & 0x003e3e3eu) << 2);
+}
 #endif

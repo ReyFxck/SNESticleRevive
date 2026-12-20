@@ -413,53 +413,45 @@ static void TestSA1BusDecode(void)
 
 static void TestVariableBusMappings(void)
 {
-	Uint8 bwram[0x8000];
-	memset(bwram, 0, sizeof(bwram));
+    std::vector<Uint8> rom(0x800000);
+    Uint8 bwram[0x8000];
+    memset(bwram, 0xA5, sizeof(bwram));
+    for (Uint32 i=0;i<rom.size();++i)
+        rom[i]=(Uint8)((i>>20)*31u+(i>>15)*17u+(i>>8)*3u+i*83u);
 
-	SNSA1 sa1;
-	sa1.SetMemory(NULL, 0, bwram, sizeof(bwram));
-
-	// VBR must use the SA-1 BMAP window, not the raw 24-bit address.
-	sa1.WriteRegister(0x2225, 0x01);
-	bwram[0x2000] = 0x34;
-	bwram[0x2001] = 0x12;
-	sa1.WriteRegister(0x2259, 0x00);
-	sa1.WriteRegister(0x225A, 0x60);
-	sa1.WriteRegister(0x225B, 0x00);
-	CHECK(sa1.ReadRegister(0x230C) == 0x34 &&
-	      sa1.ReadRegister(0x230D) == 0x12,
-	      "VBR $6000-$7FFF must honor $2225 BMAP");
-
-	// Direct BW-RAM on the SA-1 side includes banks $50-$5F.
-	bwram[0x0010] = 0x78;
-	bwram[0x0011] = 0x56;
-	sa1.WriteRegister(0x2259, 0x10);
-	sa1.WriteRegister(0x225A, 0x00);
-	sa1.WriteRegister(0x225B, 0x50);
-	CHECK(sa1.ReadRegister(0x230C) == 0x78 &&
-	      sa1.ReadRegister(0x230D) == 0x56,
-	      "VBR must reach direct BW-RAM in bank $50");
-
-	// $60-$6F is always the bitmap projection. In 4bpp each byte exposes
-	// two pixels, low nibble first.
-	bwram[0] = 0xBA;
-	bwram[1] = 0xDC;
-	sa1.WriteRegister(0x223F, 0x00);
-	sa1.WriteRegister(0x2259, 0x00);
-	sa1.WriteRegister(0x225A, 0x00);
-	sa1.WriteRegister(0x225B, 0x60);
-	CHECK(sa1.ReadRegister(0x230C) == 0x0A &&
-	      sa1.ReadRegister(0x230D) == 0x0B,
-	      "VBR $60-$6F must read the bitmap projection");
-
-	// BMAP bit 7 selects that same bitmap projection for the $6000 window.
-	sa1.WriteRegister(0x2225, 0x80);
-	sa1.WriteRegister(0x2259, 0x00);
-	sa1.WriteRegister(0x225A, 0x60);
-	sa1.WriteRegister(0x225B, 0x00);
-	CHECK(sa1.ReadRegister(0x230C) == 0x0A &&
-	      sa1.ReadRegister(0x230D) == 0x0B,
-	      "VBR must honor $2225 bitmap mode");
+    SNSA1 sa1;
+    sa1.SetMemory(rom.data(), (Uint32)rom.size(), bwram, sizeof(bwram));
+    unsigned cases=0;
+    for (unsigned map=0;map<2;++map)
+    {
+        // Map all four MMC groups to different, upper ROM megabytes.
+        for (unsigned g=0;g<4;++g)
+            sa1.WriteRegister(0x2220+g,(Uint8)(map ? 0x80|(g+4):g));
+        for (unsigned bank=0;bank<256;++bank)
+        for (unsigned addr : {0u,1u,0x2210u,0x3001u,0x6000u,0x7fffu,0x8000u,0xffffu})
+        {
+            unsigned offset;
+            const unsigned even=addr&0xfffeu;
+            if (bank>=0xc0)
+                offset=((bank-0xc0)>>4)*0x100000u+(map?0x400000u:0u)
+                    +(bank&15)*0x10000u+even;
+            else if (bank>=0x40 && bank<0x80)
+                offset=(map?0x400000u:0u)+(even&0x7fffu);
+            else
+            {
+                const unsigned group=(bank>=0x80?2u:0u)+((bank&0x20)?1u:0u);
+                offset=(group+(map?4u:0u))*0x100000u+(bank&31)*0x8000u+(even&0x7fffu);
+            }
+            sa1.WriteRegister(0x2259,(Uint8)addr);
+            sa1.WriteRegister(0x225A,(Uint8)(addr>>8));
+            sa1.WriteRegister(0x225B,(Uint8)bank);
+            CHECK(sa1.ReadRegister(0x230C)==rom[offset] &&
+                  sa1.ReadRegister(0x230D)==rom[offset+1],
+                  "VBR ROM-only mirrors, MMC and odd address alignment");
+            ++cases;
+        }
+    }
+    printf("SA-1 VBR ROM bus: %u mappings PASS\n",cases);
 }
 
 static void TestWriteProtection(void)

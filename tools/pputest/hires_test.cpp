@@ -122,19 +122,26 @@ static void TestHiresPalette()
 	for (intensity = 0; intensity <= 15u; ++intensity)
 	{
 		CaptureHiresBlend blend;
-		Uint16 cached[528];
+		Uint32 cached[264];
 		std::memset(cached, 0xA5, sizeof(cached));
 		SnesPPUBuildHiresPalette16(palette, cgram, intensity);
+        for (Uint32 i=0;i<256;++i) {
+            Uint32 want=(palette[i]&31u)|(((palette[i]>>5)&31u)<<8)|(((palette[i]>>10)&31u)<<16);
+            Check("packed hires palette",SnesPPUHiresPackedColor(palette[i]),want);
+        }
 		SnesPPUBuildHiresOutput32(output, mainLine, subLine, palette);
-		blend.ExecHiresIndexed(mainLine, subLine, palette, 37, cached + 8);
+		blend.ExecHiresIndexed(mainLine, subLine, palette, 37, cached + 4);
 		Check("indexed output preserves line", blend.Line, 37);
-		Check("indexed output and cache", std::memcmp(blend.Pixels, cached + 8, 1024) == 0, TRUE);
+		Check("indexed output and cache", std::memcmp(blend.Pixels, cached + 4, 1024) == 0, TRUE);
 		Check("indexed output pixels", std::memcmp(blend.Pixels, output, 1024) == 0, TRUE);
-		for (Uint32 guard = 0; guard < 8; ++guard)
+		for (Uint32 guard = 0; guard < 4; ++guard)
 		{
-			Check("indexed cache leading guard", cached[guard], 0xA5A5);
-			Check("indexed cache trailing guard", cached[520 + guard], 0xA5A5);
+			Check("indexed cache leading guard", cached[guard], 0xA5A5A5A5u);
+			Check("indexed cache trailing guard", cached[260 + guard], 0xA5A5A5A5u);
 		}
+        blend.ExecHiresCached(cached + 4, 39);
+        Check("cached output line", blend.Line, 39);
+        Check("cached output pixels", std::memcmp(blend.Pixels, output, 1024) == 0, TRUE);
 		blend.ExecHiresIndexed(mainLine, subLine, palette, 38);
 		Check("indexed output without admission", std::memcmp(blend.Pixels, output, 1024) == 0, TRUE);
 

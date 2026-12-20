@@ -71,6 +71,36 @@ static void test_snes_carrier(void)
     for (unsigned i=1; i<=256; ++i)
         assert(row[i] == (SNES_CARRIER_NATIVE_HIRES ? 0x001f001fu : 0x800000f8u));
     assert(row[0] == 0x12345678u && row[257] == 0x87654321u);
+    u16 pixels[512], palette[256];
+    unsigned char main[256], sub[256];
+    u32 reference[256], packedPalette[256];
+    for (unsigned trial=0; trial<256; ++trial) {
+        for (unsigned i=0; i<256; ++i) {
+            pairSeed=pairSeed*1664525u+1013904223u;
+            palette[i]=(u16)(pairSeed>>16);
+            packedPalette[i]=(palette[i]&31u)|(((palette[i]>>5)&31u)<<8)|(((palette[i]>>10)&31u)<<16);
+            main[i]=(unsigned char)(pairSeed>>8);
+            sub[i]=(unsigned char)pairSeed;
+        }
+        for (unsigned i=0; i<256; ++i) {
+            pixels[2*i]=palette[sub[i]];
+            pixels[2*i+1]=palette[main[i]];
+            reference[i]=(u32)pixels[2*i]|((u32)pixels[2*i+1]<<16);
+        }
+        SnesCarrierFinishHires(reference);
+        SnesCarrierWriteHires(row+1,pixels);
+        for (unsigned i=0; i<256; ++i) assert(row[i+1]==reference[i]);
+        SnesCarrierWriteHiresIndexed(row+1,main,sub,palette);
+        for (unsigned i=0; i<256; ++i) assert(row[i+1]==reference[i]);
+#if !SNES_CARRIER_NATIVE_HIRES
+        SnesCarrierWriteHiresIndexedPacked(row+1,main,sub,packedPalette);
+        for (unsigned i=0; i<256; ++i) assert(row[i+1]==reference[i]);
+#else
+        (void)packedPalette;
+#endif
+        assert(row[0]==0x12345678u && row[257]==0x87654321u);
+    }
+    printf("Direct hires staging: 65536 pairs per path PASS\n");
     for (unsigned y=0; y<256; ++y)
     {
         u64 p[GS_BLACK_SPAN_REGS*2];

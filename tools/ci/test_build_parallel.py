@@ -78,6 +78,7 @@ class BuildParallel(unittest.TestCase):
                 has_timestamp=any(x.startswith("-DBUILD_TIME=") for x in args)
                 self.assertEqual(has_timestamp, "mainloop_" in source)
                 self.assertIn("-DSNDBG_LOG=0", args)
+                self.assertIn("-DSNES_CARRIER_NATIVE_HIRES=0", args)
             self.assertEqual(run("-j3"), [], "unchanged build must be incremental")
             events=run("SNES_DIAGNOSTICS=2")
             self.assertEqual(len(events), len(SOURCES))
@@ -89,7 +90,14 @@ class BuildParallel(unittest.TestCase):
             peak=max(sum(e["start"] <= t["start"] < e["end"] for e in events) for t in events)
             self.assertGreaterEqual(peak,2)
             self.assertLessEqual(peak,3)
-            print("[build-test] inherited -j3, JOBS=3, serial JOBS=1, per-file timestamp, incremental reuse, diagnostic rebuild: PASS")
+            events=run("-j3","SNES_DIAGNOSTICS=1","SNES_CARRIER_NATIVE_HIRES=1")
+            self.assertEqual(len(events), len(SOURCES))
+            self.assertTrue(all("-DSNES_CARRIER_NATIVE_HIRES=1" in e["args"] for e in events))
+            self.assertEqual(run("-j3","SNES_DIAGNOSTICS=1","SNES_CARRIER_NATIVE_HIRES=1"), [])
+            events=run("-j3","SNES_DIAGNOSTICS=1")
+            self.assertEqual(len(events), len(SOURCES))
+            self.assertTrue(all("-DSNES_CARRIER_NATIVE_HIRES=0" in e["args"] for e in events))
+            print("[build-test] inherited -j3, JOBS=3, serial JOBS=1, per-file timestamp, incremental reuse, diagnostic and carrier rebuild: PASS")
 
 if __name__ == "__main__":
     unittest.main()

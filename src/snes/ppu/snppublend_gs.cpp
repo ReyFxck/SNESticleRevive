@@ -565,8 +565,25 @@ void SNPPUBlendGS::ExecHires512(const Uint16 *pLine512, Int32 iLine)
 #if SNDBG_LOG
     Uint32 start = ProfCtrGetCycle();
 #endif
+#if SNES_CARRIER_NATIVE_HIRES
     memcpy(pStage, pLine512, SNPPU_DMA_HIRES_BYTES);
-    SnesCarrierFinishHires(pStage);
+#else
+    SnesCarrierWriteHires(pStage, pLine512);
+#endif
+#if SNDBG_LOG
+    _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
+#endif
+    EndRawLine();
+}
+
+void SNPPUBlendGS::ExecHiresCached(const Uint32 *pRow, Int32 iLine)
+{
+    if (!m_pTarget || !pRow || iLine < 0 || iLine >= 256) return;
+    Uint32 *pStage = BeginRawLine(iLine);
+#if SNDBG_LOG
+    Uint32 start = ProfCtrGetCycle();
+#endif
+    memcpy(pStage, pRow, SNPPU_DMA_HIRES_BYTES);
 #if SNDBG_LOG
     _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
 #endif
@@ -574,16 +591,24 @@ void SNPPUBlendGS::ExecHires512(const Uint16 *pLine512, Int32 iLine)
 }
 
 Bool SNPPUBlendGS::ExecHiresIndexed(const Uint8 *pMain, const Uint8 *pSub,
-    const Uint16 *pPalette, Int32 iLine, Uint16 *pCache)
+    const Uint16 *pPalette, Int32 iLine, Uint32 *pCache, const Uint32 *pPacked)
 {
     if (!m_pTarget || iLine < 0 || iLine >= 256) return FALSE;
     Uint32 *pStage = BeginRawLine(iLine);
 #if SNDBG_LOG
     Uint32 start = ProfCtrGetCycle();
 #endif
-    SnesPPUBuildHiresOutput32(pStage, pMain, pSub, pPalette);
-    if (pCache) memcpy(pCache, pStage, SNPPU_DMA_HIRES_BYTES);
-    SnesCarrierFinishHires(pStage);
+    // Cache the final carrier, not a row requiring a second conversion.
+    Uint32 *pOutput = pCache ? pCache : pStage;
+#if !SNES_CARRIER_NATIVE_HIRES
+    if (pPacked)
+        SnesCarrierWriteHiresIndexedPacked(pOutput, pMain, pSub, pPacked);
+    else
+#else
+    (void)pPacked;
+#endif
+        SnesCarrierWriteHiresIndexed(pOutput, pMain, pSub, pPalette);
+    if (pCache) memcpy(pStage, pCache, SNPPU_DMA_HIRES_BYTES);
 #if SNDBG_LOG
     _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
 #endif
