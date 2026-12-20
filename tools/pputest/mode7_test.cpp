@@ -149,6 +149,7 @@ static void CheckFetchEquivalence()
 		Int32 y = (Int32)(NextRandom(&uRandom) & 0x7FFFFFu) - 0x400000;
 		Int32 dx = (Int16)NextRandom(&uRandom);
 		Int32 dy = (Int16)NextRandom(&uRandom);
+		if ((i & 3) == 0) dy = 0; // horizontal affine rows
 
 		ReferenceFetchRepeat(Expected, 256, Vram, x, y, dx, dy);
 		SnesPPUMode7FetchRepeat(Got, 256, Vram, x, y, dx, dy);

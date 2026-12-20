@@ -342,12 +342,12 @@ int main(void)
     short left[2048], right[2048];
     for (i=0;i<2048;i++) { left[i]=123; right[i]=-456; }
     Aud_SetGameRate(AUD_RATE_MIN);
-    for (i=0;i<4095;i++) { expected[i*2]=123; expected[i*2+1]=-456; }
-    expected_frames=4095;
+    for (i=0;i<4096;i++) { expected[i*2]=123; expected[i*2+1]=-456; }
+    expected_frames=4096;
     Aud_EnqueueAsync(left,right,2048);
     drain();
     assert(Aud_GetOutputStats(&stats) && stats.game_rate_q15==AUD_RATE_MIN &&
-           stats.game_input_frames==2048 && stats.game_output_frames==4095);
+           stats.game_input_frames==2048 && stats.game_output_frames==4096);
     Aud_Clearbuff();
     assert(Aud_GetOutputStats(&stats) && stats.game_rate_q15==AUD_RATE_ONE &&
            !stats.game_input_frames && !stats.game_output_frames);

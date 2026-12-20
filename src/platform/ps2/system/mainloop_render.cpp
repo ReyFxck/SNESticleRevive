@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 
 #include "mainloop_debug.h"
 #include "mainloop_shared.h"
@@ -260,125 +261,154 @@ void MainLoopSafeFrameskipAfterFlip()
 static void _FPSColor()
 {
     static const Float32 colors[][3] = {
-        {1,1,1}, {0.25f,1,0.25f}, {0.25f,1,1}, {1,1,0.25f}, {1,0.35f,0.35f}, {1,0.35f,1}
+        {1,1,1}, {0,1,0}, {0,1,1}, {1,1,0}, {1,0,0}, {1,0,1}
     };
     int c = MainLoopFPSNormalizeColor(MainLoopFPSGetColor());
-    FontColor4f(colors[c][0], colors[c][1], colors[c][2], 1.0f);
+    FontColorExact4f(colors[c][0], colors[c][1], colors[c][2], 1.0f);
 }
-/* Logical spacing for the compact, pixel-aligned profiler font. */
-static Int32 _FPSCompactLineHeight()
-{
-    const int scale = (int)(GPPrimGetScaleY() + 0.999f);
-    const int line = FontGetHeight() + 1;
-    return scale > 1 ? (line * ((scale + 1) / 2) + scale - 1) / scale : line;
-}
+
+/* Collect first, then position the whole panel. Never emit a second
+   independent bottom-aligned profiler. Use field-safe integer glyphs
+   rather than one physical line per glyph on 480i. */
+struct HudLines {
+    char lines[20][96];
+    int count;
+    HudLines() : count(0) {}
+    void Add(const char *fmt, ...) {
+        if (count >= 20) return;
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(lines[count], sizeof(lines[count]), fmt, args);
+        va_end(args);
+        ++count;
+    }
+    void Draw() {
+        if (!count) return;
+        FontSelect(2);
+        FontSetCompact(FALSE);
+        int maxWidth=0;
+        for (int i=0;i<count;++i) {
+            int w=FontGetStrWidth(lines[i]); if (w>maxWidth) maxWidth=w;
+        }
+        if (maxWidth > 244) FontSetCompact(TRUE);
+        const int h=FontGetHeight()+2;
+        const int corner=MainLoopFPSGetCorner();
+        const int y=(corner&2) ? 218-count*h : 6;
+        PolyBlend(TRUE);
+        _FPSColor();
+        for (int i=0;i<count;++i) {
+            const int w=FontGetStrWidth(lines[i]);
+            const int x=(corner&1) && w<244 ? 250-w : 6;
+            FontPuts(x,y+i*h,lines[i]);
+        }
+        FontSetCompact(FALSE);
+    }
+};
+
 #if SNDBG_LOG
 static void _FPSHitText(char out[5], Uint32 pct)
 {
     if (pct > 100u) { strcpy(out, "--"); return; }
     snprintf(out, 5, "%u", (unsigned)pct);
 }
-static void _DrawDiagnosticFPS()
+static void _CollectDiagnosticFPS(HudLines &hud)
 {
     const SnesDbgHUDT &p = g_SnesDbgHUD;
-    FontSelect(2);
-    // Match the transparent FPS header. Compact glyphs only in high modes;
-    // native 240p remains readable at 1:1.
-    PolyBlend(TRUE);
-    FontSetCompact(TRUE);
-    const int h = _FPSCompactLineHeight();
-    int y = 12 + h;
-    _FPSColor();
     if (!p.Ready)
     {
-        FontPrintf(6,y,"Measuring SNES...");
-        FontSetCompact(FALSE);
+        hud.Add("Measuring SNES...");
         return;
     }
-    FontPrintf(6,y,"CAP %u.%u FPS (core)",p.Capacity10/10,p.Capacity10%10); y+=h;
-    FontPrintf(6,y,"EE kcy AVG %u MAX %u",p.Avg/1000,p.Max/1000); y+=h;
-    FontPrintf(6,y,"BUD %u SLOW %u/%u",p.Budget/1000,p.Slow,p.Frames); y+=h;
-    FontPrintf(6,y,"CPU %u%% PPU %u%% SPC %u%%",p.CPU,p.PPU,p.APU); y+=h;
-    FontPrintf(6,y,"MIX %u%% DMA %u%% HDMA %u%%",p.Mix,p.MDMA,p.HDMA); y+=h;
-    FontPrintf(6,y,"SA1 %u%% GSU %u%% M7 %u%%",p.SA1,p.GSU,p.M7); y+=h;
-    FontPrintf(6,y,"CHR %u%% MAP %u%% OBJ %u%%",p.BGChr,p.BGMap,p.Obj); y+=h;
-    FontPrintf(6,y,"BG M/S %u/%u%% BL %u%%",p.BGMain,p.BGSub,p.Blend); y+=h;
+    hud.Add("CAP %u.%u FPS (core)",p.Capacity10/10,p.Capacity10%10);
+    hud.Add("EE kcy AVG %u MAX %u",p.Avg/1000,p.Max/1000);
+    hud.Add("BUD %u SLOW %u/%u",p.Budget/1000,p.Slow,p.Frames);
+    hud.Add("CPU %u%% PPU %u%% SPC %u%%",p.CPU,p.PPU,p.APU);
+    hud.Add("MIX %u%% DMA %u%% HDMA %u%%",p.Mix,p.MDMA,p.HDMA);
+    hud.Add("SA1 %u%% GSU %u%% M7 %u%%",p.SA1,p.GSU,p.M7);
+    hud.Add("CHR %u%% MAP %u%% OBJ %u%%",p.BGChr,p.BGMap,p.Obj);
+    hud.Add("BG M/S %u/%u%% BL %u%%",p.BGMain,p.BGSub,p.Blend);
     char bg[5], chr[5], obj[5];
     _FPSHitText(bg,p.LineHitPct); _FPSHitText(chr,p.ChrHitPct); _FPSHitText(obj,p.ObjHitPct);
-    FontPrintf(6,y,"HIT%% BG %s CHR %s OBJ %s",bg,chr,obj); y+=h;
-    FontPrintf(6,y,"CACHE V/R/S %u/%u/%u k",p.Validate/1000,p.Restore/1000,p.Store/1000); y+=h;
-    FontPrintf(6,y,"DRAW %u SKIP %u QFULL %u",p.Rendered,p.Skipped,p.QueueFull); y+=h;
+    hud.Add("HIT%% BG %s CHR %s OBJ %s",bg,chr,obj);
+    hud.Add("CACHE V/R/S %u/%u/%u k",p.Validate/1000,p.Restore/1000,p.Store/1000);
+    hud.Add("DRAW %u SKIP %u QFULL %u",p.Rendered,p.Skipped,p.QueueFull);
     const MainLoopDiagFrontT &f = g_MainLoopDiagFront;
     if (f.Ready)
     {
 #define HUD10(v) (unsigned)((v)/10u), (unsigned)((v)%10u)
-        FontPrintf(6,y,"WORK %u.%u MAX %u.%u ms",HUD10(f.Work10),HUD10(f.MaxWork10)); y+=h;
-        FontPrintf(6,y,"PREP %u.%u SUB %u.%u FLIP %u.%u",HUD10(f.Prep10),HUD10(f.Submit10),HUD10(f.Flip10));
+        hud.Add("WORK %u.%u MAX %u.%u ms",HUD10(f.Work10),HUD10(f.MaxWork10));
+        hud.Add("PREP %u.%u SUB %u.%u FLIP %u.%u",HUD10(f.Prep10),HUD10(f.Submit10),HUD10(f.Flip10));
 #undef HUD10
     }
-    FontSetCompact(FALSE);
 }
 #endif
 
 // The HUD is compiled only into the explicit target-profile ELF.
 #if SNES_TARGET_PROFILE
-static void _MainLoopDrawTargetProfile()
+static void _CollectTargetProfile(HudLines &hud)
 {
     if (!SnesTargetProfileIsEnabled() || _bMenu || _pSystem != _pSnes || _MainLoop_BlackScreen) return;
     const MainLoopTargetProfileSnapshotT *p = &g_MainLoopTargetProfile;
-    FontSelect(2);
-    PolyBlend(TRUE);
-    FontSetCompact(TRUE);
-    const Int32 h = _FPSCompactLineHeight();
-    /* Gameplay crops the 240-line UI canvas. Keep the complete panel
-       above line 216 so the 224-line SNES aperture includes its footer. */
-    const Int32 rows = AUDIO_RFAUDS2 ? 9 : 8;
-    Int32 y = 216 - h * rows;
-    _FPSColor();
     if (!p->Ready)
     {
-        FontPrintf(6, y, "Measuring target frames...");
-        FontSetCompact(FALSE);
+        hud.Add( "Measuring target frames...");
         return;
     }
     // All times are inclusive means in milliseconds per PS2 iteration.
 #define TARGET_FMT(v) (unsigned)((v) / 10u), (unsigned)((v) % 10u)
-    FontPrintf(6, y, "SNES %u.%u DRAW %u.%u PS2 %u.%u",
+    hud.Add( "SNES %u.%u DRAW %u.%u PS2 %u.%u",
         TARGET_FMT(p->SourceRate10), TARGET_FMT(p->RenderRate10), TARGET_FMT(p->PresentRate10));
-    y += h;
-    FontPrintf(6, y, "WORK %u.%u  CORE %u.%u ms",
+    hud.Add( "WORK %u.%u  CORE %u.%u ms",
         TARGET_FMT(p->WorkMs10), TARGET_FMT(p->CoreMs10));
-    y += h;
-    FontPrintf(6, y, "CPU %u.%u MDMA %u.%u HDMA %u.%u",
+    hud.Add( "CPU %u.%u MDMA %u.%u HDMA %u.%u",
         TARGET_FMT(p->CPUMs10), TARGET_FMT(p->MDMAMs10), TARGET_FMT(p->HDMAMs10));
-    y += h;
-    FontPrintf(6, y, "PPU %u.%u OBJ %u.%u GIF %u.%u",
+    hud.Add( "PPU %u.%u OBJ %u.%u GIF %u.%u",
         TARGET_FMT(p->PPUMs10), TARGET_FMT(p->OBJMs10), TARGET_FMT(p->GIFWaitMs10));
-    y += h;
-    FontPrintf(6, y, "FETCH %u.%u BG %u.%u OUT %u.%u",
+    hud.Add( "FETCH %u.%u BG %u.%u OUT %u.%u",
         TARGET_FMT(p->BGFetchMs10), TARGET_FMT(p->BGDrawMs10), TARGET_FMT(p->OutputMs10));
-    y += h;
-    FontPrintf(6, y, "BEGIN %u.%u END %u.%u",
+    hud.Add( "BEGIN %u.%u END %u.%u",
         TARGET_FMT(p->RenderBeginMs10), TARGET_FMT(p->RenderEndMs10));
-    y += h;
-    FontPrintf(6, y, "SPC %u.%u MIX %u.%u IOP %u.%u",
+    hud.Add( "SPC %u.%u MIX %u.%u IOP %u.%u",
         TARGET_FMT(p->SPCMs10), TARGET_FMT(p->MixMs10), TARGET_FMT(p->AudioMs10));
-    y += h;
-    FontPrintf(6, y, "PREP %u.%u SUBMIT %u.%u FLIP %u.%u",
+    hud.Add( "PREP %u.%u SUBMIT %u.%u FLIP %u.%u",
         TARGET_FMT(p->PrepMs10), TARGET_FMT(p->SubmitMs10), TARGET_FMT(p->FlipMs10));
 #if AUDIO_RFAUDS2
     AudOutputStatsT audio;
-    y += h;
     if (Aud_GetOutputStats(&audio))
-        FontPrintf(6, y, "Q EE %u IO %u UND %u", audio.queued_ee_frames,
+        hud.Add( "Q EE %u IO %u UND %u", audio.queued_ee_frames,
             audio.queued_iop_frames, audio.underruns);
     else
-        FontPrintf(6, y, "RFAuds2 output unavailable");
+        hud.Add( "RFAuds2 output unavailable");
 #endif
 #undef TARGET_FMT
-    FontSetCompact(FALSE);
 }
 #endif
+
+static void _DrawFPSPanel()
+{
+    HudLines hud;
+    const MainLoopFPSModeE mode=MainLoopFPSGetMode();
+    if (!g_MainLoopFPS.Ready)
+        hud.Add("FPS...");
+    else if (mode == MAINLOOP_FPS_SIMPLE)
+        hud.Add("FPS %u.%u",g_MainLoopFPS.DrawRate10/10,g_MainLoopFPS.DrawRate10%10);
+    else {
+        hud.Add("EMU %u.%u DRAW %u.%u",g_MainLoopFPS.SourceRate10/10,
+            g_MainLoopFPS.SourceRate10%10,g_MainLoopFPS.DrawRate10/10,g_MainLoopFPS.DrawRate10%10);
+        hud.Add("PS2 %u.%u FPS",g_MainLoopFPS.PresentRate10/10,g_MainLoopFPS.PresentRate10%10);
+    }
+    if (mode == MAINLOOP_FPS_PROFILER) {
+        if (_pSystem != _pSnes) hud.Add("SNES profiler only");
+#if SNDBG_LOG
+        else _CollectDiagnosticFPS(hud);
+#elif SNES_TARGET_PROFILE
+        else _CollectTargetProfile(hud);
+#else
+        else hud.Add("Profiler build required");
+#endif
+    }
+    hud.Draw();
+}
 
 #if SNDBG_LOG || SNES_TARGET_PROFILE
 Uint32 _MainLoop_DiagPrepCount;
@@ -596,36 +626,7 @@ void MainLoopRender()
 	#endif
 
     if (MainLoopFPSIsEnabled() && !_bMenu && _pSystem && !_MainLoop_BlackScreen)
-    {
-        FontSelect(2); _FPSColor();
-        const MainLoopFPSModeE mode = MainLoopFPSGetMode();
-        // The full profiler header uses exactly the same font scale as its body.
-        FontSetCompact(mode == MAINLOOP_FPS_PROFILER);
-        if (g_MainLoopFPS.Ready && mode == MAINLOOP_FPS_SIMPLE)
-            FontPrintf(6, 12, "FPS %u.%u",
-                (unsigned)(g_MainLoopFPS.DrawRate10 / 10), (unsigned)(g_MainLoopFPS.DrawRate10 % 10));
-        else if (g_MainLoopFPS.Ready)
-            FontPrintf(6, 12, "EMU %u.%u DRAW %u.%u PS2 %u.%u",
-                (unsigned)(g_MainLoopFPS.SourceRate10 / 10), (unsigned)(g_MainLoopFPS.SourceRate10 % 10),
-                (unsigned)(g_MainLoopFPS.DrawRate10 / 10), (unsigned)(g_MainLoopFPS.DrawRate10 % 10),
-                (unsigned)(g_MainLoopFPS.PresentRate10 / 10), (unsigned)(g_MainLoopFPS.PresentRate10 % 10));
-        else FontPrintf(6, 12, "FPS...");
-        if (mode == MAINLOOP_FPS_PROFILER)
-        {
-#if SNDBG_LOG
-            if (_pSystem == _pSnes) _DrawDiagnosticFPS();
-            else FontPrintf(6,12 + _FPSCompactLineHeight(),"SNES profiler only");
-#elif SNES_TARGET_PROFILE
-            if (_pSystem != _pSnes) FontPrintf(6,12 + _FPSCompactLineHeight(),"SNES profiler only");
-#else
-            FontPrintf(6,12 + _FPSCompactLineHeight(),"Profiler build required");
-#endif
-        }
-        FontSetCompact(FALSE);
-    }
-    #if SNES_TARGET_PROFILE
-    _MainLoopDrawTargetProfile();
-    #endif
+        _DrawFPSPanel();
 
 #if SNDBG_LOG || SNES_TARGET_PROFILE
     Uint32 uSubmitStart = measure ? ProfCtrGetCycle() : 0;

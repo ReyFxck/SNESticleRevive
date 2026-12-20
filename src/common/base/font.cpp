@@ -549,6 +549,15 @@ void FontMakeFromMap(FontT *pFont, CSurface *pSurface, Uint32 uVramAddr,
     GPFifoFlush();
 }
 
+/* The ASCII atlas has a binary 0/255 alpha mask. Modulating it by
+   0x40 gives GS alpha 0x7f (effectively opaque) rather than 0xff.
+   Use this only for HUD colors; keep the menu's existing gold tint. */
+void FontColorExact4f(Float32 r, Float32 g, Float32 b, Float32 a)
+{
+    _Font_State.uColor = GS_SET_RGBA(FIXED7(r), FIXED7(g), FIXED7(b),
+                                     (Uint32)(a * 65.0f));
+}
+
 void FontColor4f(Float32 r, Float32 g, Float32 b, Float32 a)
 {
     Uint32 uR, uG, uB, uA;

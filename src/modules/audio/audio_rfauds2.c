@@ -5,6 +5,7 @@
 #include <rfauds2/rfauds2.h>
 #include "audio.h"
 #include "audrate.h"
+#include "audstretch.h"
 #include "sntargetprofile.h"
 
 extern void DLog(const char *fmt, ...);
@@ -32,7 +33,7 @@ static unsigned int s_seen_underruns, s_rebuffers;
 enum { AUD_IDLE, AUD_SUBMIT, AUD_STATS };
 static int s_pending;
 #define AUD_RATE_CHUNK 1024u
-static AudRatePCM s_rate_pcm;
+static AudStretchPCM s_rate_pcm;
 static unsigned int s_game_rate = AUD_RATE_ONE, s_game_input, s_game_output;
 static short s_rate_l[AUD_RATE_CHUNK*2u] __attribute__((aligned(16)));
 static short s_rate_r[AUD_RATE_CHUNK*2u] __attribute__((aligned(16)));
@@ -41,7 +42,7 @@ static void Aud_ResetGameRate(void)
 {
     s_game_rate = AUD_RATE_ONE;
     s_game_input = s_game_output = 0;
-    AudRatePCMReset(&s_rate_pcm);
+    AudStretchReset(&s_rate_pcm);
 }
 
 
@@ -253,7 +254,7 @@ static void Locked_Aud_EnqueueAsync(short *left, short *right, int size)
     s_rebuffer_enabled = 1;
     s_game_input += (unsigned int)size;
     if (s_game_rate == AUD_RATE_ONE) {
-        AudRatePCMRemember(&s_rate_pcm, left[size-1], right[size-1]);
+        AudStretchRemember(&s_rate_pcm, left, right, (unsigned int)size);
         s_game_output += (unsigned int)size;
         Locked_Aud_Enqueue(left, right, size, 0);
         return;
@@ -261,7 +262,7 @@ static void Locked_Aud_EnqueueAsync(short *left, short *right, int size)
     while (size > 0 && s_ready) {
         unsigned int n = (unsigned int)size;
         if (n > AUD_RATE_CHUNK) n = AUD_RATE_CHUNK;
-        unsigned int out = AudRatePCMExpand(&s_rate_pcm, s_game_rate,
+        unsigned int out = AudStretchExpand(&s_rate_pcm, s_game_rate,
             left, right, n, s_rate_l, s_rate_r);
         s_game_output += out;
         Locked_Aud_Enqueue(s_rate_l, s_rate_r, (int)out, 0);

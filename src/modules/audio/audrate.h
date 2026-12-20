@@ -5,8 +5,9 @@
 #include <string.h>
 
 /* Host-only playback-rate control. The guest DSP always generates its
-   original frame budget. A lower step expands PCM, trading pitch for
-   uninterrupted audio when the frontend cannot sustain nominal speed. */
+   original frame budget. A lower step requests PCM expansion when the
+   frontend cannot sustain nominal speed; the output adapter selects the
+   expansion method. AudRatePCM below remains the legacy reference. */
 #define AUD_RATE_ONE 32768u
 #define AUD_RATE_MIN 16384u
 #define AUD_RATE_WINDOW 6u

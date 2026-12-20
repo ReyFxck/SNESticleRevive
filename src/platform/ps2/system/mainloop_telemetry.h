@@ -37,5 +37,13 @@ static inline int MainLoopFPSCycleColor(int color, int dir)
 int MainLoopFPSGetColor();
 void MainLoopFPSSetColor(int color);
 
+enum { MAINLOOP_FPS_CORNER_COUNT = 4 };
+static inline int MainLoopFPSNormalizeCorner(int corner)
+{ return corner >= 0 && corner < MAINLOOP_FPS_CORNER_COUNT ? corner : 0; }
+static inline int MainLoopFPSCycleCorner(int corner, int dir)
+{ return (MainLoopFPSNormalizeCorner(corner) + (dir < 0 ? 3 : 1)) % 4; }
+int MainLoopFPSGetCorner();
+void MainLoopFPSSetCorner(int corner);
+
 struct MainLoopDiagFrontT { Bool Ready; Uint32 Work10, MaxWork10, Flip10, Prep10, Submit10; };
 extern MainLoopDiagFrontT g_MainLoopDiagFront;

@@ -18,7 +18,7 @@ extern "C" {
 #include "ui_icons_iif.h"
 
 #define UI_ICONS_W       128
-#define UI_ICONS_H       32
+#define UI_ICONS_H       64
 #define UI_ICONS_CELL    16
 #define UI_ICONS_PSM     GS_PSMCT32
 #define UI_ICONS_BYTES   (UI_ICONS_W * UI_ICONS_H * 4)
@@ -106,5 +106,16 @@ void UiIconsDraw(UiIconE eIcon, Int32 x, Int32 y, Int32 size)
     {
         PolyRect((Float32)x, (Float32)y, (Float32)size, (Float32)size);
     }
+    PolyTexture(NULL);
+}
+
+void UiIconsDrawLogo(Int32 x, Int32 y, Int32 width, Int32 height)
+{
+    if (!s_UiIconsReady || width <= 0 || height <= 0) return;
+    PolyTexture(&s_UiIconsTex);
+    PolyUV(0,32,128,32);
+    PolyColor4f(1.0f,1.0f,1.0f,1.0f);
+    PolyBlend(TRUE);
+    PolyRect(x,y,width,height);
     PolyTexture(NULL);
 }

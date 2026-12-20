@@ -1912,5 +1912,15 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 	m_State.LastSliceCycles = uTicks;
 	m_State.ScheduledCycles += uTicks;
 
+	// Preserve the scheduler's DMA and STP precedence. In the common
+	// latched I-RAM poll case no interpreter or bus finalization is needed.
+	// Avoid entering the large active scheduler for this elapsed slice.
+	if (uTicks && m_bIdlePollSleeping && !m_State.DMARunning &&
+	    !(m_Cpu.uSignal & SNCPU_SIGNAL_STP) && FastForwardSleepingIdle(uTicks))
+	{
+		m_State.ExecutionSlices++;
+		m_State.ExecutedCycles += uTicks;
+		return;
+	}
 	RunScheduled(uTicks, nBusClock, pBusCycles);
 }

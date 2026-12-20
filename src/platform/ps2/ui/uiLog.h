@@ -18,12 +18,17 @@ class CLogScreen : public CScreen
 	Int32	m_nMessages;
 
 	Int32	m_iScroll;
+	Bool m_bCredits;
+    Int32 m_iCreditScroll;
+    void DrawCredits();
 	Int32	m_nDisplayLines; // number of visible lines
 
 public:
 	CLogScreen();
 
 	void AddMessage(const char *pStr);
+    Bool IsCredits() const { return m_bCredits; }
+    void SetCredits(Bool credits) { m_bCredits = credits; }
 	void Draw();
 	void Process();
 	void Input(Uint32 Buttons, Uint32 Trigger);

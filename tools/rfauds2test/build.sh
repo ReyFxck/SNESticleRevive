@@ -16,3 +16,6 @@ trap 'rm -f "$test_bin"' EXIT
 
 "${CC:-gcc}" "${flags[@]}" -I../../src/modules/audio audrate_test.c -o "$test_bin"
 "$test_bin"
+
+"${CC:-gcc}" "${flags[@]}" -I../../src/modules/audio audstretch_test.c -lm -o "$test_bin"
+"$test_bin"

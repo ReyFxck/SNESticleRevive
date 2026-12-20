@@ -171,6 +171,24 @@ _INLINE void SnesPPUMode7FetchRepeat(
         SnesPPUMode7Fill(pLine, pVram[base | SnesPPUMode7PixelByteOffset(x, y)], nPixels);
         return;
     }
+    /* A horizontal affine row has constant map row and character row.
+       Hoist both out of the pixel loop; no change to transform rounding,
+       wrapping, transparency or tile ownership. Use unsigned induction
+       because only the low wrap bits of x are observed. */
+    if (dy == 0)
+    {
+        const Uint8 *map = pVram + (((Uint32)y >> 3) & 0x7F00u);
+        const Uint8 *chr = pVram + ((((Uint32)y >> 4) & 0x70u) | 1u);
+        Uint32 ux = (Uint32)x, last = 0xFFFFFFFFu, base = 0;
+        while (nPixels-- > 0)
+        {
+            const Uint32 col = (ux >> 10) & 0xFEu;
+            if (col != last) { base = (Uint32)map[col] << 7; last = col; }
+            *pLine++ = chr[base | ((ux >> 7) & 0x0Eu)];
+            ux += (Uint32)dx;
+        }
+        return;
+    }
     // At least one axis advances by a complete tile at each dot.
     // In the 16-bit affine matrix range consecutive pixels cannot
     // return to the same wrapped tile. Skip tile-ID comparisons.

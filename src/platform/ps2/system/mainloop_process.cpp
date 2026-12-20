@@ -55,6 +55,9 @@ static MainLoopFPSModeE s_FPSMode = MAINLOOP_FPS_OFF;
 MainLoopFPSSnapshotT g_MainLoopFPS;
 MainLoopDiagFrontT g_MainLoopDiagFront;
 static int s_FPSColor = 0;
+static int s_FPSCorner = 0;
+int MainLoopFPSGetCorner() { return s_FPSCorner; }
+void MainLoopFPSSetCorner(int corner) { s_FPSCorner = MainLoopFPSNormalizeCorner(corner); }
 int MainLoopFPSGetColor() { return s_FPSColor; }
 void MainLoopFPSSetColor(int color) { s_FPSColor = MainLoopFPSNormalizeColor(color); }
 Bool MainLoopFPSIsEnabled() { return s_FPSMode != MAINLOOP_FPS_OFF; }

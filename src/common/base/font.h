@@ -44,6 +44,7 @@ void FontSelect(Int32 iFont);
 void FontSetCompact(Bool compact);
 void FontPrintf(Float32 vx, Float32 vy, const Char *pFormat, ...);
 void FontPuts(Float32 vx, Float32 vy, const Char *pStr);
+void FontColorExact4f(Float32 r, Float32 g, Float32 b, Float32 a);
 void FontColor4f(Float32 r, Float32 g, Float32 b, Float32 a);
 
 Int32 FontGetHeight();
