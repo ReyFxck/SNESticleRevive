@@ -33,6 +33,14 @@ class LabTests(unittest.TestCase):
         self.assertEqual(dict(zip(table[::2],table[1::2]))[0x4d], 0xff)
         self.assertTrue(all(dict(zip(table[::2],table[1::2]))[15+(i<<4)] for i in range(8)))
 
+    def test_pcm_capture_config(self):
+        import configparser
+        config = configparser.ConfigParser()
+        config.read_string(lab.configure_pcm_capture((HERE/"PCSX2.ini").read_text()))
+        self.assertEqual(config["SPU2/Output"]["Backend"], "SDL")
+        self.assertEqual(config["SPU2/Output"]["SyncMode"], "Disabled")
+        self.assertEqual(config["SPU2/Output"].getint("BufferMS"), 150)
+
     def test_spu2_refill_telemetry(self):
         result = lab.parse_log(
             "[  1.0000] [snes-frame] f=120 rom-video=ntsc host-target=60 budget=4915200 cycles min/avg/max=1/2/3 slow=0 threshold=105% capacity=60.0 fps\n"

@@ -43,7 +43,7 @@ static double tone(uint32_t rate, int legacy, double hz)
 /* At half speed a fixed 800-sample repeat can be exactly opposite in
    phase. Check the shortest-period RMS window, not just zero crossings:
    the old 990/1650/2310/2970 Hz cases retained only 45/27/18/14% amplitude. */
-static void CheckEnvelope(unsigned hz)
+static double Envelope(unsigned hz, unsigned rate)
 {
     AudStretchPCM s;
     AudStretchReset(&s);
@@ -55,8 +55,10 @@ static void CheckEnvelope(unsigned hz)
             l[i]=(int16_t)(12000*sin(6.283185307179586*hz*(k*800+i)/48000.0));
             r[i]=-l[i];
         }
-        unsigned n=AudStretchExpand(&s,AUD_RATE_MIN,l,r,800,ol,orr);
-        assert(n==1600);
+        unsigned n=AudStretchExpand(&s,rate,l,r,800,ol,orr);
+        assert(n>=800 && n<=1600);
+        assert(ol[0]==l[0] && orr[0]==r[0]);
+        assert(ol[n-1]==l[799] && orr[n-1]==r[799]);
         if (k<2) continue;
         for(unsigned i=0;i+period<=n;i+=period/4) {
             double power=0;
@@ -65,8 +67,39 @@ static void CheckEnvelope(unsigned hz)
             if (ratio<minimum) minimum=ratio;
         }
     }
-    printf("phase envelope %uHz: minimum %.3f\n",hz,minimum);
-    assert(minimum>0.88);
+    printf("phase envelope %uHz at rate=%u: minimum %.3f\n",hz,rate,minimum);
+    return minimum;
+}
+
+/* Changing small duration commands must retain exact packet boundaries,
+   account for fractional frames and never overrun the advertised buffer.
+   Opposite stereo extrema exercise the full signed interpolation range. */
+static void CheckNearUnityTransitions(void)
+{
+    static const unsigned rates[]={32768,32221,31676,30500,32500,32768};
+    AudStretchPCM s;
+    AudStretchReset(&s);
+    int16_t l[1024],r[1024],ol[2049],orr[2049];
+    unsigned total=0;
+    double expected=0;
+    for (unsigned k=0;k<512;++k) {
+        unsigned n=120+(k*37)%905, rate=rates[k%6];
+        for (unsigned j=0;j<n;++j) {
+            l[j]=(j&1)?32767:-32768;
+            r[j]=(int16_t)(j*137u+k*19u);
+        }
+        ol[2*n]=111; orr[2*n]=-222;
+        unsigned out=AudStretchExpand(&s,rate,l,r,n,ol,orr);
+        assert(out>=n && out<=2*n);
+        assert(ol[0]==l[0] && orr[0]==r[0]);
+        assert(ol[out-1]==l[n-1] && orr[out-1]==r[n-1]);
+        assert(ol[2*n]==111 && orr[2*n]==-222);
+        if (rate==AUD_RATE_ONE)
+            assert(out==n && !memcmp(ol,l,n*sizeof(*l)) && !memcmp(orr,r,n*sizeof(*r)));
+        total+=out;
+        expected+=n*32768.0/rate;
+    }
+    assert(fabs(total-expected)<1.1);
 }
 
 int main(void)
@@ -98,7 +131,16 @@ int main(void)
     old=tone(30000,1,440);good=tone(30000,0,440);
     assert(fabs(good-440)<fabs(old-440));
     (void)tone(32000,0,440);
-    CheckEnvelope(990); CheckEnvelope(1650); CheckEnvelope(2310); CheckEnvelope(2860); CheckEnvelope(2970);
+    for (unsigned hz=990;hz<=2970;hz+=660) assert(Envelope(hz,AUD_RATE_MIN)>0.88);
+    assert(Envelope(2860,AUD_RATE_MIN)>0.88);
+    /* Near unity, test a tone roughly opposite in phase at the old
+       fixed repeat distance. No refill or audio transport is involved. */
+    for(unsigned rate=30500;rate<=32500;rate+=500) {
+        unsigned extra=800u*(32768u-rate)/rate;
+        unsigned hz=24000u/extra;
+        assert(Envelope(hz,rate)>0.93);
+    }
+    CheckNearUnityTransitions();
     puts("audstretch: PASS (4096 count/guard cases, exact DC/normal speed, stereo, tone preservation)");
     return 0;
 }

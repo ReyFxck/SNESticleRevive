@@ -263,6 +263,16 @@ def inject_checkpoint(card, template, checkpoint, rom_crc, rom_size):
     (card / metadata_path).write_bytes(metadata)
 
 
+# PCSX2 2.8.2 accepts Disabled, not None. The larger host-only buffer
+# reduces SDL disk callback starvation in a busy virtual-display capture.
+# Neither setting changes the PS2 guest's RF-AUDS2 queue or CPU clock.
+PCM_CAPTURE_SYNC = "Disabled"
+PCM_CAPTURE_BUFFER_MS = 150
+
+def configure_pcm_capture(ini):
+    return ini.replace("Backend = Null",
+        f"Backend = SDL\nSyncMode = {PCM_CAPTURE_SYNC}\nBufferMS = {PCM_CAPTURE_BUFFER_MS}")
+
 def run_one(args, variant, out):
     out.mkdir(mode=0o700)
     # BIOS, memory cards and ROM copies never enter the result directory,
@@ -299,7 +309,7 @@ def _run_one(args, variant, out, scratch):
     # private signal-quality experiment with SDL's file-backed audio driver.
     env = dict(os.environ)
     if args.capture_pcm:
-        ini = ini.replace("Backend = Null", "Backend = SDL\nSyncMode = None")
+        ini = configure_pcm_capture(ini)
         env.update(SDL_AUDIO_DRIVER="disk", SDL_AUDIODRIVER="disk",
                    SDL_AUDIO_DISK_OUTPUT_FILE=str(out.resolve()/"spu2.raw"))
     (data/"inis"/"PCSX2.ini").write_text(ini)
@@ -311,7 +321,9 @@ def _run_one(args, variant, out, scratch):
               "status": "not-started", "workload": "external" if args.rom else "audio-fixture",
               "heartbeat": [], "distinct_screen_samples": 0, "rom_crc32": expected_crc,
               "checkpoint_sha256": sha(args.checkpoint) if args.checkpoint else None,
-              "input_events": [], "screen_observations": [], "longest_static_sample_seconds": 0.0}
+              "input_events": [], "screen_observations": [], "longest_static_sample_seconds": 0.0,
+              "pcm_capture_sync": PCM_CAPTURE_SYNC if args.capture_pcm else None,
+              "pcm_capture_buffer_ms": PCM_CAPTURE_BUFFER_MS if args.capture_pcm else None}
     with (out/"stdout.txt").open("wb") as stdout:
         proc = subprocess.Popen(cmd, cwd=guest, stdout=stdout, stderr=subprocess.STDOUT,
                                 env=env, start_new_session=True)

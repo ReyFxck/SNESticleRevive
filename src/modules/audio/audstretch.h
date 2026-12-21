@@ -3,10 +3,11 @@
 
 #include "audrate.h"
 
-/* Bounded time-domain PCM expansion. Repeat a short region at its original
-   sample spacing instead of resampling the entire sound at a lower pitch.
-   A shared stereo overlap smooths the splice; search several positions for
-   the smallest discontinuity. The packet ends on its original last sample,
+/* Bounded time-domain PCM expansion. Small duration corrections use
+   endpoint-preserving interpolation; larger ones repeat a short region
+   at its original sample spacing. A shared stereo overlap smooths the
+   splice; search several positions for the smallest discontinuity.
+   The packet ends on its original last sample,
    so changing rate cannot reset the waveform phase at a packet boundary.
    No lookahead FIFO, heap allocation or changes to the emulated DSP. */
 #define AUD_STRETCH_OVERLAP 64u
@@ -61,6 +62,29 @@ static inline uint32_t AudStretchExpand(AudStretchPCM *s, uint32_t step,
         memcpy(ol,l,n*sizeof(*l)); memcpy(orr,r,n*sizeof(*r));
         AudStretchRemember(s,l,r,n);
         return n;
+    }
+
+    /* Near unity, the required repeat may be much shorter than the
+       overlap. Mixing two nearly opposite phases can then punch an
+       audible hole into otherwise continuous PCM, even without a queue
+       underrun. Distribute a small duration correction over the packet
+       instead. Keep both endpoints exact and the pitch change bounded
+       to 1/13 (typically much less); unity remains a bit-exact copy.
+       Larger slowdowns still use the pitch-preserving overlap below. */
+    if (extra <= n/12u) {
+        const uint32_t out=n+extra;
+        const uint32_t inc=((n-1u)<<16)/(out-1u);
+        uint32_t pos=0;
+        for (uint32_t j=0;j<out-1u;++j,pos+=inc) {
+            uint32_t x=pos>>16, f=(pos&65535u)>>1;
+            int32_t dl=(int32_t)l[x+1]-l[x];
+            int32_t dr=(int32_t)r[x+1]-r[x];
+            ol[j]=(int16_t)(l[x]+dl*(int32_t)f/32768);
+            orr[j]=(int16_t)(r[x]+dr*(int32_t)f/32768);
+        }
+        ol[out-1u]=l[n-1u]; orr[out-1u]=r[n-1u];
+        AudStretchRemember(s,l,r,n);
+        return out;
     }
 
     /* The splice replays exactly 'extra' source samples. Keep the seam

@@ -212,7 +212,13 @@ sem cabeçalho de copier quando comparar a identidade de um savestate.
 
 For a separate signal-quality replay add `--capture-pcm` to the same lab
 command. This selects SDL's disk audio driver instead of Null and keeps
-the guest's output in `spu2.raw` inside the private result directory.
+the host SDL output in `spu2.raw` inside the private result directory.
+Set PCSX2 `SyncMode = Disabled` explicitly; the former value `None` was
+not recognized by the 2.8.2 parser and could silently fall back to its
+default time-stretch. The capture uses a 150 ms host-side buffer instead
+of the 50 ms default to reduce host callback starvation. Even with sync
+disabled, host buffering and timing can introduce discontinuities; this
+capture is not a direct DSP trace. The JSON records these capture settings.
 The PCSX2 2.8.2 AppImage used in the lab logged F32LE, two channels at
 48 kHz; verify the actual SDL format in `stdout.txt` before analyzing
 other builds. No speaker output or graphics window is required.
