@@ -27,8 +27,10 @@ Uint32 g_SNCPU_SA1BWRAMProtectedBytes = 0xFFFFFFFFu;
 Uint32 g_SNCPU_SA1BWRAMMap = 0;
 Uint8 g_SNCPU_SA1BusPenaltyUnits[4][SNCPU_SA1_BUS_UNIT_MAX];
 static Uint32 g_SNCPU_SA1BusFinalized = 0;
-static Uint32 g_SNCPU_SA1BusBits[4][SNCPU_SA1_BUS_TICK_MAX / 32];
-static Uint32 g_SNCPU_SA1BusFastIRAM[SNCPU_SA1_BUS_TICK_MAX / 32];
+/* ROM and I-RAM penalty rows encode exact occupancy (and I-RAM speed).
+   Only BW-RAM needs a separate true-occupancy map: its CPU penalty row
+   intentionally also marks the preceding tick for a two-tick access. */
+static Uint32 g_SNCPU_SA1BusBWBits[SNCPU_SA1_BUS_TICK_MAX / 32];
 /* Exclusive high-water mark of bytes written in each penalty row. */
 Uint32 g_SNCPU_SA1BusDirtyEnd[4];
 Uint32 g_SNCPU_SA1BusConflictTicks = 0;
@@ -77,8 +79,7 @@ static void SNCPUSA1BusMark(Uint8 uType, Uint32 uFirst, Uint32 uLast, Bool bFast
 	uPenalty=(Uint8)(SNCPU_CYCLE_FAST*((bBW || bFastIRAM)?2:1));
 	uEnd=uLast*SNCPU_CYCLE_FAST+1;
 	if (uEnd>g_SNCPU_SA1BusDirtyEnd[uType]) g_SNCPU_SA1BusDirtyEnd[uType]=uEnd;
-	SNCPUSA1BusMarkBits(g_SNCPU_SA1BusBits[uType],uFirst,uLast);
-	if (bFastIRAM) SNCPUSA1BusMarkBits(g_SNCPU_SA1BusFastIRAM,uFirst,uLast);
+	if (bBW) SNCPUSA1BusMarkBits(g_SNCPU_SA1BusBWBits,uFirst,uLast);
 	if (bBW && uFirst>0) --uFirst;
 	// Only slow I-RAM can overlap an existing higher penalty.
 	if (uType==SNCPU_SA1_BUS_IRAM && !bFast) {
@@ -166,8 +167,7 @@ void SNCPUSA1BusBeginLine(void)
 {
 	Uint32 uType;
 	g_SNCPU_SA1BusEventCount=0; g_SNCPU_SA1BusFinalized=0;
-	memset(g_SNCPU_SA1BusBits,0,sizeof(g_SNCPU_SA1BusBits));
-	memset(g_SNCPU_SA1BusFastIRAM,0,sizeof(g_SNCPU_SA1BusFastIRAM));
+	memset(g_SNCPU_SA1BusBWBits,0,sizeof(g_SNCPU_SA1BusBWBits));
 	/* The only writer is SNCPUSA1BusMark. The ASM side only reads these
 	   rows. Clear every previously touched byte, including a BW-RAM
 	   preceding tick, rather than all 24 KiB on every scanline. */
@@ -215,7 +215,6 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 			const Uint32 first=(uEnd-8)>>1, last=(uEnd-1)>>1;
 			const Uint32 end=last*SNCPU_CYCLE_FAST+1;
 			Uint8 *p=g_SNCPU_SA1BusPenaltyUnits[uType]+first*SNCPU_CYCLE_FAST;
-			SNCPUSA1BusMarkBits(g_SNCPU_SA1BusBits[uType],first,last);
 			if (end>g_SNCPU_SA1BusDirtyEnd[uType]) g_SNCPU_SA1BusDirtyEnd[uType]=end;
 			if (uType==SNCPU_SA1_BUS_ROM) {
 				p[0]=p[6]=p[12]=p[18]=SNCPU_CYCLE_FAST;
@@ -238,15 +237,36 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 }
 Uint32 SNCPUSA1BusPenalty(SNCpuT *pSA1Cpu, Uint32 uAddr, Uint32 uCyclesPerByte)
 {
-	Uint8 uType=SNCPUSA1BusType(uAddr,TRUE); Uint32 uLine,uFirst,nTicks,i,uPenaltyTicks; Bool bConflict=FALSE,bFastIRAM=FALSE;
-	if (!g_SNCPU_SA1BusTrackEnabled || !uType || !pSA1Cpu) return 0;
-	uLine=(Uint32)SNCPUGetCounter(pSA1Cpu,SNCPU_COUNTER_LINE); uFirst=uLine/SNCPU_CYCLE_FAST;
-	nTicks=uCyclesPerByte/SNCPU_CYCLE_FAST; if (!nTicks) nTicks=1;
-	for (i=0;i<nTicks;i++) { Uint32 uTick=uFirst+i,uMask; if (uTick>=SNCPU_SA1_BUS_TICK_MAX) break; uMask=1u<<(uTick&31);
-		if (g_SNCPU_SA1BusBits[uType][uTick>>5]&uMask) { bConflict=TRUE; if (uType==SNCPU_SA1_BUS_IRAM && (g_SNCPU_SA1BusFastIRAM[uTick>>5]&uMask)) bFastIRAM=TRUE; } }
-	if (!bConflict) return 0;
-	uPenaltyTicks=(uType==SNCPU_SA1_BUS_BWRAM)?2u:1u; if (uType==SNCPU_SA1_BUS_IRAM && bFastIRAM) uPenaltyTicks++;
-	g_SNCPU_SA1BusConflictTicks+=uPenaltyTicks; return uPenaltyTicks*SNCPU_CYCLE_FAST;
+    Uint8 uType=SNCPUSA1BusType(uAddr,TRUE);
+    Uint32 uLine,uFirst,nTicks,i,uPenalty=0;
+    if (!g_SNCPU_SA1BusTrackEnabled || !uType || !pSA1Cpu) return 0;
+    uLine=(Uint32)SNCPUGetCounter(pSA1Cpu,SNCPU_COUNTER_LINE);
+    uFirst=uLine/SNCPU_CYCLE_FAST;
+    nTicks=uCyclesPerByte/SNCPU_CYCLE_FAST;
+    if (!nTicks) nTicks=1;
+    if (uType==SNCPU_SA1_BUS_BWRAM) {
+        for (i=0;i<nTicks;++i) {
+            Uint32 tick=uFirst+i;
+            if (tick>=SNCPU_SA1_BUS_TICK_MAX) break;
+            if (g_SNCPU_SA1BusBWBits[tick>>5]&(1u<<(tick&31))) {
+                uPenalty=2*SNCPU_CYCLE_FAST;
+                break;
+            }
+        }
+    } else {
+        /* Align to the containing tick just as the old bitset lookup did.
+           For I-RAM choose the strongest overlapping host access. */
+        for (i=0;i<nTicks;++i) {
+            Uint32 tick=uFirst+i;
+            if (tick>=SNCPU_SA1_BUS_TICK_MAX) break;
+            Uint32 penalty=g_SNCPU_SA1BusPenaltyUnits[uType][tick*SNCPU_CYCLE_FAST];
+            if (penalty>uPenalty) uPenalty=penalty;
+            if (uPenalty==2*SNCPU_CYCLE_FAST ||
+                (uType==SNCPU_SA1_BUS_ROM && uPenalty)) break;
+        }
+    }
+    g_SNCPU_SA1BusConflictTicks+=uPenalty/SNCPU_CYCLE_FAST;
+    return uPenalty;
 }
 Uint32 SNCPUSA1BusDMAPenaltyTicks(SNCpuT *pSA1Cpu, Uint8 uSourceDevice, Bool bDestBWRAM)
 {
@@ -257,9 +277,9 @@ Uint32 SNCPUSA1BusDMAPenaltyTicks(SNCpuT *pSA1Cpu, Uint8 uSourceDevice, Bool bDe
 	uTick=uLineUnits/SNCPU_CYCLE_FAST;
 	if (uTick>=SNCPU_SA1_BUS_TICK_MAX) return 0;
 	uMask=1u<<(uTick&31);
-	bROM=(g_SNCPU_SA1BusBits[SNCPU_SA1_BUS_ROM][uTick>>5]&uMask)?TRUE:FALSE;
-	bBW=(g_SNCPU_SA1BusBits[SNCPU_SA1_BUS_BWRAM][uTick>>5]&uMask)?TRUE:FALSE;
-	bIRAM=(g_SNCPU_SA1BusBits[SNCPU_SA1_BUS_IRAM][uTick>>5]&uMask)?TRUE:FALSE;
+	bROM=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM][uTick*SNCPU_CYCLE_FAST]!=0;
+    bBW=(g_SNCPU_SA1BusBWBits[uTick>>5]&uMask)?TRUE:FALSE;
+    bIRAM=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM][uTick*SNCPU_CYCLE_FAST]!=0;
 
 	if (uSourceDevice==0 && !bDestBWRAM) {
 		if (bROM || bIRAM) uPenalty++;

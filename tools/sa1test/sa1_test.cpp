@@ -261,10 +261,36 @@ static void TestPackedBusDifferential()
                 SNCPUSA1BusFinalize(clock);
                 CHECK(!memcmp(expected,g_SNCPU_SA1BusPenaltyUnits,sizeof(expected)),"packed bus penalty table differs from reference");
                 const Uint32 t=(rng>>20)%400;
-                sa1.Counter[SNCPU_COUNTER_LINE]=(Int32)(t*6);
-                CHECK(SNCPUSA1BusPenalty(&sa1,0xC00000,6)==bits[1][t],"ROM bitset equivalence");
-                CHECK(SNCPUSA1BusPenalty(&sa1,0x400000,6)==bits[2][t],"BW-RAM bitset equivalence");
-                CHECK(SNCPUSA1BusPenalty(&sa1,0x003000,6)==bits[3][t],"I-RAM bitset equivalence");
+                static const Uint32 probe[]={0,0xC00000,0x400000,0x003000};
+                // Compare aligned and sub-tick accesses of different widths
+                // with the independent true-occupancy oracle (not the CPU row).
+                for (unsigned phase=0;phase<6;++phase) {
+                    sa1.Counter[SNCPU_COUNTER_LINE]=(Int32)(t*6+phase);
+                    for (unsigned type=1;type<=3;++type)
+                    for (unsigned ticks=1;ticks<=3;++ticks) {
+                        Uint32 penalty=0;
+                        for (unsigned j=0;j<ticks;++j)
+                            if (bits[type][t+j]>penalty) penalty=bits[type][t+j];
+                        const Uint32 prev=SNCPUSA1BusGetConflictTicks();
+                        CHECK(SNCPUSA1BusPenalty(&sa1,probe[type],ticks*6)==penalty,
+                              "CPU occupancy/width equivalence");
+                        CHECK(SNCPUSA1BusGetConflictTicks()-prev==penalty/6,
+                              "CPU conflict count equivalence");
+                    }
+                }
+                const bool r=bits[1][t]!=0,b=bits[2][t]!=0,iRam=bits[3][t]!=0;
+                for (unsigned src=0;src<3;++src)
+                for (unsigned dst=0;dst<2;++dst) {
+                    Uint32 penalty=0;
+                    if (src==0&&!dst) penalty=(r||iRam)+iRam;
+                    else if (src==0&&dst) penalty=b?2:0;
+                    else if ((src==1&&!dst)||(src==2&&dst)) penalty=(b||iRam)+b;
+                    const Uint32 prev=SNCPUSA1BusGetConflictTicks();
+                    CHECK(SNCPUSA1BusDMAPenaltyTicks(&sa1,src,dst)==penalty,
+                          "DMA true-occupancy equivalence");
+                    CHECK(SNCPUSA1BusGetConflictTicks()-prev==penalty,
+                          "DMA conflict count equivalence");
+                }
             }
         }
         CHECK(g_SNCPU_SA1BusEventCount==count,"queue must only retain shared devices");

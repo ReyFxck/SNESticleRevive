@@ -24,6 +24,10 @@ static void report(const char *format, ...)
 }
 static SNCpuT cpu, host;
 static Uint8 rom[0x40000], iram[0x2000];
+static Uint16 fixture_dp, fixture_x, fixture_y;
+static Uint8 fixture_e, fixture_signal;
+static Int32 fixture_line, fixture_event_base;
+static unsigned fixture_speed=SNCPU_CYCLE_FAST;
 static Uint8 abort_read(SNCpuT *pCpu, Uint32 addr)
 {
     /* Exercise a callback changing the held execution budget. */
@@ -49,28 +53,31 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
         SNCPUSetTrap(&cpu,0x2000,0x2000,abort_read,NULL);
         SNCPUSA1FastMemConfig(iram,0xFF,NULL,0,FALSE,0,0);
     }
-    SNCPUSetMemSpeed(&cpu,0,SNCPU_MEM_SIZE,SNCPU_CYCLE_FAST);
+    SNCPUSetMemSpeed(&cpu,0,SNCPU_MEM_SIZE,fixture_speed);
     SNCPUSA1BusTagCpu(&cpu);
     SNCPUSA1BusSetHost(&host);
     SNCPUSA1BusSetExecCpu(&cpu);
     if (shared) {
         /* Overlapping and disjoint accesses in the first few SA-1 ticks. */
         for (Uint32 clock=8;clock<=48;clock+=8) {
-            host.Counter[SNCPU_COUNTER_LINE]=(Int32)clock;
+            host.Counter[SNCPU_COUNTER_LINE]=(Int32)clock+fixture_event_base;
             SNCPUSA1BusRecord(&host,0xC10000,8,1);
             if (fixture) SNCPUSA1BusRecord(&host,0x003000,6,1);
         }
-        SNCPUSA1BusFinalize(48);
+        SNCPUSA1BusFinalize(48+fixture_event_base);
     }
     cpu.Regs.rPC=pc;
     cpu.Regs.rP=flags;
-    cpu.Regs.rE=0;
+    cpu.Regs.rE=fixture_e;
+    cpu.Regs.rDP=fixture_dp;
     cpu.Regs.rA.w=0x9A57;
-    cpu.Regs.rX.w=0;
-    cpu.Regs.rY.w=0;
+    cpu.Regs.rX.w=fixture_x;
+    cpu.Regs.rY.w=fixture_y;
+    cpu.uSignal=fixture_signal;
     cpu.Regs.rS.w=0x1ff;
     cpu.uOpenBus=0xAB;
     SNCPUAddCycles(&cpu,budget);
+    cpu.Counter[SNCPU_COUNTER_LINE]+=fixture_line;
     cpu.bRunning=TRUE;
     if (native==2) SNCPUExecute_ASM_SA1Special(&cpu);
     else if (native) SNCPUExecute_ASM_SA1(&cpu);
@@ -87,7 +94,7 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
     result.conflicts=SNCPUSA1BusGetConflictTicks();
     result.bus=cpu.uOpenBus;
     result.signal=cpu.uSignal;
-    if (fixture) memcpy(result.memory,iram+0x10,sizeof(result.memory));
+    if (fixture) memcpy(result.memory,iram+((fixture_dp+0x10)&0x1fff),sizeof(result.memory));
     SNCPUSA1FastMemConfig(NULL,0,NULL,0,FALSE,0,0);
     SNCPUSA1BusSetHost(NULL);
     SNCPUSA1BusSetExecCpu(NULL);
@@ -231,6 +238,68 @@ int main(void)
             }
         }
     }
+    /* Width-change masks must preserve decomposed N/Z/C, truncate the
+       index registers when X is set, and return to the right opcode table. */
+    static const Uint8 masks[]={0,0x10,0x20,0x30,0x01,0x24,0xFF};
+    static const Uint8 initial_p[]={0x04,0x87,0x35,0xB7,0x00,0xC2};
+    fixture_x=0xAB12; fixture_y=0xCD34;
+    for (unsigned op=0;op<2;++op)
+    for (unsigned m=0;m<sizeof(masks);++m)
+    for (unsigned f=0;f<sizeof(initial_p);++f)
+    for (unsigned e=0;e<2;++e)
+    for (unsigned irq=0;irq<2;++irq) {
+        fixture_e=e; fixture_signal=irq?SNCPU_SIGNAL_IRQ:0;
+        const Uint8 flags=initial_p[f]|(e?0x30:0);
+        const Uint8 program[]={op?0xC2:0xE2,masks[m],0xA5,0x10,0x85,0x12,0xE8,0xC8};
+        memset(rom,0xEA,sizeof(rom));
+        memcpy(rom+0x8000,program,sizeof(program));
+        const Result ref=execute(0xC08000,flags,48,1,1,1);
+        const Result got=execute(0xC08000,flags,48,1,2,1);
+        ++cases;
+        if (memcmp(&ref,&got,sizeof(ref)) && ++failures<=8)
+            report("SA1 WIDTH FAIL op=%02X mask=%02X P=%02X E=%u IRQ=%u PC=%06X/%06X P=%02X/%02X X=%04X/%04X Y=%04X/%04X\n",
+                program[0],masks[m],flags,e,irq,ref.regs.rPC,got.regs.rPC,
+                ref.regs.rP,got.regs.rP,ref.regs.rX.w,got.regs.rX.w,ref.regs.rY.w,got.regs.rY.w);
+    }
+    fixture_x=fixture_y=fixture_e=fixture_signal=0;
+    /* Nonzero D, page edges, and non-IRAM accesses. Compare both native
+       implementations, including the canonical byte fallback. */
+    static const Uint16 dps[]={0,0x0001,0x00EF,0x00F0,0x06FF,0x07EF,0x07F0,0x0800,0xFFF0};
+    for (unsigned d=0;d<sizeof(dps)/sizeof(dps[0]);++d)
+    for (unsigned width=0;width<2;++width)
+    for (unsigned shared=0;shared<2;++shared)
+    for (unsigned e=0;e<2;++e) {
+        fixture_dp=dps[d]; fixture_e=e;
+        const Uint8 flags=width||e?0x34:0x04;
+        memset(rom,0xEA,sizeof(rom));
+        memcpy(rom+0x8000,fixtures[0],sizeof(fixtures[0]));
+        const Result ref=execute(0xC08000,flags,48,shared,1,1);
+        const Result got=execute(0xC08000,flags,48,shared,2,1);
+        ++cases;
+        if (memcmp(&ref,&got,sizeof(ref)) && ++failures<=8)
+            report("SA1 DP FAIL D=%04X P=%02X E=%u shared=%u PC=%06X/%06X A=%04X/%04X cycles=%d/%d\n",
+                fixture_dp,flags,e,shared,ref.regs.rPC,got.regs.rPC,ref.regs.rA.w,got.regs.rA.w,ref.cycles,got.cycles);
+    }
+    fixture_dp=fixture_e=0;
+    /* ROM spans near the beginning, end and outside the penalty row.
+       6- and 8-unit mapped pages also exercise nonaligned clocks. */
+    static const Int32 line_offsets[]={-15,-6,0,6,120,140,5600,6072,6138,6144};
+    for (unsigned l=0;l<sizeof(line_offsets)/sizeof(line_offsets[0]);++l)
+    for (unsigned o=0;o<2;++o)
+    for (unsigned speed=6;speed<=8;speed+=2)
+    for (unsigned shared=0;shared<2;++shared) {
+        fixture_line=line_offsets[l]; fixture_event_base=l>=6?1992:0; fixture_speed=speed;
+        const Uint8 program[]={o?0xAF:0xAD,0x00,0x10,o?0xC1:0xEA,0xEA,0xEA,0xEA,0xEA};
+        memset(rom,0xEA,sizeof(rom));
+        memcpy(rom+0x8000,program,sizeof(program));
+        const Result ref=execute(0xC08000,0x04,48,shared,1,1);
+        const Result got=execute(0xC08000,0x04,48,shared,2,1);
+        ++cases;
+        if (memcmp(&ref,&got,sizeof(ref)) && ++failures<=8)
+            report("SA1 SPAN FAIL clock=%d op=%02X speed=%u shared=%u cycles=%d/%d conflicts=%u/%u\n",
+                fixture_line,program[0],speed,shared,ref.cycles,got.cycles,ref.conflicts,got.conflicts);
+    }
+    fixture_line=fixture_event_base=0; fixture_speed=SNCPU_CYCLE_FAST;
     report("SA1 ROM native differential: %u cases, %u failures\n",cases,failures);
     unsigned hostcases=0, hostfailures=0;
     static const Uint32 hostpcs[]={0xC08000,0xC09FFC,0xC09FFF,0xC0FFFE,0x002800,0x003000,0x0037FE,0x7E0100};
