@@ -437,12 +437,72 @@ static bool CheckReleaseEndx()
     return releasing && ended && stopped;
 }
 
+/* Independent hardware envelope landmarks, at the native 32 kHz rate.
+   These check the actual mixer rather than comparing its two backends.
+   The current mixer still uses a local rate countdown, not global phase. */
+class EnvelopeProbe : public SNSpcDspMixFull {
+public:
+    void SetupRate(Uint32 rate=32000) { BuildLookupTables(rate); m_nSampleRate=rate; }
+    void Advance(Uint8 *out, int n) { OutputEnvelope(0,out,n); }
+    int Level11() { return GetChannel(0)->iEnvelope >> 12; }
+};
+static bool CheckEnvelopeHardware()
+{
+    Uint8 ram[65536]={};
+    SNSpcDsp dsp{};
+    EnvelopeProbe probe{};
+    dsp.SetMem(ram); dsp.SetMixer(0,&probe);
+    probe.SetDsp(&dsp); dsp.Reset(); probe.Reset(); probe.SetupRate();
+    Uint8 env[1281]={};
+    dsp.Write8(SNSPCDSP_REG_DIR,0x10);
+    ram[0x1001]=0x20;
+    dsp.Write8(SNSPCDSP_REG_ADSR1,0xff);
+    dsp.Write8(SNSPCDSP_REG_ADSR2,0xe0);
+    dsp.Write8(SNSPCDSP_REG_KON,1);
+    probe.Advance(env,2);
+    const bool attack=(env[0]==64 && env[1]==127 && probe.Level11()==2047);
+    probe.Advance(env,64);
+    const bool sustain=(probe.Level11()==2039 && env[63]==127);
+    // The rate-31 exponential mode must reach actual zero, not merely ENVX=0.
+    dsp.Write8(SNSPCDSP_REG_ADSR1,0);
+    dsp.Write8(SNSPCDSP_REG_GAIN,1);
+    dsp.Write8(SNSPCDSP_REG_KON,1);
+    probe.Advance(env,1);
+    dsp.Write8(SNSPCDSP_REG_GAIN,0xbf);
+    probe.Advance(env,16);
+    const bool expZero=probe.Level11()==0;
+    dsp.Write8(SNSPCDSP_REG_GAIN,0);
+    dsp.Write8(SNSPCDSP_REG_KON,1);
+    probe.Advance(env,1);
+    dsp.Write8(SNSPCDSP_REG_GAIN,0xde); // linear increase, native period 2
+    probe.Advance(env,4);
+    const bool gainRate=(env[0]==2 && env[1]==2 && env[2]==4 && env[3]==4);
+    dsp.Write8(SNSPCDSP_REG_GAIN,0);
+    dsp.Write8(SNSPCDSP_REG_KON,1);
+    probe.Advance(env,1);
+    dsp.Write8(SNSPCDSP_REG_GAIN,0xc3); // rate 3: 1280 native clocks
+    probe.Advance(env,1281);
+    const bool slowRate=env[0]==2 && env[1279]==2 && env[1280]==4;
+    // 48kHz: a native release tick spans 1.5 output frames.
+    probe.SetupRate(48000);
+    dsp.Write8(SNSPCDSP_REG_GAIN,16);
+    dsp.Write8(SNSPCDSP_REG_KON,1);
+    probe.Advance(env,1);
+    dsp.Write8(SNSPCDSP_REG_KOFF,1);
+    probe.Advance(env,3);
+    const bool releaseRate=probe.Level11()==240;
+    std::printf("S-DSP envelope fast attack / top sustain / exponential zero / rate periods / release scaling: %s/%s/%s/%s/%s\n",
+        attack?"PASS":"FAIL",sustain?"PASS":"FAIL",expZero?"PASS":"FAIL",
+        gainRate&&slowRate?"PASS":"FAIL",releaseRate?"PASS":"FAIL");
+    return attack&&sustain&&expZero&&gainRate&&slowRate&&releaseRate;
+}
+
 int main()
 {
 	static const Uint32 rates[] = { 32000, 44100, 48000, 24000 };
 	static const uint64_t expected[] = {
-		UINT64_C(0xA3FC2067163528C1), UINT64_C(0x4E9EF6495094EC5A),
-		UINT64_C(0x030E2EA7475FFF79), UINT64_C(0xB6992EB49FF2FBDC)
+		UINT64_C(0xA3FC2067163528C1), UINT64_C(0xC1023CB344E4213E),
+		UINT64_C(0x08075BBE2965A121), UINT64_C(0xB6992EB49FF2FBDC)
 	};
 	int failures = CheckEchoWriteDisable() ? 0 : 1;
 	if (!CheckMasterMute()) failures++;
@@ -452,6 +512,7 @@ int main()
 	if (!CheckStoppedSustain()) failures++;
 	if (!CheckRetrigger()) failures++;
 	if (!CheckReleaseEndx()) failures++;
+	if (!CheckEnvelopeHardware()) failures++;
 	for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); i++)
 	{
 		uint64_t result = Exercise(rates[i]);
@@ -459,7 +520,7 @@ int main()
 			(unsigned)rates[i], (unsigned long long)result);
 		if (result != expected[i]) failures++;
 	}
-	static const uint64_t extendedExpected[] = { UINT64_C(0x31AAB3F8E2149647), UINT64_C(0xF9E9AA0B05E476AF), UINT64_C(0xD6AEDCBA2B6A15FF), UINT64_C(0x557114783CE77A99) };
+	static const uint64_t extendedExpected[] = { UINT64_C(0x31AAB3F8E2149647), UINT64_C(0x4325F810178D83C3), UINT64_C(0x61EE986449893AB7), UINT64_C(0x557114783CE77A99) };
 	for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); i++)
 	{
 		uint64_t result = Exercise(rates[i], true);
@@ -467,10 +528,10 @@ int main()
 			(unsigned)rates[i], (unsigned long long)result);
 		if (result != extendedExpected[i]) failures++;
 	}
-    // Reference obtained by running the same fixture on the unoptimized mixer.
+    // Reference hashes from the corrected scalar mixer; PS2 prefix/tail and cache variants must match.
     static const uint64_t fixedExpected[] = {
-        UINT64_C(0xFCC5B277C9D49D2C), UINT64_C(0x0EEFD252824F72B6),
-        UINT64_C(0x78A180226BD26E77), UINT64_C(0x2B877549177DCC13)
+        UINT64_C(0xFCC5B277C9D49D2C), UINT64_C(0x9A44E267FE234202),
+        UINT64_C(0xDF140B2C78BF97AF), UINT64_C(0x2B877549177DCC13)
     };
     for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); ++i)
     {

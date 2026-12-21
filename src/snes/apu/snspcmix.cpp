@@ -81,71 +81,28 @@ static void _SNSpcDspBuildVoiceOutput(
 		*pOut++ = SNSpcDspVoiceOutput(*pIn++, *pEnvelope++);
 }
 
-/*
-SPC Timing:
-
-CPU cycles/sec: 1022727.272727
-
-sample rate: 32000hz (31.25 microseconds)
-32 CPU cycles / sample (32 * 32000 = 1024000)
-Envelope updates at 32000hz
-
-Attack:
-Linear 0->1 Increments by 1/64
-Requires 64 steps to reach 1.0
-envticks = AttackTimeMS * 32000hz / 64
-
-Decay:
-Exponential 1->0    Decs by X * 1/256  		595 updates to 1/10
-
-Sustain:
-Exponential -> 0    Decs by X * 1/256  		595 updates to 1/10
-
-Increase Bent Line:
-0->0.75 Increase by 1/64
-0.75->1 Increase by 1/256
-(48+64) = 112 total steps
-envticks = TimeMS * 32000hz / 112
-
-*/
-
-// channel[i].mix = channel[i].envx * channel[i].outx
-// main_mix = channel[i].mix *  * channel_vol
-// echo_mix = channel[i].echo_enabled ? (channel[i].mix * channel_vol) : 0
-// echo_buffer = echo_out * echo_feedback + echo_mix
-// output = main_mix * main_vol + echo_mix * echo_vol
-
-static Uint32 _SNSpcDsp_AttackTimeMS[16]=
-{
-	4100, 2600, 1500, 1000, 640, 380, 260, 160, 96, 64, 40, 24, 16, 10, 6, 0
+/* Native S-DSP envelope intervals in 32 kHz sample clocks. These are
+   hardware rate indices rather than rounded millisecond durations.
+   The legacy mixer still uses one countdown per voice; the shared DSP
+   counter phase and five-sample KON pipeline are separate accuracy work. */
+static const Uint16 kEnvPeriods[32] = {
+    0, 2048, 1536, 1280, 1024, 768, 640, 512,
+    384, 320, 256, 192, 160, 128, 96, 80,
+    64, 48, 40, 32, 24, 20, 16, 12,
+    10, 8, 6, 5, 4, 3, 2, 1
 };
 
-static Uint32 _SNSpcDsp_DecayTimeMS[8]=
-{
-	1200, 740, 440, 290, 180, 110, 74, 37
-};
+// Keep the existing 23-bit save-state representation; perform envelope
+// arithmetic in the DSP's actual 11-bit domain (ENVX is the upper seven).
+static const unsigned kEnvShift = SNSPCDSP_ENVELOPE_BITS - 11;
+static const Int32 kEnvMax = 0x7ff;
 
-static Uint32 _SNSpcDsp_SustainTimeMS[32]=
+static inline Int32 EnvelopeExponentialDown(Int32 level)
 {
-	0xFFFFFFF, 38000, 28000, 24000, 19000, 14000, 12000, 9400, 7100, 5900, 4700, 3500, 2900, 2400, 1800, 1500,
-		1200, 880, 740, 590, 440, 370, 290, 220, 180, 150, 110, 92, 74, 55, 37, 28
-};
-
-static Uint32 _SNSpcDsp_LinearMS[32]=
-{
-	0xFFFFFFF,
-		4100, 	3100,	2600,	2000,	1500,	1300,	1000,	770,	640,	510,	380,	320,
-		260,	190,	160,	130,	96, 	80,	64,	48,	40, 	32,	24,	20,	16,	12,	10,	8,	6,	4,	2,
-};
-
-static Uint32 _SNSpcDsp_BentLineMS[32]=
-{
-	0xFFFFFFF,
-		7200, 5400, 4600, 3500, 2600, 2300, 1800,
-		1300, 1100, 900, 670, 580, 450, 340, 280,
-		220, 170, 140, 110, 84, 70, 56, 42,
-		35, 28, 21, 18, 14, 11, 7, 3
-};
+    if (level <= 0) return 0;
+    --level;
+    return level - (level >> 8);
+}
 
 static Uint32 _SNSpcDsp_NoiseFreq[32]=
 {
@@ -156,53 +113,14 @@ static Uint32 _SNSpcDsp_NoiseFreq[32]=
 
 void SNSpcDspMix::BuildLookupTables(Uint32 nSampleRate)
 {
-	int i;
-	Uint32 uFactor;
-
-	uFactor = nSampleRate * 0x10000 / SNSPCDSP_SAMPLERATE;
-
-	for (i=0; i < 16; i++)
-	{
-		m_AttackTicks[i] = _SNSpcDsp_AttackTimeMS[i] * (32 * uFactor / 64);
-	}
-
-	for (i=0; i < 8; i++)
-	{
-		m_DecayTicks[i] = _SNSpcDsp_DecayTimeMS[i] * (32 * uFactor / 595);
-	}
-
-	for (i=0; i < 32; i++)
-	{
-		if (_SNSpcDsp_SustainTimeMS[i] != 0xFFFFFFF)
-		{
-			m_SustainTicks[i] = _SNSpcDsp_SustainTimeMS[i] * (32 * uFactor / 595);
-		} else
-		{
-			m_SustainTicks[i] = 0xFFFFFFF;
-		}
-	}
-
-	for (i=0; i < 32; i++)
-	{
-		if (_SNSpcDsp_LinearMS[i] != 0xFFFFFFF)
-		{
-			m_LinearTicks[i] = _SNSpcDsp_LinearMS[i] * (32 * uFactor / 64);
-		} else
-		{
-			m_LinearTicks[i] = 0xFFFFFFF;
-		}
-	}
-
-	for (i=0; i < 32; i++)
-	{
-		if (_SNSpcDsp_BentLineMS[i] != 0xFFFFFFF)
-		{
-			m_BentLineTicks[i] = _SNSpcDsp_BentLineMS[i] * (32 * uFactor / 112);
-		} else
-		{
-			m_BentLineTicks[i] = 0xFFFFFFF;
-		}
-	}
+    const Uint32 scale = (Uint32)(((Uint64)nSampleRate << 16) / SNSPCDSP_SAMPLERATE);
+    m_EnvTicks[0] = 0;
+    for (unsigned i=1; i<32; ++i)
+    {
+        const Uint32 ticks = kEnvPeriods[i] * scale;
+        // The non-native mixer remains one update at most per output sample.
+        m_EnvTicks[i] = ticks < 65536u ? 65536u : ticks;
+    }
 }
 
 void SNSpcDspMix::Reset()
@@ -261,7 +179,6 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	Int32 iEnvelope;
 	Int32 nEnvCount;
 	Int32 nEnvRate = 0;
-	Int32 iEnvTarget;
 
 	// envx=0 by default
 	pChannel->envx = 0;
@@ -339,6 +256,9 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	if (bStoppedSustain || bStoppedGain)
 	{
 		pChannel->nEnvCount = 0;
+        // Older save states could contain the invalid envelope value 0x800.
+        if (pChannel->iEnvelope > (kEnvMax << kEnvShift))
+            pChannel->iEnvelope = kEnvMax << kEnvShift;
 		pChannel->envx = pChannel->iEnvelope >> (SNSPCDSP_ENVELOPE_BITS - 7);
 		memset(pOut, pChannel->envx, nSamples);
 		return 1;
@@ -347,150 +267,86 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	PROF_ENTER("SNSpcDspOutputEnvelope");
 
 	// process envelope
-	iEnvelope = pChannel->iEnvelope;
-	nEnvCount = pChannel->nEnvCount;
-	while (nSamples > 0)
-	{
-		// see if enough time elapsed between envelope updates
-		if (nEnvCount <= 0)
-		{
-			// update envelope
-			switch (pChannel->eEnvState)
-			{
-			case SNSPCDSP_ENVSTATE_ATTACK:
-				// get attack rate
-				nEnvRate = m_AttackTicks[pRegs->adsr1&0xF];
-				// update envelope
-				iEnvelope += SNSPCDSP_ENVELOPE_MAX >> 6;		// increment by 1/64
-
-				// has attack completed?
-				if (iEnvelope >= SNSPCDSP_ENVELOPE_MAX)
-				{
-					iEnvelope = SNSPCDSP_ENVELOPE_MAX;
-
-					// begin decay
-					pChannel->eEnvState = SNSPCDSP_ENVSTATE_DECAY;
-				}
-				break;
-
-			case SNSPCDSP_ENVSTATE_DECAY:
-				// get decay rate
-				nEnvRate = m_DecayTicks[(pRegs->adsr1>>4) & 7];
-				// get sustain level
-				iEnvTarget = ((pRegs->adsr2>>5) + 1) << (SNSPCDSP_ENVELOPE_BITS - 3);
-
-				// update envelope
-				iEnvelope -= iEnvelope >> 8;           // decrement by x / 256
-
-				// has decay completed?
-				if (iEnvelope <= iEnvTarget)
-				{
-					iEnvelope = iEnvTarget;
-					// begin sustain
-					pChannel->eEnvState = SNSPCDSP_ENVSTATE_SUSTAIN;
-				}
-				break;
-
-			case SNSPCDSP_ENVSTATE_SUSTAIN:
-				if (!(pRegs->adsr2 & 0x1f))
-				{
-					nEnvCount = 0;
-					nEnvRate = 1 << 16;
-					break;
-				}
-				// get sustain rate
-				nEnvRate = m_SustainTicks[pRegs->adsr2&0x1F];
-				// update envelope
-				iEnvelope -= iEnvelope >> 8;					// decrement by x / 256
-
-				// has sustain completed?
-				if (iEnvelope <= 0)
-				{
-					iEnvelope = 0;
-				}
-				break;
-
-			case SNSPCDSP_ENVSTATE_RELEASE:
-				// set rate, should decrease to 0 in 256 steps ( 256 / 32000 = 0.008 sec)
-				nEnvRate = 1 << 16;
-
-				iEnvelope -= SNSPCDSP_ENVELOPE_MAX >> 8;		// decrement by 1/256
-				if (iEnvelope <= 0)
-				{
-					iEnvelope = 0;
-					pChannel->eEnvState = SNSPCDSP_ENVSTATE_SILENCE;
-				}
-				break;
-
-			case SNSPCDSP_ENVSTATE_DECREASELINEAR:
-				// get rate
-				nEnvRate = m_LinearTicks[pRegs->gain & 0x1F];
-
-				iEnvelope -= SNSPCDSP_ENVELOPE_MAX >> 6;		// decrement by 1/64
-				if (iEnvelope <= 0)
-				{
-					iEnvelope = 0;
-				}
-				break;
-
-			case SNSPCDSP_ENVSTATE_DECREASEEXP:
-				// get sustain rate
-				nEnvRate = m_SustainTicks[pRegs->gain & 0x1F];
-				// update envelope
-				iEnvelope -= iEnvelope >> 8;					// decrement by x / 256
-
-				// has decrease completed?
-				if (iEnvelope <= 0)
-				{
-					iEnvelope = 0;
-				}
-				break;
-
-			case SNSPCDSP_ENVSTATE_INCREASELINEAR:
-				// get rate
-				nEnvRate = m_LinearTicks[pRegs->gain & 0x1F];
-				// update envelope
-				iEnvelope += SNSPCDSP_ENVELOPE_MAX >> 6;		// increment by 1/64
-
-				// has increase completed?
-				if (iEnvelope >= SNSPCDSP_ENVELOPE_MAX)
-				{
-					iEnvelope = SNSPCDSP_ENVELOPE_MAX;
-				}
-				break;
-
-			case SNSPCDSP_ENVSTATE_INCREASEBENTLINE:
-				// get rate
-				nEnvRate = m_BentLineTicks[pRegs->gain & 0x1F];
-
-				if (iEnvelope >= (SNSPCDSP_ENVELOPE_MAX * 3 / 4 ))
-				{
-					// update envelope
-					iEnvelope += SNSPCDSP_ENVELOPE_MAX >> 8;		// increment by 1/256
-				} else
-				{
-					// update envelope
-					iEnvelope += SNSPCDSP_ENVELOPE_MAX >> 6;		// increment by 1/64
-				}
-
-				// has increase completed?
-				if (iEnvelope >= SNSPCDSP_ENVELOPE_MAX)
-				{
-					iEnvelope = SNSPCDSP_ENVELOPE_MAX;
-				}
-				break;
-
-			default:
-			case SNSPCDSP_ENVSTATE_SILENCE:
-				iEnvelope = 0;
-				nEnvCount = 0x10000000;
-				nEnvRate  = 0;
-				break;
-			}
-
-			// increment envcount (number of ticks until next update)
-			nEnvCount += nEnvRate;
-		}
+    iEnvelope = pChannel->iEnvelope >> kEnvShift;
+    if (iEnvelope > kEnvMax) iEnvelope = kEnvMax;
+    if (iEnvelope < 0) iEnvelope = 0;
+    nEnvCount = pChannel->nEnvCount;
+    while (nSamples > 0)
+    {
+        if (nEnvCount <= 0)
+        {
+            switch (pChannel->eEnvState)
+            {
+            case SNSPCDSP_ENVSTATE_ATTACK:
+            {
+                const unsigned attack = pRegs->adsr1 & 15u;
+                nEnvRate = m_EnvTicks[2u * attack + 1u];
+                iEnvelope += attack == 15u ? 0x400 : 0x20;
+                if (iEnvelope > kEnvMax)
+                {
+                    iEnvelope = kEnvMax;
+                    pChannel->eEnvState = SNSPCDSP_ENVSTATE_DECAY;
+                }
+                break;
+            }
+            case SNSPCDSP_ENVSTATE_DECAY:
+                nEnvRate = m_EnvTicks[16u + ((pRegs->adsr1 >> 4) & 7u) * 2u];
+                iEnvelope = EnvelopeExponentialDown(iEnvelope);
+                if ((iEnvelope >> 8) == (pRegs->adsr2 >> 5))
+                    pChannel->eEnvState = SNSPCDSP_ENVSTATE_SUSTAIN;
+                break;
+            case SNSPCDSP_ENVSTATE_SUSTAIN:
+                if (!(pRegs->adsr2 & 31u))
+                {
+                    // Decay can enter stopped sustain during this very block.
+                    nEnvCount = 0;
+                    nEnvRate = 0;
+                    memset(pOut, (Uint8)(iEnvelope >> 4), nSamples);
+                    nSamples = 0;
+                    continue;
+                }
+                nEnvRate = m_EnvTicks[pRegs->adsr2 & 31u];
+                iEnvelope = EnvelopeExponentialDown(iEnvelope);
+                break;
+            case SNSPCDSP_ENVSTATE_RELEASE:
+                nEnvRate = m_EnvTicks[31];
+                iEnvelope -= 8;
+                if (iEnvelope <= 0)
+                {
+                    iEnvelope = 0;
+                    pChannel->eEnvState = SNSPCDSP_ENVSTATE_SILENCE;
+                }
+                break;
+            case SNSPCDSP_ENVSTATE_DECREASELINEAR:
+                nEnvRate = m_EnvTicks[pRegs->gain & 31u];
+                iEnvelope -= 0x20;
+                if (iEnvelope < 0) iEnvelope = 0;
+                break;
+            case SNSPCDSP_ENVSTATE_DECREASEEXP:
+                nEnvRate = m_EnvTicks[pRegs->gain & 31u];
+                iEnvelope = EnvelopeExponentialDown(iEnvelope);
+                break;
+            case SNSPCDSP_ENVSTATE_INCREASELINEAR:
+                nEnvRate = m_EnvTicks[pRegs->gain & 31u];
+                iEnvelope += 0x20;
+                if (iEnvelope > kEnvMax) iEnvelope = kEnvMax;
+                break;
+            case SNSPCDSP_ENVSTATE_INCREASEBENTLINE:
+                nEnvRate = m_EnvTicks[pRegs->gain & 31u];
+                iEnvelope += iEnvelope >= 0x600 ? 8 : 0x20;
+                if (iEnvelope > kEnvMax) iEnvelope = kEnvMax;
+                break;
+            default:
+                iEnvelope = 0;
+                // Emit the remaining zero run without processing the counter.
+                nEnvCount = 0;
+                nEnvRate = 0;
+                memset(pOut, 0, nSamples);
+                nSamples = 0;
+                continue;
+            }
+            nEnvCount += nEnvRate;
+        }
 
 		// A positive countdown holds this exact envelope until the next
 		// update. Emit the whole constant run, including the current sample.
@@ -498,7 +354,7 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 		Int32 run = nEnvCount > 0 ?
 			(Int32)(((Uint32)nEnvCount + 0xFFFFu) >> 16) : 1;
 		if (run > nSamples) run = nSamples;
-		const Uint8 value = (Uint8)(iEnvelope >> (SNSPCDSP_ENVELOPE_BITS - 7));
+		const Uint8 value = (Uint8)(iEnvelope >> 4);
 		if (run == 1) *pOut = value;
 		else memset(pOut, value, run);
 		pOut += run;
@@ -507,11 +363,11 @@ Int32 SNSpcDspMix::OutputEnvelope(Int32 iChannel, Uint8 *pOut, Int32 nSamples)
 	}
 
 	// cleanup
-	pChannel->iEnvelope = iEnvelope;
+	pChannel->iEnvelope = iEnvelope << kEnvShift;
 	pChannel->nEnvCount = nEnvCount;
 
 	// update envx
-	pChannel->envx = iEnvelope >> (SNSPCDSP_ENVELOPE_BITS - 7);
+	pChannel->envx = iEnvelope >> 4;
 
 	// ENDX belongs to BRR end headers, not to envelope release.
 

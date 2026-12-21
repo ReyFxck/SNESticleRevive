@@ -32,11 +32,7 @@ class    SNSpcDspMix : public ISNSpcDspMix
 protected:
 	// envelope parameters
 	Uint32			m_nSampleRate;
-	Uint32			m_AttackTicks[16];
-	Uint32			m_DecayTicks[8];
-	Uint32			m_SustainTicks[32];
-	Uint32			m_LinearTicks[32];
-	Uint32			m_BentLineTicks[32];
+	Uint32			m_EnvTicks[32];
 
 protected:
 	SNSpcChannelT  *GetChannel(Int32 iChannel) {return &m_Channels[iChannel]; }
