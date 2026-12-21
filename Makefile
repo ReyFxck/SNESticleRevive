@@ -1521,6 +1521,12 @@ iso-build-image:
 
 # ---- /ISO ----
 
+# Keep the measured EE scheduler optimization local to these files.
+# Do not raise the global optimization level (the audio mixer requires -O1).
+$(OBJ_DIR)/snes/core/snsa1.o: private CXXFLAGS += -O3
+$(OBJ_DIR)/snes/core/snes.o: private CXXFLAGS += -O3
+$(OBJ_DIR)/snes/cpu/sncpu.o: private CFLAGS += -O3
+
 # Keep the SuperFX optimization level isolated from the rest of the emulator.
 $(OBJ_DIR)/snes/core/sngsu.o: src/snes/core/sngsu.cpp | $(OBJ_DIR)
 	$(call RUN_COMPILE,CXX,$<,$(COMPILER_LAUNCHER) $(EE_CXX) $(CXXFLAGS) $(DEPFLAGS) -O$(SNGSU_OPT_LEVEL) $(INCS) -c "$<" -o "$@")
