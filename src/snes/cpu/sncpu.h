@@ -133,6 +133,7 @@ void SNCPUMirror24BitBus(SNCpuT *pCpu);
 
 extern volatile Uint32 g_SNCPU_SA1BusTrackEnabled;
 extern volatile Uint32 g_SNCPU_SA1BusEventCount;
+extern Uint32 g_SNCPU_SA1BusDroppedEvents;
 extern Uint8 g_SNCPU_SA1HostBusPage[0x1000000u / SNCPU_BANK_SIZE];
 extern Uint32 g_SNCPU_SA1BusEventInfo[SNCPU_SA1_BUS_EVENT_MAX];
 extern SNCpuT *g_SNCPU_SA1BusHostCpu;
@@ -146,6 +147,19 @@ extern Uint32 g_SNCPU_SA1BWRAMProtectedBytes;
 extern Uint32 g_SNCPU_SA1BWRAMMap;
 extern Uint8 g_SNCPU_SA1BusPenaltyUnits[4][SNCPU_SA1_BUS_UNIT_MAX];
 extern Uint32 g_SNCPU_SA1BusDirtyEnd[4];
+/* Append a preclassified access. Caller must verify the tracked CPU and
+   device mapping. A prefix holds the speed, byte count and bus type. */
+static _INLINE void SNCPUSA1BusAppendEvent(Uint32 end, Uint32 prefix)
+{
+    const Uint32 index = g_SNCPU_SA1BusEventCount;
+    if (index >= SNCPU_SA1_BUS_EVENT_MAX) {
+        ++g_SNCPU_SA1BusDroppedEvents;
+        return;
+    }
+    g_SNCPU_SA1BusEventInfo[index] = (end & 0xffffu) | prefix;
+    g_SNCPU_SA1BusEventCount = index + 1;
+}
+
 void SNCPUSA1BusSetHost(SNCpuT *pCpu);
 void SNCPUSA1BusSetExecCpu(SNCpuT *pCpu);
 void SNCPUSA1BusSetIRAM(Uint8 *pIRAM);
@@ -209,5 +223,30 @@ static _INLINE void SNCPUAddCycles(SNCpuT *pCpu, Int32 nCycles)
     pCpu->Counter[2] += nCycles;
     pCpu->Counter[3] += nCycles;
 }
+
+#if defined(__mips__)
+#ifdef __cplusplus
+extern "C" {
+#endif
+Int32 SNCPUExecute_ASM_SA1Special(SNCpuT *pCpu);
+Int32 SNCPUExecute_ASM_SA1NoROM(SNCpuT *pCpu);
+#ifdef __cplusplus
+}
+#endif
+static _INLINE Bool SNCPUSA1CanOmitROMChecks(SNCpuT *pCpu)
+{
+    const Uint32 end = g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
+    const Int32 line = SNCPUGetCounter(pCpu, SNCPU_COUNTER_LINE);
+    /* Bus rows are finalized before dispatch and immutable while the
+       cartridge CPU executes. Its bus clock cannot go backwards. */
+    return end == 0 || (line >= 0 && (Uint32)line >= end);
+}
+static _INLINE Int32 SNCPUExecute_ASM_SA1Dispatch(SNCpuT *pCpu)
+{
+    return SNCPUSA1CanOmitROMChecks(pCpu)
+        ? SNCPUExecute_ASM_SA1NoROM(pCpu)
+        : SNCPUExecute_ASM_SA1Special(pCpu);
+}
+#endif
 
 #endif

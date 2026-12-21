@@ -373,6 +373,12 @@
 #endif
 
 /* Direct-access penalty paths avoid repeated bus classification. */
+#if defined(SNCPU_SA1_ROM_EMPTY)
+/* The dispatcher admits this image only when the finalized ROM row is
+   empty or entirely behind the next SA-1 bus access. I-RAM and BW-RAM
+   contention, all bus charges and control-flow timing remain active. */
+#define SNCPU_SA1_ROM_PENALTY(_cycles)
+#else
 #define SNCPU_SA1_ROM_PENALTY(_cycles) \
 		SNCPU_SA1_EXEC_GUARD(85f)			\
 		SNCPU_SA1_ACCESS_CLOCK(SP_SA1RomEnd,subu t0,t0,_cycles ;) \
@@ -392,6 +398,7 @@
 		addiu		t0,t0,1					;\
 		sw		t0,%lo(g_SNCPU_SA1BusConflictTicks)(t1)	;\
 85:
+#endif
 
 #define SNCPU_SA1_IRAM_PENALTY() \
 		SNCPU_SA1_ACCESS_CLOCK(SP_SA1IramEnd,addiu t0,t0,-SNCPU_CYCLE_FAST ;) \
@@ -2195,6 +2202,10 @@ _SNCPU_Fetch16Fast:
         SNCPU_SA1_TRACK_PC(R_Addr,R_PCCycles,2)
         jr ra
         nop
+#elif defined(SNCPU_SA1_ROM_EMPTY)
+		subu R_Cycles,R_Cycles,R_PCCycles
+		jr ra
+		subu R_Cycles,R_Cycles,R_PCCycles
 #elif defined(SNCPU_ASM_VARIANT_SA1)
 		lw t0,SP_SA1RomEnd
 		beq t0,zr,_SNCPU_Fetch16HostTiming
@@ -2313,6 +2324,11 @@ _SNCPU_Fetch24Fast:
         SNCPU_SA1_TRACK_PC(R_Addr,R_PCCycles,3)
         jr ra
         nop
+#elif defined(SNCPU_SA1_ROM_EMPTY)
+		subu R_Cycles,R_Cycles,R_PCCycles
+		subu R_Cycles,R_Cycles,R_PCCycles
+		jr ra
+		subu R_Cycles,R_Cycles,R_PCCycles
 #elif defined(SNCPU_ASM_VARIANT_SA1)
 		lw t0,SP_SA1RomEnd
 		beq t0,zr,_SNCPU_Fetch24HostTiming

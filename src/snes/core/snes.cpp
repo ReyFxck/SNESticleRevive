@@ -2478,7 +2478,7 @@ void SnesSystem::RescheduleLineIRQ(Bool bAllowImmediate)
 // read still runs at its original clock, including arbitration and IRQs.
 struct SCPUIRAMPollPair
 {
-    Uint32 pc, addr;
+    Uint32 pc, addr, eventPrefix;
     Uint8 loadBytes, branch, rel, speed, loadCost, lastOperand;
 };
 
@@ -2573,6 +2573,16 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
         pairs[i].speed=mem.uBankCycle;
         pairs[i].loadCost=pairs[i].loadBytes*bank.uBankCycle+mem.uBankCycle;
         pairs[i].lastOperand=bank.pMem[pairs[i].pc+pairs[i].loadBytes-1];
+        // This address is immutable for the admitted poll loop. Check
+        // the actual tracker mapping once, then append its packed I-RAM
+        // read directly at each original bus timestamp.
+        const Uint8 type=g_SNCPU_SA1HostBusPage[pairs[i].addr>>SNCPU_BANK_SHIFT];
+        pairs[i].eventPrefix=(
+            g_SNCPU_SA1BusTrackEnabled && g_SNCPU_SA1BusHostCpu==&m_Cpu &&
+            (type==SNCPU_SA1_BUS_IRAM || (type==SNCPU_SA1_BUS_MIX_HIGH &&
+                (pairs[i].addr&0xf800u)==0x3000u))) ?
+            ((SNCPU_SA1_BUS_IRAM<<19) | (1u<<17) |
+                (pairs[i].speed<SNCPU_CYCLE_SLOW ? (1u<<16) : 0)) : 0;
     }
     m_Cpu.nAbortCycles=0;
     m_Cpu.bRunning=TRUE;
@@ -2585,8 +2595,12 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
             // other trap side effects. Keep the original bus timestamp,
             // synchronization, chip read accounting and open-bus latch.
             m_Cpu.uOpenBus=pair.lastOperand;
-            SNCPUSA1BusRecord(&m_Cpu,pair.addr,pair.speed,1);
-            SyncSA1();
+            const Int32 clock=SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
+            if (pair.eventPrefix)
+                SNCPUSA1BusAppendEvent((Uint32)clock,pair.eventPrefix);
+            else SNCPUSA1BusRecord(&m_Cpu,pair.addr,pair.speed,1);
+            // Reuse this same timestamp for the actual synchronization.
+            SyncSA1To(clock);
 #if SNDBG_LOG
             ++g_DbgChipReads[SNDBG_CHIP_SA1];
 #endif

@@ -300,6 +300,42 @@ static void TestPackedBusDifferential()
     puts("Packed bus differential: 16777216 addresses, 85000 events PASS");
 }
 
+static void TestPremappedIRAMRecorder()
+{
+    SNCpuT host;
+    SNCPUNew(&host);
+    Uint32 baseline[SNCPU_SA1_BUS_EVENT_MAX];
+    Uint32 drops=0;
+    for (unsigned variant=0;variant<2;++variant) {
+        SNCPUSA1BusSetHost(&host);
+        for (unsigned i=0;i<350;++i) {
+            const Uint32 speed=i&1?SNCPU_CYCLE_FAST:SNCPU_CYCLE_SLOW;
+            const Uint32 addr=(i&2?0x803000u:0x003000u)+(i&0x7ffu);
+            const Int32 clock=(Int32)i*6-17;
+            host.Cycles=(Int32)(i&7);
+            host.nAbortCycles=(Int32)(i&3);
+            host.Counter[SNCPU_COUNTER_LINE]=clock+host.Cycles+host.nAbortCycles;
+            if (variant) SNCPUSA1BusAppendEvent((Uint32)SNCPUGetCounter(&host,SNCPU_COUNTER_LINE),
+                (SNCPU_SA1_BUS_IRAM<<19)|(1u<<17)|(speed<SNCPU_CYCLE_SLOW?1u<<16:0));
+            else SNCPUSA1BusRecord(&host,addr,speed,1);
+        }
+        CHECK(g_SNCPU_SA1BusEventCount==SNCPU_SA1_BUS_EVENT_MAX,
+              "premapped I-RAM event capacity");
+        if (!variant) {
+            memcpy(baseline,g_SNCPU_SA1BusEventInfo,sizeof(baseline));
+            drops=SNCPUSA1BusGetDroppedEvents();
+        } else {
+            CHECK(!memcmp(baseline,g_SNCPU_SA1BusEventInfo,sizeof(baseline)),
+                  "premapped I-RAM event timestamps/speed");
+            CHECK(drops==SNCPUSA1BusGetDroppedEvents() && drops==94,
+                  "premapped I-RAM event overflow");
+        }
+    }
+    SNCPUSA1BusSetHost(NULL);
+    SNCPUDelete(&host);
+    puts("Premapped I-RAM recorder: 350 events, exact packed timestamps and overflow PASS");
+}
+
 static void RunDeferredBusFixture(bool lazy, SA1SaveState &saved, Uint32 &conflicts)
 {
     std::vector<Uint8> rom(0x200000,0xEA), bwram(0x8000,0);
@@ -1463,6 +1499,7 @@ int main(void)
 	TestSA1ControlFlowTiming();
 	TestSharedBusContention();
 	TestPackedBusDifferential();
+	TestPremappedIRAMRecorder();
 	TestDeferredBusDifferential();
 	TestIRAMAndBWRAM();
 	TestBWRAMMirroring();

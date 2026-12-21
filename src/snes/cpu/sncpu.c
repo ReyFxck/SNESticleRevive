@@ -180,19 +180,16 @@ void SNCPUSA1BusBeginLine(void)
 }
 void SNCPUSA1BusRecord(SNCpuT *pCpu, Uint32 uAddr, Uint32 uCyclesPerByte, Uint32 nBytes)
 {
-	Uint32 uIndex,uEnd,uInfo,uType;
+	Uint32 uEnd,uInfo,uType;
 	if (!g_SNCPU_SA1BusTrackEnabled || pCpu!=g_SNCPU_SA1BusHostCpu || !nBytes) return;
 	uAddr &= 0xFFFFFFu;
 	uType=g_SNCPU_SA1HostBusPage[uAddr>>SNCPU_BANK_SHIFT];
 	if (uType==SNCPU_SA1_BUS_MIX_HIGH)
 		uType=((uAddr&0xF800u)==0x3000u)?SNCPU_SA1_BUS_IRAM:SNCPU_SA1_BUS_NONE;
 	if (!uType) return;
-	uIndex=g_SNCPU_SA1BusEventCount;
-	if (uIndex>=SNCPU_SA1_BUS_EVENT_MAX) { g_SNCPU_SA1BusDroppedEvents++; return; }
-	uEnd=(Uint32)SNCPUGetCounter(pCpu,SNCPU_COUNTER_LINE)&0xFFFFu;
-	uInfo=uEnd | ((uCyclesPerByte<SNCPU_CYCLE_SLOW)?(1u<<16):0) | ((nBytes&3u)<<17) | (uType<<19);
-	g_SNCPU_SA1BusEventInfo[uIndex]=uInfo;
-	g_SNCPU_SA1BusEventCount=uIndex+1;
+	uEnd=(Uint32)SNCPUGetCounter(pCpu,SNCPU_COUNTER_LINE);
+	uInfo=((uCyclesPerByte<SNCPU_CYCLE_SLOW)?(1u<<16):0) | ((nBytes&3u)<<17) | (uType<<19);
+	SNCPUSA1BusAppendEvent(uEnd,uInfo);
 }
 void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 {

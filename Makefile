@@ -656,6 +656,7 @@ SRCS := \
 	src/snes/cpu/sn65816.S \
 	src/snes/cpu/sn65816_plain.S \
 	src/snes/cpu/sn65816_sa1.S \
+	src/snes/cpu/sn65816_sa1_norom.S \
 	src/snes/cpu/sn65816_sa1host.S \
 	src/snes/cpu/sncpu.c \
 	src/snes/cpu/sncpu_c.c \

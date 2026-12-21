@@ -92,6 +92,11 @@ static inline void SnesPPUProbeFill16(Uint32 *out, Uint32 color);
 static inline bool SnesPPUProbeFlat16(const Uint8 *indices)
 {
     Uint64 lo, hi;
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    // The renderer uses aligned 16-dot groups. Avoid GCC's LDL/LDR
+    // pairs and temporary stack spills for a known aligned source.
+    indices = (const Uint8 *)__builtin_assume_aligned(indices, 8);
+#endif
     memcpy(&lo, indices, sizeof(lo));
     memcpy(&hi, indices + 8, sizeof(hi));
     return lo == hi && ((lo ^ (lo << 8)) >> 8) == 0;
@@ -114,6 +119,62 @@ static inline bool SnesPPUProbeFlat8(const Uint8 *indices)
 #endif
 }
 
+/* Expand eight independent indexed pixels. The EE can issue other loads
+   while an earlier index/palette load is pending. Keep the eight address
+   calculations independent instead of generating a dependent loop for
+   each pixel. The scalar reference has identical alpha semantics. */
+static inline void SnesPPUProbeLookup8(Uint32 *out, const Uint8 *indices,
+                                      const Uint32 *lut)
+{
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    __asm__ __volatile__(
+        "lbu $8,0(%[src])\n\t"
+        "lbu $9,1(%[src])\n\t"
+        "lbu $10,2(%[src])\n\t"
+        "lbu $11,3(%[src])\n\t"
+        "lbu $12,4(%[src])\n\t"
+        "lbu $13,5(%[src])\n\t"
+        "lbu $14,6(%[src])\n\t"
+        "lbu $15,7(%[src])\n\t"
+        "sll $8,$8,2\n\t"
+        "sll $9,$9,2\n\t"
+        "sll $10,$10,2\n\t"
+        "sll $11,$11,2\n\t"
+        "sll $12,$12,2\n\t"
+        "sll $13,$13,2\n\t"
+        "sll $14,$14,2\n\t"
+        "sll $15,$15,2\n\t"
+        "addu $8,$8,%[lut]\n\t"
+        "addu $9,$9,%[lut]\n\t"
+        "addu $10,$10,%[lut]\n\t"
+        "addu $11,$11,%[lut]\n\t"
+        "addu $12,$12,%[lut]\n\t"
+        "addu $13,$13,%[lut]\n\t"
+        "addu $14,$14,%[lut]\n\t"
+        "addu $15,$15,%[lut]\n\t"
+        "lw $8,0($8)\n\t"
+        "lw $9,0($9)\n\t"
+        "lw $10,0($10)\n\t"
+        "lw $11,0($11)\n\t"
+        "lw $12,0($12)\n\t"
+        "lw $13,0($13)\n\t"
+        "lw $14,0($14)\n\t"
+        "lw $15,0($15)\n\t"
+        "sw $8,0(%[dst])\n\t"
+        "sw $9,4(%[dst])\n\t"
+        "sw $10,8(%[dst])\n\t"
+        "sw $11,12(%[dst])\n\t"
+        "sw $12,16(%[dst])\n\t"
+        "sw $13,20(%[dst])\n\t"
+        "sw $14,24(%[dst])\n\t"
+        "sw $15,28(%[dst])\n\t"
+        : : [dst] "r"(out), [src] "r"(indices), [lut] "r"(lut)
+        : "$8","$9","$10","$11","$12","$13","$14","$15","memory");
+#else
+    for (unsigned j=0; j<8; ++j) out[j]=lut[indices[j]];
+#endif
+}
+
 static inline void SnesPPUProbeFastDirect(Uint32 *out, const Uint8 *indices,
                                          const Uint32 *lut)
 {
@@ -126,13 +187,8 @@ static inline void SnesPPUProbeFastDirect(Uint32 *out, const Uint8 *indices,
         unsigned(SnesPPUProbeFlat8(indices + 192));
     if (flat < 2)
     {
-        for (unsigned x = 0; x < 256; x += 4)
-        {
-            out[x] = lut[indices[x]];
-            out[x+1] = lut[indices[x+1]];
-            out[x+2] = lut[indices[x+2]];
-            out[x+3] = lut[indices[x+3]];
-        }
+        for (unsigned x = 0; x < 256; x += 8)
+            SnesPPUProbeLookup8(out+x,indices+x,lut);
         return;
     }
     for (unsigned x = 0; x < 256; x += 16)
@@ -142,14 +198,12 @@ static inline void SnesPPUProbeFastDirect(Uint32 *out, const Uint8 *indices,
             SnesPPUProbeFill16(out + x, lut[indices[x]]);
             continue;
         }
-        for (unsigned cell = x; cell < x + 16; cell += 8)
-        {
-            if (SnesPPUProbeFlat8(indices + cell))
-                SnesPPUProbeFill8(out + cell, lut[indices[cell]]);
-            else
-                for (unsigned j = 0; j < 8; ++j)
-                    out[cell + j] = lut[indices[cell + j]];
-        }
+        if (SnesPPUProbeFlat8(indices+x))
+            SnesPPUProbeFill8(out+x,lut[indices[x]]);
+        else SnesPPUProbeLookup8(out+x,indices+x,lut);
+        if (SnesPPUProbeFlat8(indices+x+8))
+            SnesPPUProbeFill8(out+x+8,lut[indices[x+8]]);
+        else SnesPPUProbeLookup8(out+x+8,indices+x+8,lut);
     }
 }
 
@@ -441,6 +495,18 @@ static inline bool SnesPPUProbeCheckMath4RGBA(const Uint32 *a, const Uint32 *b)
 }
 static inline bool SnesPPUProbeCheckNativeMath()
 {
+    {
+        Uint32 lut[256], result[8] _ALIGN(16);
+        Uint8 input[8] _ALIGN(16);
+        for (unsigned j=0;j<256;++j) lut[j]=0x80ff003du ^ (j*0x010203u);
+        for (unsigned j=0;j<256;++j) {
+            for (unsigned k=0;k<8;++k) input[k]=(Uint8)(j+k*37u);
+            SnesPPUProbeLookup8(result,input,lut);
+            for (unsigned k=0;k<8;++k)
+                if (result[k]!=lut[input[k]]) return false;
+        }
+    }
+
     Uint32 rng = 0x913157acu;
     for (unsigned group=0; group<128; ++group)
     {
@@ -969,7 +1035,7 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                 if (SnesPPUProbeFlat8(main+x))
                     SnesPPUProbeFill8(out+x,cache->boundPixel[main[x]]);
                 else
-                    for (unsigned j=0;j<8;++j) out[x+j]=cache->boundPixel[main[x+j]];
+                    SnesPPUProbeLookup8(out+x,main+x,cache->boundPixel);
                 continue;
             }
             if (FullIntensity && h == 0 && fixedColor == 0)
