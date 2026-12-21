@@ -181,6 +181,37 @@ static bool CheckMath8()
     return true;
 }
 
+template<bool Carrier16>
+static bool CheckFixedFullLut()
+{
+    Uint8 main[256] _ALIGN(16), sub[256], m[32], b[32], h[32];
+    Uint32 palette[256], expected[256] _ALIGN(16), actual[256] _ALIGN(16);
+    SnesPPUProbePaletteTables tables;
+    SnesPPUProbeFixedCache cache;
+    cache.Reset();
+    for (unsigned i=0;i<256;++i) palette[i]=Next();
+    tables.Rebuild(palette,Carrier16,cache);
+    for (unsigned n=0;n<512;++n) {
+        if (!(n%16)) {
+            unsigned idx=n%32 ? Next()&255 : 0;
+            unsigned slot=(idx&~0x18u)|((idx&0x10u)>>1)|((idx&8u)<<1);
+            palette[slot]=Next();
+            tables.Set(idx,palette[slot],Carrier16,cache);
+        }
+        memset(m,255,sizeof(m)); memset(b,255,sizeof(b)); memset(h,0,sizeof(h));
+        if ((n%16)>=8) { b[2]=0x39; h[3]=255; m[4]=0; }
+        for(unsigned i=0;i<256;++i) { main[i]=Next()&255; sub[i]=Next()&255; }
+        Uint32 fixed=(n/32)*0x10203u+0x514312u;
+        bool subtract=(n/64)&1;
+        SnesPPUProbeCompose(expected,main,sub,palette,m,b,h,fixed,true,subtract,15,Carrier16);
+        SnesPPUProbeComposeFast<Carrier16,true>(actual,main,sub,tables.lut,tables.packed,
+            m,b,h,fixed,true,subtract,15,&cache);
+        if (memcmp(actual,expected,sizeof(actual))) return false;
+        if (n%16==4 && !cache.fullReady) return false;
+    }
+    return true;
+}
+
 int main()
 {
     if (!SnesPPUProbeCheckNativeMath()) {
@@ -192,6 +223,10 @@ int main()
         !CheckMath8<true,false,false>() || !CheckMath8<true,true,false>()) {
         std::puts("FAIL 8-pixel indexed math"); return 1;
     }
+    if (!CheckFixedFullLut<false>() || !CheckFixedFullLut<true>()) {
+        puts("FAIL stable fixed-color palette"); return 1;
+    }
+    puts("PASS 262144 stable fixed-color LUT pixels with CGRAM/effect/window changes");
     if (!CheckCompose<false>() || !CheckCompose<true>()) return 1;
     if (!CheckPairCache<false>() || !CheckPairCache<true>()) return 1;
     puts("PASS 4194304 adaptive pair/cell cache pixels with CGRAM/effect changes and generation wrap");

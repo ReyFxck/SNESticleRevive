@@ -40,6 +40,35 @@ static double tone(uint32_t rate, int legacy, double hz)
     }
     return measured;
 }
+/* At half speed a fixed 800-sample repeat can be exactly opposite in
+   phase. Check the shortest-period RMS window, not just zero crossings:
+   the old 990/1650/2310/2970 Hz cases retained only 45/27/18/14% amplitude. */
+static void CheckEnvelope(unsigned hz)
+{
+    AudStretchPCM s;
+    AudStretchReset(&s);
+    int16_t l[800],r[800],ol[1600],orr[1600];
+    double minimum=1;
+    const unsigned period=48000/hz;
+    for (unsigned k=0;k<40;++k) {
+        for(unsigned i=0;i<800;++i) {
+            l[i]=(int16_t)(12000*sin(6.283185307179586*hz*(k*800+i)/48000.0));
+            r[i]=-l[i];
+        }
+        unsigned n=AudStretchExpand(&s,AUD_RATE_MIN,l,r,800,ol,orr);
+        assert(n==1600);
+        if (k<2) continue;
+        for(unsigned i=0;i+period<=n;i+=period/4) {
+            double power=0;
+            for(unsigned j=0;j<period;++j) power+=(double)ol[i+j]*ol[i+j];
+            const double ratio=sqrt(2*power/period)/12000;
+            if (ratio<minimum) minimum=ratio;
+        }
+    }
+    printf("phase envelope %uHz: minimum %.3f\n",hz,minimum);
+    assert(minimum>0.88);
+}
+
 int main(void)
 {
     /* DC, actual output length, reset, unity, variable chunk sizes and
@@ -69,6 +98,7 @@ int main(void)
     old=tone(30000,1,440);good=tone(30000,0,440);
     assert(fabs(good-440)<fabs(old-440));
     (void)tone(32000,0,440);
+    CheckEnvelope(990); CheckEnvelope(1650); CheckEnvelope(2310); CheckEnvelope(2860); CheckEnvelope(2970);
     puts("audstretch: PASS (4096 count/guard cases, exact DC/normal speed, stereo, tone preservation)");
     return 0;
 }

@@ -293,6 +293,13 @@ def _run_one(args, variant, out, scratch):
         ini = ini.replace("[EmuCore]", "[EmuCore]\nMcdFolderAutoManage = false")
         ini = ini.replace("[UI]", "[UI]\nMcdFolderAutoManage = false")
         ini += "\n[MemoryCards]\nSlot1_Enable = true\nSlot1_Filename = Mcd001.ps2\nMcdFolderAutoManage = false\n"
+    # Normal timing runs keep Null output. PCM capture is a separate,
+    # private signal-quality experiment with SDL's file-backed audio driver.
+    env = dict(os.environ)
+    if args.capture_pcm:
+        ini = ini.replace("Backend = Null", "Backend = SDL\nSyncMode = None")
+        env.update(SDL_AUDIO_DRIVER="disk", SDL_AUDIODRIVER="disk",
+                   SDL_AUDIO_DISK_OUTPUT_FILE=str(out.resolve()/"spu2.raw"))
     (data/"inis"/"PCSX2.ini").write_text(ini)
     log = out / "emulog.txt"
     cmd = [str(args.pcsx2), "-nogui", "-batch", "-nofullscreen",
@@ -305,7 +312,7 @@ def _run_one(args, variant, out, scratch):
               "input_events": [], "screen_observations": [], "longest_static_sample_seconds": 0.0}
     with (out/"stdout.txt").open("wb") as stdout:
         proc = subprocess.Popen(cmd, cwd=guest, stdout=stdout, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+                                env=env, start_new_session=True)
         begin = time.monotonic()
         try:
             # Both current variants emit boot markers; Release has no frame diagnostics.
@@ -381,6 +388,12 @@ def _run_one(args, variant, out, scratch):
             result.update(status="error", error=str(exc))
         finally:
             stop(proc)
+    if args.capture_pcm:
+        pcm = out/"spu2.raw"
+        size = pcm.stat().st_size if pcm.is_file() else 0
+        result["pcm_capture_bytes"] = size
+        if not size:
+            result.update(status="error", error="SDL disk driver did not produce PCM")
     result.update(parse_log(read_log(log)))
     if variant != "release" and result["status"] == "observed-only":
         if len(result["core"]) >= args.min_windows and len(result["audio"]) >= args.min_windows:
@@ -405,6 +418,8 @@ def main():
     p.add_argument("--checkpoint", type=Path, help="Private SNRSTATE slot-1 checkpoint matching --rom")
     p.add_argument("--card-template", type=Path, help="Private PCSX2 folder memory card containing a native slot-1 save")
     p.add_argument("--capture", action="store_true", help="Keep the final virtual screen in the private result folder")
+    p.add_argument("--capture-pcm", action="store_true",
+                   help="Save private raw SDL/SPU2 output; not for timing comparisons")
     p.add_argument("--capture-periodic", action="store_true", help="Keep periodic virtual screens privately")
     p.add_argument("--snapshot-every", type=float, default=5, help="Screen hash observation interval in host seconds")
     p.add_argument("--events", nargs="*", default=[], metavar="SECONDS:KEY[:HOLD]", help="Schedule normal pad actions after ROM launch")

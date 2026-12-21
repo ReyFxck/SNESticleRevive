@@ -163,6 +163,7 @@ private:
 	Bool ServiceNMI();
 	Bool ServiceIRQ();
 	void UpdateTimer(Uint32 uMasterCycles);
+	void UpdateTimerAdvanced(Uint32 uAdvance);
 	void ProcessArithmetic();
 	void ExecuteArithmetic();
 	Uint8 ReadVariableBus(Uint32 uAddr);

@@ -606,15 +606,18 @@ struct SnesPPUProbeFixedCache
     // index, instead of loading and comparing a 64-bit RGB/effect key
     // for every pixel. Generic callers retain self-validating tags.
     Uint32 boundEpoch, boundEffect;
+    bool fullReady, fullSeen;
     Uint32 boundSource[256], boundTag[512], boundPixel[512];
     void BindPaletteEntry(unsigned i, Uint32 source) {
         if (boundSource[i] == source) return;
         boundSource[i] = source;
+        fullReady = fullSeen = false;
         boundTag[i] = boundTag[i+256] = 0;
     }
     void PrepareBound() {
         if (boundEffect == effect) return;
         boundEffect = effect;
+        fullReady = fullSeen = false;
         if (++boundEpoch == 0) {
             memset(boundTag, 0, sizeof(boundTag));
             boundEpoch = 1;
@@ -627,6 +630,7 @@ struct SnesPPUProbeFixedCache
     void Reset() {
         effect = boundEffect = 0xffffffffu;
         boundEpoch = 1;
+        fullReady = fullSeen = false;
         memset(boundSource, 0, sizeof(boundSource));
         memset(boundTag, 0, sizeof(boundTag));
         for (unsigned i=0;i<512;++i) key[i]=~(Uint64)0;
@@ -958,6 +962,16 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
            mask decoding or subscreen reads. Select the half rule once. */
         if (FixedSub && m == 255 && b == 255 && (h == 0 || h == 255))
         {
+            // For repeated fixed-color effects, the complete transformed
+            // palette is already verified for this CGRAM/effect generation.
+            if (Bound && cache->fullReady && !h)
+            {
+                if (SnesPPUProbeFlat8(main+x))
+                    SnesPPUProbeFill8(out+x,cache->boundPixel[main[x]]);
+                else
+                    for (unsigned j=0;j<8;++j) out[x+j]=cache->boundPixel[main[x+j]];
+                continue;
+            }
             if (FullIntensity && h == 0 && fixedColor == 0)
             {
                 // Adding/subtracting black without halving is identity,
@@ -1178,6 +1192,43 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
         !pairs->Prepare(fixedColor,intensity,subtract,Carrier16))
         pairs = 0;
     fixedColor = SnesPPUProbePack(fixedColor);
+    if (Bound && fixedSub && cache && mainMask && intensity == 15 && fixedColor) {
+        // When already prepared, the only scanline-level question is
+        // whether all 256 dots use the same operation. Collapse four mask
+        // bytes per test. Mixed lines use the LUT at eligible group edges.
+        Uint32 nonuniform=0;
+        for (unsigned g=0;g<32;g+=4) {
+            Uint32 m,b,h;
+            memcpy(&m,mainMask+g,4);
+            memcpy(&b,subMask+g,4);
+            memcpy(&h,halfMask+g,4);
+            nonuniform |= ~(m&b) | h;
+        }
+        if (!cache->fullReady) {
+            unsigned dense=32;
+            if (nonuniform) {
+                dense=0;
+                for (unsigned g=0;g<32;++g)
+                    dense += mainMask[g]==255 && subMask[g]==255 && halfMask[g]==0;
+            }
+            // Wait for another dense line with the same palette and effect:
+            // raster-changing HDMA and sparse math never rebuild a full LUT.
+            if (dense>=16) {
+                if (cache->fullSeen) {
+                    for (unsigned i=0;i<256;++i) {
+                        cache->boundPixel[i] = subtract ?
+                            SnesPPUProbeFixedPixel<true,true,Carrier16,true>(cache,i,packed,fixedColor,false,128) :
+                            SnesPPUProbeFixedPixel<false,true,Carrier16,true>(cache,i,packed,fixedColor,false,128);
+                    }
+                    cache->fullReady=true;
+                } else cache->fullSeen=true;
+            }
+        }
+        if (cache->fullReady && !nonuniform) {
+            SnesPPUProbeFastDirect(out,main,cache->boundPixel);
+            return;
+        }
+    }
     if (fixedSub) {
         if (subtract) SnesPPUProbeComposeFastBrightness<true,true,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
         else SnesPPUProbeComposeFastBrightness<true,false,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);

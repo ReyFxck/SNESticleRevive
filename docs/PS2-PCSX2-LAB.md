@@ -207,3 +207,18 @@ selecionam janelas completas comuns, e não mudam a execução. A janela
 pré-load nunca é incluída. Logs sem marcador de load e source-end são
 rejeitados; não se deve apresentar a abertura como gameplay. Use ROM
 sem cabeçalho de copier quando comparar a identidade de um savestate.
+
+### Private SPU2 waveform capture
+
+For a separate signal-quality replay add `--capture-pcm` to the same lab
+command. This selects SDL's disk audio driver instead of Null and keeps
+the guest's output in `spu2.raw` inside the private result directory.
+The PCSX2 2.8.2 AppImage used in the lab logged F32LE, two channels at
+48 kHz; verify the actual SDL format in `stdout.txt` before analyzing
+other builds. No speaker output or graphics window is required.
+
+Do not upload the raw capture, ROM, BIOS, memory card or save state.
+A PCM capture is not a timing benchmark, because the output backend is
+different. Keep a separate Null-output replay for guest-cycle comparisons.
+A flat queue underrun counter does not rule out phase cancellation,
+discontinuous PCM, duplicated/omitted packets or other signal distortion.

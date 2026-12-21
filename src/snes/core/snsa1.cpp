@@ -1154,46 +1154,36 @@ void SNSA1::IncrementVariablePosition()
 	m_State.Registers[0x05B] = (Uint8)(uAddr >> 16);
 }
 
-void SNSA1::UpdateTimer(Uint32 uMasterCycles)
+// Keep the short, comparator-disabled path in the scheduler's call site.
+inline void SNSA1::UpdateTimer(Uint32 uMasterCycles)
 {
-	Uint32 uAdvance;
-	Uint32 uTotal;
-	Uint32 uLineClocks;
-	Uint32 uPeriod;
-	Uint32 uStart;
-	Uint32 uEnd;
-	Uint32 uDistance;
-	Uint16 uHCompare;
-	Uint16 uVCompare;
-	Bool bTriggered = FALSE;
-	Bool bLinear = (m_State.Registers[0x010] & 0x80) ? TRUE : FALSE;
-	Bool bH = (m_State.Registers[0x010] & 0x01) ? TRUE : FALSE;
-	Bool bV = (m_State.Registers[0x010] & 0x02) ? TRUE : FALSE;
+    const Uint32 total = uMasterCycles + m_State.TimerRemainder;
+    const Uint32 advance = total & ~1u;
+    m_State.TimerRemainder = (Uint8)(total & 1u);
+    if (!advance) return;
+    if (!(m_State.Registers[0x010] & 0x83))
+    {
+        const Uint32 lines = m_State.TimerScanlines ? m_State.TimerScanlines : 262u;
+        const Uint32 oldH = m_State.HCounter;
+        if (m_State.VCounter < lines && oldH < SNES_CYCLESPERLINE &&
+            advance < (Uint32)SNES_CYCLESPERLINE - oldH)
+        {
+            m_State.HCounter = oldH + advance;
+            m_State.TimerMatch = FALSE;
+            return;
+        }
+    }
+    UpdateTimerAdvanced(advance);
+}
 
-	// SA-1 timer counters advance on the same 2-master-clock cadence as the
-	// coprocessor. Preserve odd synchronization fragments for the next call.
-	uTotal = uMasterCycles + m_State.TimerRemainder;
-	uAdvance = (uTotal / 2u) * 2u;
-	m_State.TimerRemainder = (Uint8)(uTotal & 1u);
-	if (!uAdvance)
-		return;
-
-	/* The usual active SA-1 slice has neither timer IRQ comparator
-	   armed nor a scanline crossing. Avoid loading both comparator values
-	   and entering the line-wrap path. Keep restored non-normalized states
-	   on the full path, and preserve TimerMatch even for an odd fragment. */
-	if (!(m_State.Registers[0x010] & 0x83))
-	{
-		const Uint32 lines = m_State.TimerScanlines ? m_State.TimerScanlines : 262u;
-		const Uint32 oldH = m_State.HCounter;
-		if (m_State.VCounter < lines && oldH < SNES_CYCLESPERLINE &&
-		    uAdvance < (Uint32)SNES_CYCLESPERLINE - oldH)
-		{
-			m_State.HCounter = oldH + uAdvance;
-			m_State.TimerMatch = FALSE;
-			return;
-		}
-	}
+void SNSA1::UpdateTimerAdvanced(Uint32 uAdvance)
+{
+    Uint32 uLineClocks, uPeriod, uStart, uEnd, uDistance;
+    Uint16 uHCompare, uVCompare;
+    Bool bTriggered = FALSE;
+    Bool bLinear = (m_State.Registers[0x010] & 0x80) ? TRUE : FALSE;
+    Bool bH = (m_State.Registers[0x010] & 0x01) ? TRUE : FALSE;
+    Bool bV = (m_State.Registers[0x010] & 0x02) ? TRUE : FALSE;
 
 	/* Short scheduler slices dominate shared-memory games. With normalized
 	   counters, a slice crosses at most one scanline. Compare the current

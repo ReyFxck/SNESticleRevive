@@ -2517,10 +2517,30 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
         ((m_Cpu.Regs.rX.w | m_Cpu.Regs.rY.w) & 0xFF00)) return FALSE;
     if (bank.uBankCycle != SNCPU_CYCLE_SLOW) return FALSE;
     const Uint32 page = pc & ~((Uint32)SNCPU_BANK_MASK);
-    SCPUIRAMPollPair pairs[2];
+    SCPUIRAMPollPair pairs[2] = {};
     unsigned count = 0, phase = 0;
+    // A private WRAM loop may be self-modifying. Recheck every byte the
+    // original decoder could inspect, as well as its DP/DB inputs.
+    // The memory mapping/timing and IRQ checks below remain per invocation.
+    struct PollDecodeCache {
+        Uint32 pc, dp, db;
+        Uint8 bytes[22];
+        SCPUIRAMPollPair pairs[2];
+        unsigned count, phase;
+    };
+    static PollDecodeCache cache[16];
+    PollDecodeCache &entry = cache[pc & 15u];
+    const Bool cacheable = pc-page >= 10u && pc-page <= SNCPU_BANK_SIZE-12u;
+    const Uint8 *window = cacheable ? bank.pMem+pc-10 : NULL;
+    const Bool cacheHit = cacheable && entry.count && entry.pc == pc &&
+        entry.dp == m_Cpu.Regs.rDP && entry.db == m_Cpu.Regs.rDB &&
+        memcmp(entry.bytes,window,sizeof(entry.bytes)) == 0;
+    if (cacheHit) {
+        count=entry.count; phase=entry.phase;
+        memcpy(pairs,entry.pairs,sizeof(pairs));
+    }
     // The scheduler can enter at either load or branch of a recognized loop.
-    for (Uint32 back = 0; back <= 10 && back <= pc-page; ++back) {
+    if (!count) for (Uint32 back = 0; back <= 10 && back <= pc-page; ++back) {
         const Uint32 start = pc-back, available = SNCPU_BANK_SIZE-(start-page);
         if (!DecodeSCPUIRAMPollPair(m_Cpu,start,bank.pMem+start,available,pairs[0])) continue;
         const Uint32 next = start+pairs[0].loadBytes+2;
@@ -2540,6 +2560,12 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
         if (count) break;
     }
     if (!count) return FALSE;
+    if (cacheable && !cacheHit) {
+        entry.pc=pc; entry.dp=m_Cpu.Regs.rDP; entry.db=m_Cpu.Regs.rDB;
+        memcpy(entry.bytes,window,sizeof(entry.bytes));
+        memcpy(entry.pairs,pairs,sizeof(pairs));
+        entry.count=count; entry.phase=phase;
+    }
     // These addresses must still use the canonical SA-1 I/O trap.
     for (unsigned i=0;i<count;++i) {
         const SNCpuBankT &mem=m_Cpu.Bank[pairs[i].addr>>SNCPU_BANK_SHIFT];
