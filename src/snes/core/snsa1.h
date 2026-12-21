@@ -155,6 +155,7 @@ private:
 	Bool ExecuteCpuC();
 	Bool ExecuteCpuFast();
 	Bool TryFastForwardIdleLoop();
+	Bool TryFastForwardIdleLoopDecoded(Uint32 uPC, Uint8 uOp0);
 	Bool FastForwardSleepingIdle(Uint32 uSA1Cycles);
 	void ClearIdlePollSleep();
 	void UpdateFastMemorySidecars();

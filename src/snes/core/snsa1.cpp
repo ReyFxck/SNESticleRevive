@@ -1178,6 +1178,23 @@ void SNSA1::UpdateTimer(Uint32 uMasterCycles)
 	if (!uAdvance)
 		return;
 
+	/* The usual active SA-1 slice has neither timer IRQ comparator
+	   armed nor a scanline crossing. Avoid loading both comparator values
+	   and entering the line-wrap path. Keep restored non-normalized states
+	   on the full path, and preserve TimerMatch even for an odd fragment. */
+	if (!(m_State.Registers[0x010] & 0x83))
+	{
+		const Uint32 lines = m_State.TimerScanlines ? m_State.TimerScanlines : 262u;
+		const Uint32 oldH = m_State.HCounter;
+		if (m_State.VCounter < lines && oldH < SNES_CYCLESPERLINE &&
+		    uAdvance < (Uint32)SNES_CYCLESPERLINE - oldH)
+		{
+			m_State.HCounter = oldH + uAdvance;
+			m_State.TimerMatch = FALSE;
+			return;
+		}
+	}
+
 	/* Short scheduler slices dominate shared-memory games. With normalized
 	   counters, a slice crosses at most one scanline. Compare the current
 	   and next line directly, avoiding variable division/modulo even when
@@ -1646,42 +1663,39 @@ Bool SNSA1::FastForwardSleepingIdle(Uint32 uSA1Cycles)
 	return TRUE;
 }
 
-Bool SNSA1::TryFastForwardIdleLoop()
+inline Bool SNSA1::TryFastForwardIdleLoop()
 {
-	Uint32 uPC;
+	/* Retire completed arithmetic before testing eligibility. Keep the
+	   common non-poll opcode path outside the deep decoder's stack frame. */
+	if (m_State.ArithmeticPending)
+		ProcessArithmetic();
+	if (m_State.DMARunning || m_State.ArithmeticPending ||
+	    m_State.NMIPending || m_State.TimerMatch ||
+	    (m_Cpu.uSignal & (SNCPU_SIGNAL_IRQ | SNCPU_SIGNAL_NMI |
+	                      SNCPU_SIGNAL_NMIEDGE | SNCPU_SIGNAL_WAI |
+	                      SNCPU_SIGNAL_STP)) || !(m_Cpu.Regs.rP & SNCPU_FLAG_M))
+		return FALSE;
+
+	const Uint32 pc = m_Cpu.Regs.rPC & 0xFFFFFFu;
+	const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
+	if (!bank.pMem) return FALSE;
+	const Uint8 opcode = bank.pMem[pc];
+	if (opcode != 0xA5 && opcode != 0xF0 && opcode != 0xD0)
+		return FALSE;
+	return TryFastForwardIdleLoopDecoded(pc,opcode);
+}
+
+Bool SNSA1::TryFastForwardIdleLoopDecoded(Uint32 uPC, Uint8 uOp0)
+{
 	Uint32 uLoopPC;
 	Uint16 uDirect;
 	Uint16 uIRAM;
-	Uint8 uOp0, uArg, uBranch, uRel;
+	Uint8 uArg, uBranch, uRel;
 	Uint8 uValue;
 	Bool bZero;
 	Bool bNegative;
 	Bool bBranchTaken;
 	Uint32 uSkippedUnits;
-
-	/* Retire a completed arithmetic operation at the current architectural
-	   clock before testing idle eligibility. Otherwise an unread result
-	   keeps ArithmeticPending set indefinitely and blocks polling sleep. */
-	if (m_State.ArithmeticPending)
-		ProcessArithmetic();
-
-	/* This optimization is deliberately narrow: a two-instruction LDA dp /
-	   BEQ-or-BNE polling loop in mapped program ROM, reading only SA-1 I-RAM.
-	   S-CPU accesses to shared I-RAM synchronize SA-1 first, so while one
-	   scheduler slice is executing this byte cannot change externally. */
-	if (m_State.DMARunning || m_State.ArithmeticPending ||
-	    m_State.NMIPending || m_State.TimerMatch ||
-	    (m_Cpu.uSignal & (SNCPU_SIGNAL_IRQ | SNCPU_SIGNAL_NMI |
-	                      SNCPU_SIGNAL_NMIEDGE | SNCPU_SIGNAL_WAI |
-	                      SNCPU_SIGNAL_STP)))
-		return FALSE;
-
-	if (!(m_Cpu.Regs.rP & SNCPU_FLAG_M))
-		return FALSE;
-
-	uPC = m_Cpu.Regs.rPC & 0xFFFFFFu;
-	if (!PeekMappedCpuByte(uPC, &uOp0))
-		return FALSE;
 
 	// LDA dp / BEQ|BNE -4 can be entered at either instruction.
 	if (uOp0 == 0xA5)

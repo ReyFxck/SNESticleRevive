@@ -206,26 +206,26 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 		Uint8 uType;
 		if (uEnd>uMasterClock) break;
 		uType=(Uint8)((uInfo>>19)&3u);
-		/* A single aligned slow byte occupies exactly four SA-1 ticks.
-		   ROM and I-RAM dominate short active synchronization slices.
-		   Keep the generic path for odd clocks, boundaries and every
-		   other bus event. Preserve a stronger overlapping I-RAM mark. */
-		if (nBytes==1 && !bFast && uEnd>=8 && !(uEnd&1) &&
+		/* A slow shared byte occupies four ticks, or five if its clock
+		   is odd. The direct path covers both phases and bitset word
+		   crossings while retaining stronger overlapping fast I-RAM. */
+		if (nBytes==1 && !bFast && uEnd>=8 &&
 		    uEnd<=2*SNCPU_SA1_BUS_TICK_MAX &&
-		    (uType==SNCPU_SA1_BUS_ROM || uType==SNCPU_SA1_BUS_IRAM) &&
-		    (((uEnd-8)>>1)&31)<=28) {
-			const Uint32 first=(uEnd-8)>>1;
-			const Uint32 end=(first+3)*SNCPU_CYCLE_FAST+1;
+		    (uType==SNCPU_SA1_BUS_ROM || uType==SNCPU_SA1_BUS_IRAM)) {
+			const Uint32 first=(uEnd-8)>>1, last=(uEnd-1)>>1;
+			const Uint32 end=last*SNCPU_CYCLE_FAST+1;
 			Uint8 *p=g_SNCPU_SA1BusPenaltyUnits[uType]+first*SNCPU_CYCLE_FAST;
-			g_SNCPU_SA1BusBits[uType][first>>5]|=15u<<(first&31);
+			SNCPUSA1BusMarkBits(g_SNCPU_SA1BusBits[uType],first,last);
 			if (end>g_SNCPU_SA1BusDirtyEnd[uType]) g_SNCPU_SA1BusDirtyEnd[uType]=end;
 			if (uType==SNCPU_SA1_BUS_ROM) {
 				p[0]=p[6]=p[12]=p[18]=SNCPU_CYCLE_FAST;
+				if (uEnd&1) p[24]=SNCPU_CYCLE_FAST;
 			} else {
 				if (!p[0]) p[0]=SNCPU_CYCLE_FAST;
 				if (!p[6]) p[6]=SNCPU_CYCLE_FAST;
 				if (!p[12]) p[12]=SNCPU_CYCLE_FAST;
 				if (!p[18]) p[18]=SNCPU_CYCLE_FAST;
+				if ((uEnd&1) && !p[24]) p[24]=SNCPU_CYCLE_FAST;
 			}
 		} else if (uType && uEnd) {
 			if (!nBytes) nBytes=1;

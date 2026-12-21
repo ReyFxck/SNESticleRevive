@@ -11,6 +11,8 @@
 
 extern Int32 SNCPUExecute_ASM_SA1(SNCpuT *);
 extern Int32 SNCPUExecute_ASM_SA1Special(SNCpuT *);
+extern Int32 SNCPUExecute_ASM(SNCpuT *);
+extern Int32 SNCPUExecute_ASM_SA1Host(SNCpuT *);
 static void report(const char *format, ...)
 {
     char line[256];
@@ -92,6 +94,79 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
     return result;
 }
 
+/* Compare the exact shared host's event stream with the dedicated S-CPU.
+   ROM, private WRAM and mixed I-RAM pages exercise all recorder outcomes. */
+typedef struct {
+    Result result;
+    Uint32 count, dropped, callback_count, events[SNCPU_SA1_BUS_EVENT_MAX];
+} HostResult;
+static Uint8 hostram[0x2000], mixedram[0x2000];
+static const Uint8 *host_program;
+static unsigned callback_count;
+static Uint8 host_abort_read(SNCpuT *pCpu, Uint32 addr)
+{
+    /* Check visibility at callback entry, then mutate the recorder before
+       the interpreter reloads its private count. */
+    callback_count=g_SNCPU_SA1BusEventCount;
+    SNCPUSA1BusRecord(pCpu,0xC10000,8,1);
+    return abort_read(pCpu,addr);
+}
+static HostResult execute_host(Uint32 pc, Uint8 flags, Int32 budget,
+                               unsigned speed, int variant, int trap)
+{
+    HostResult out;
+    memset(&out,0,sizeof(out));
+    SNCPUNew(&cpu);
+    memset(hostram,0xEA,sizeof(hostram));
+    memset(mixedram,0xEA,sizeof(mixedram));
+    callback_count=0;
+    if ((pc>>16)==0 && pc>=0x2000 && pc<0x4000 && host_program) {
+        for (unsigned i=0;i<8 && (pc&0x1fff)+i<0x2000;++i)
+            mixedram[(pc&0x1fff)+i]=host_program[i];
+    } else if ((pc>>16)==0x7E && host_program) {
+        memcpy(hostram+(pc&0x1fff),host_program,8);
+    }
+    SNCPUSetBank(&cpu,0xC00000,sizeof(rom),rom,FALSE);
+    SNCPUSetBank(&cpu,0,sizeof(hostram),hostram,TRUE);
+    SNCPUSetBank(&cpu,0x7E0000,sizeof(hostram),hostram,TRUE);
+    if (trap)
+        SNCPUSetTrap(&cpu,0x2000,0x2000,host_abort_read,NULL);
+    else
+        SNCPUSetBank(&cpu,0x2000,sizeof(mixedram),mixedram,TRUE);
+    SNCPUSetMemSpeed(&cpu,0,SNCPU_MEM_SIZE,speed);
+    /* Bank-zero WRAM is inherently slow in both native interpreters. */
+    SNCPUSetMemSpeed(&cpu,0,sizeof(hostram),SNCPU_CYCLE_SLOW);
+    SNCPUSA1BusSetHost(&cpu);
+    SNCPUSA1BusRecord(&cpu,0xC10000,8,1);
+    cpu.Regs.rPC=pc;
+    cpu.Regs.rP=flags&0x7F;
+    cpu.Regs.rE=(flags>>7)&1;
+
+    cpu.Regs.rA.w=0x9A57;
+    cpu.Regs.rX.w=0;
+    cpu.Regs.rY.w=0;
+    cpu.Regs.rS.w=0x1ff;
+    cpu.uOpenBus=0xAB;
+    SNCPUAddCycles(&cpu,budget);
+    cpu.bRunning=TRUE;
+    if (variant) SNCPUExecute_ASM_SA1Host(&cpu);
+    else SNCPUExecute_ASM(&cpu);
+    out.result.regs=cpu.Regs;
+    out.result.cycles=cpu.Cycles;
+    out.result.abort=cpu.nAbortCycles;
+    memcpy(out.result.counter,cpu.Counter,sizeof(out.result.counter));
+    out.result.machine=cpu.uCpuCycleCount;
+    out.result.bus=cpu.uOpenBus;
+    out.result.signal=cpu.uSignal;
+    memcpy(out.result.memory,mixedram+0x1000,sizeof(out.result.memory));
+    out.count=g_SNCPU_SA1BusEventCount;
+    out.callback_count=callback_count;
+    out.dropped=SNCPUSA1BusGetDroppedEvents();
+    memcpy(out.events,g_SNCPU_SA1BusEventInfo,out.count*sizeof(Uint32));
+    SNCPUSA1BusSetHost(NULL);
+    return out;
+}
+
 int main(void)
 {
     static const Uint32 pcs[]={0xC08000,0xC09FFC,0xC09FFF,0xC0FFFE};
@@ -157,6 +232,43 @@ int main(void)
         }
     }
     report("SA1 ROM native differential: %u cases, %u failures\n",cases,failures);
+    unsigned hostcases=0, hostfailures=0;
+    static const Uint32 hostpcs[]={0xC08000,0xC09FFC,0xC09FFF,0xC0FFFE,0x002800,0x003000,0x0037FE,0x7E0100};
+    static const Int32 hostbudgets[]={1,7,24,48,3800};
+    static const Uint8 hostops[][8]={
+        {0xAF,0x00,0x00,0xC1,0xEA,0xEA,0xEA,0xEA},
+        {0xAD,0x00,0x30,0x85,0x10,0xEA,0xEA,0xEA},
+        {0x8D,0x00,0x30,0xEA,0xEA,0xEA,0xEA,0xEA},
+        {0xA9,0x49,0x01,0x69,0x99,0x00,0xEA,0xEA},
+        {0xF0,0x02,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA},
+        {0xAD,0x00,0x20,0xEA,0xEA,0xEA,0xEA,0xEA},
+        {0xAD,0xFF,0x37,0xEA,0xEA,0xEA,0xEA,0xEA}
+    };
+    for (unsigned f=0; f<sizeof(hostops)/sizeof(hostops[0]); ++f)
+    for (unsigned p=0; p<sizeof(hostpcs)/sizeof(hostpcs[0]); ++p)
+    for (unsigned b=0; b<sizeof(hostbudgets)/sizeof(hostbudgets[0]); ++b)
+    for (unsigned w=0; w<3; ++w)
+    for (unsigned speed=6; speed<=8; speed+=2)
+    for (unsigned trap=0; trap<2; ++trap) {
+        memset(rom,0xEA,sizeof(rom));
+        const Uint32 pc=hostpcs[p];
+        if (trap && pc>=0x2000 && pc<0x4000) continue;
+        host_program=hostops[f];
+        if ((pc>>16)==0xC0)
+            for (unsigned i=0;i<sizeof(hostops[f]);++i)
+                rom[(pc&0x30000u)|((pc+i)&0xffffu)]=hostops[f][i];
+        const Uint8 flags=(w==2?0xB4:w?0x34:0x04)|(f==3?SNCPU_FLAG_D:0);
+        const HostResult ref=execute_host(pc,flags,hostbudgets[b],speed,0,trap);
+        const HostResult got=execute_host(pc,flags,hostbudgets[b],speed,1,trap);
+        ++hostcases;
+        if (memcmp(&ref,&got,sizeof(ref))) {
+            if (++hostfailures<=8)
+                report("SA1 HOST FAIL fixture=%u pc=%06X P=%02X budget=%d speed=%u trap=%u count=%u/%u PC=%06X/%06X cycles=%d/%d\n",
+                       f,pc,flags,hostbudgets[b],speed,trap,ref.count,got.count,ref.result.regs.rPC,got.result.regs.rPC,ref.result.cycles,got.result.cycles);
+        }
+    }
+    report("SA1 HOST recorder differential: %u cases, %u failures\n",hostcases,hostfailures);
+    failures+=hostfailures;
     SleepThread();
     return failures!=0;
 }

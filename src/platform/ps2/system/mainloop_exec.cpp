@@ -22,7 +22,7 @@ extern "C" {
 #include "snspc_c.h"
 }
 
-extern "C" Int32 SNCPUExecute_ASM(SNCpuT *pCpu);
+extern "C" Int32 SNCPUExecute_ASM_SA1Host(SNCpuT *pCpu);
 extern "C" Int32 SNCPUExecute_ASM_Plain(SNCpuT *pCpu);
 
 static void SetFastSnesCpuCore()
@@ -30,7 +30,7 @@ static void SetFastSnesCpuCore()
 	/* SA-1 cartridges need host-bus recording. Ordinary cartridges use the
 	   bookkeeping-free core, selected once per frame instead of once per opcode. */
 	SNCPUSetExecuteFunc(g_SNCPU_SA1BusTrackEnabled ?
-	                   SNCPUExecute_ASM : SNCPUExecute_ASM_Plain);
+	                   SNCPUExecute_ASM_SA1Host : SNCPUExecute_ASM_Plain);
 }
 
 #if MAINLOOP_SNESSTATEDEBUG

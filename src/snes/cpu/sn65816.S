@@ -8,8 +8,8 @@
 #include "ps2reg.h"
 
 /* The ordinary-cartridge specialization keeps SA-1 bookkeeping out of its
-   hot path. The dedicated SA-1 variant removes host event-recording guards
-   and keeps the line-clock base private to each native interpreter entry. */
+   hot path. The dedicated SA-1 and recording S-CPU variants avoid
+   runtime side selection and cache their line-clock base per entry. */
 #ifndef SNCPU_ASM_EXECUTE
 #define SNCPU_ASM_EXECUTE SNCPUExecute_ASM
 #endif
@@ -22,7 +22,7 @@
 	.p2align	3
 	.globl 		SNCPU_ASM_EXECUTE
         .globl		SNCPU_ASM_OPTABLE
-#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1) && !defined(SNCPU_ASM_VARIANT_HOST)
 	.globl		SNCPUExecute_ASM_SA1
 #endif
 
@@ -79,12 +79,18 @@
 #define SP_Save4   	0x70(sp)
 
 #define SP_SA1Track 0x74(sp)
-#define SP_SA1ClockBase 0x74(sp) /* dedicated SA-1 only; no host recorder */
+#define SP_SA1ClockBase 0x74(sp) /* dedicated variants only */
 #define SP_SA1Exec  0x7C(sp)
 #define SP_SA1RomEnd  0x80(sp)
 #define SP_SA1IramEnd 0x84(sp)
 #define SP_SA1PCType  0x88(sp)
 #define SP_WrapAddr   0x8C(sp) /* survives nested read trap spills */
+#if defined(SNCPU_ASM_VARIANT_HOST)
+#define SNCPU_STACK_SIZE 0xA0
+#define SP_HostGP 0x90(sp)
+#else
+#define SNCPU_STACK_SIZE 0x90
+#endif
 
 #define SP_Data0   	0x78(sp)
 #define SP_Data1   	0x79(sp)
@@ -150,18 +156,47 @@
 #define SNCPU_SA1_TRACK(_addr,_cycles,_bytes)
 #define SNCPU_SA1_TRACK_PC(_addr,_cycles,_bytes)
 #else
-#define SNCPU_SA1_APPEND_EVENT(_cycles,_bytes) \
-		sltiu t1,_cycles,SNCPU_CYCLE_SLOW ;\
-		ori t1,t1,(_bytes<<1) ;\
-		sll t1,t1,16 ;\
-		sll t0,t0,19 ;\
-		or t1,t1,t0 ;\
-		lw t2,SNCPU_Counter2 ;\
-		subu t2,t2,R_Cycles ;\
+#if defined(SNCPU_ASM_VARIANT_HOST)
+#define SNCPU_HOST_EVENT_CLOCK() \
+        lw t2,SP_SA1ClockBase ;\
+        subu t2,t2,R_Cycles ;
+#define SNCPU_HOST_RECORD_GUARD()
+#else
+#define SNCPU_HOST_EVENT_CLOCK() \
+        lw t2,SNCPU_Counter2 ;\
+        subu t2,t2,R_Cycles ;\
         lw t0,SNCPU_nAbortCycles ;\
-        subu t2,t2,t0 ;\
-		andi t2,t2,0xFFFF ;\
-		or t2,t2,t1 ;\
+        subu t2,t2,t0 ;
+#define SNCPU_HOST_RECORD_GUARD() \
+        lw t0,SP_SA1Track ;\
+        beq t0,zr,99f ;
+#endif
+
+#if defined(SNCPU_ASM_VARIANT_HOST)
+/* The recording S-CPU owns the count until a C call or interpreter exit.
+   The caller's ABI global pointer must be restored before any C code runs. */
+#define SNCPU_HOST_APPEND_PACKED() \
+        sltiu t0,gp,256 ;\
+        bne t0,zr,98f ;\
+        sll t1,gp,2 ;\
+        lui t0,%hi(g_SNCPU_SA1BusDroppedEvents) ;\
+        lw t1,%lo(g_SNCPU_SA1BusDroppedEvents)(t0) ;\
+        addiu t1,t1,1 ;\
+        b 99f ;\
+        sw t1,%lo(g_SNCPU_SA1BusDroppedEvents)(t0) ;\
+98:     lui t0,%hi(g_SNCPU_SA1BusEventInfo) ;\
+        addu t0,t0,t1 ;\
+        sw t2,%lo(g_SNCPU_SA1BusEventInfo)(t0) ;\
+        addiu gp,gp,1 ;
+#define SNCPU_HOST_FLUSH_EVENTS() \
+        lui t2,%hi(g_SNCPU_SA1BusEventCount) ;\
+        sw gp,%lo(g_SNCPU_SA1BusEventCount)(t2) ;\
+        ld gp,SP_HostGP ;
+#define SNCPU_HOST_RELOAD_EVENTS() \
+        lui t2,%hi(g_SNCPU_SA1BusEventCount) ;\
+        lw gp,%lo(g_SNCPU_SA1BusEventCount)(t2) ;
+#else
+#define SNCPU_HOST_APPEND_PACKED() \
 		lui t0,%hi(g_SNCPU_SA1BusEventCount) ;\
 		lw t1,%lo(g_SNCPU_SA1BusEventCount)(t0) ;\
 		sltiu t0,t1,256 ;\
@@ -181,10 +216,21 @@
 		addiu t1,t1,1 ;\
 		lui t0,%hi(g_SNCPU_SA1BusEventCount) ;\
 		sw t1,%lo(g_SNCPU_SA1BusEventCount)(t0) ;
+#endif
+
+#define SNCPU_SA1_APPEND_EVENT(_cycles,_bytes) \
+		sltiu t1,_cycles,SNCPU_CYCLE_SLOW ;\
+		ori t1,t1,(_bytes<<1) ;\
+		sll t1,t1,16 ;\
+		sll t0,t0,19 ;\
+		or t1,t1,t0 ;\
+        SNCPU_HOST_EVENT_CLOCK() \
+		andi t2,t2,0xFFFF ;\
+		or t2,t2,t1 ;\
+        SNCPU_HOST_APPEND_PACKED()
 
 #define SNCPU_SA1_TRACK(_addr,_cycles,_bytes) \
-		lw t0,SP_SA1Track ;\
-		beq t0,zr,99f ;\
+        SNCPU_HOST_RECORD_GUARD() \
 		srl t0,_addr,SNCPU_BANK_SHIFT ;\
 		andi t0,t0,0x7FF ;\
 		lui t1,%hi(g_SNCPU_SA1HostBusPage) ;\
@@ -202,6 +248,23 @@
 99:
 
 /* Mapped instruction pages keep their bus device until Fetch8Update. */
+#if defined(SNCPU_ASM_VARIANT_HOST)
+#define SNCPU_SA1_TRACK_PC(_addr,_cycles,_bytes) \
+        lw t0,SP_SA1PCType ;\
+        beq t0,zr,99f ;\
+        addiu t1,zr,SNCPU_SA1_BUS_MIX_HIGH ;\
+        bne t0,t1,97f ;\
+        nop ;\
+        lwu t1,SP_PCBank ;\
+        subu t1,R_PC,t1 ;\
+        addiu t1,t1,-_bytes ;\
+        andi t1,t1,0xF800 ;\
+        addiu t0,zr,0x3000 ;\
+        bne t1,t0,99f ;\
+        addiu t0,zr,SNCPU_SA1_BUS_IRAM ;\
+97:     SNCPU_SA1_APPEND_EVENT(_cycles,_bytes) \
+99:
+#else
 #define SNCPU_SA1_TRACK_PC(_addr,_cycles,_bytes) \
 		lw t0,SP_SA1PCType ;\
 		beq t0,zr,99f ;\
@@ -214,8 +277,9 @@
 97:     SNCPU_SA1_APPEND_EVENT(_cycles,_bytes) \
 99:
 #endif
+#endif
 
-#if defined(SNCPU_ASM_VARIANT_PLAIN)
+#if defined(SNCPU_ASM_VARIANT_PLAIN) || defined(SNCPU_ASM_VARIANT_HOST)
 
 #define SNCPU_SA1_PENALTY(_addr,_cycles)
 #define SNCPU_SA1_ROM_PENALTY(_cycles)
@@ -703,7 +767,7 @@
 /* SA-1 direct-page hot path.  This is intentionally limited to DP=0,
    where an 8-bit direct-page operand is guaranteed to address I-RAM $0000-$00FF.
    Every other CPU/address case falls back to the canonical memory helper. */
-#if defined(SNCPU_ASM_VARIANT_PLAIN)
+#if defined(SNCPU_ASM_VARIANT_PLAIN) || defined(SNCPU_ASM_VARIANT_HOST)
 #define SNCPU_SA1_DP_READ8(_addr,_data) SNCPU_READ8(_addr,_data)
 #define SNCPU_SA1_DP_WRITE8(_addr,_data) SNCPU_WRITE8(_addr,_data)
 #else
@@ -935,7 +999,7 @@
 		sw		R_CpuCycle,SNCPU_uCpuCycleCount ; \
 		sw		R_Cycles, SNCPU_Cycles
 
-#if defined(SNCPU_ASM_VARIANT_SA1)
+#if defined(SNCPU_ASM_VARIANT_SA1) || defined(SNCPU_ASM_VARIANT_HOST)
 #define SNCPU_SA1_REFRESH_CLOCK() \
 		lw t0,SNCPU_Counter2 ;\
 		lw t1,SNCPU_nAbortCycles ;\
@@ -956,13 +1020,19 @@
 		lw		R_CpuCycle,SNCPU_uCpuCycleCount ; \
 		lw		R_Cycles,SNCPU_Cycles
 
+#if !defined(SNCPU_ASM_VARIANT_HOST)
+#define SNCPU_HOST_FLUSH_EVENTS()
+#define SNCPU_HOST_RELOAD_EVENTS()
+#endif
+
 #define SNCPU_SAVEREGSTATE() 				\
 		sw		R_PCCount, SP_Save0		   ; \
 		sw		R_DPMASK, SP_Save1		   ; \
 		sw		R_pOpTable, SP_Save2 	   ; \
 		sw		R_PCCycles, SP_Save3 	   ; \
 		sw		R_PC, SP_Save4			   ; \
-        SNCPU_SAVEARCHSTATE()
+        SNCPU_SAVEARCHSTATE(); \
+        SNCPU_HOST_FLUSH_EVENTS()
 
 #define SNCPU_LOADREGSTATE()			    \
 		lw		R_PCCount, SP_Save0		   ; \
@@ -971,7 +1041,8 @@
 		lwu		R_PCCycles, SP_Save3 	   ; \
 		lwu		R_PC, SP_Save4			   ; \
         SNCPU_LOADARCHSTATE(); \
-        SNCPU_SA1_REFRESH_CLOCK()
+        SNCPU_SA1_REFRESH_CLOCK(); \
+        SNCPU_HOST_RELOAD_EVENTS()
 
 /*
 //
@@ -990,7 +1061,7 @@
 _SNCPU_Write8:
 		addiu	R_CpuCycle,R_CpuCycle,1
 		sb		R_Data,SNCPU_uOpenBus
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 #if !defined(SNCPU_ASM_VARIANT_SA1)
 		lw		t1,SP_SA1Exec
 		beq		t1,zr,_SNCPU_Write8HostStart
@@ -1250,7 +1321,7 @@ _SNCPU_Write8Trap:
 //
 */
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 _SNCPU_Write16SA1IRAM:
 		sltiu t0,R_Addr,0x07FF
 		beq t0,zr,_SNCPU_Write16_Slow
@@ -1323,7 +1394,7 @@ _SNCPU_Write16_Fast:
 #if defined(SNCPU_ASM_VARIANT_SA1)
 		b		_SNCPU_Write16SA1IRAM
 		nop
-#elif !defined(SNCPU_ASM_VARIANT_PLAIN)
+#elif !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 		lw		t0,SP_SA1Exec
 		bne		t0,zr,_SNCPU_Write16SA1IRAM
 		nop
@@ -1411,7 +1482,7 @@ _SNCPU_Write16Wrap16:
 
 _SNCPU_Read8:
 		addiu	R_CpuCycle,R_CpuCycle,1
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 #if !defined(SNCPU_ASM_VARIANT_SA1)
 		lw		t1,SP_SA1Exec
 		beq		t1,zr,_SNCPU_Read8HostStart
@@ -1647,7 +1718,7 @@ _SNCPU_Read8Trap:
 //
 */
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 _SNCPU_Read16SA1IRAM:
 		sltiu t0,R_Addr,0x07FF
 		beq t0,zr,_SNCPU_Read16SA1ROM
@@ -1735,7 +1806,7 @@ _SNCPU_Read16_Fast:
 #if defined(SNCPU_ASM_VARIANT_SA1)
 		b		_SNCPU_Read16SA1IRAM
 		nop
-#elif !defined(SNCPU_ASM_VARIANT_PLAIN)
+#elif !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 		lw		t0,SP_SA1Exec
 		bne		t0,zr,_SNCPU_Read16SA1IRAM
 		nop
@@ -1990,7 +2061,7 @@ _SNCPU_Fetch8Fast:
 #if defined(SNCPU_ASM_VARIANT_PLAIN)
 _SNCPU_Fetch8Mapped:
 #endif
-#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1) && !defined(SNCPU_ASM_VARIANT_HOST)
 		lwu		t0,SP_PCBank
 		subu	R_Addr,R_PC,t0
 #endif
@@ -2022,8 +2093,10 @@ _SNCPU_Fetch8Update:
         beq		t1,zr,_SNCPU_Fetch8Trap   					// if bankaddr==0 goto trap
         sw		t1,SP_PCBank								// save pcbank
 #if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
+#if !defined(SNCPU_ASM_VARIANT_HOST)
 		lw t0,SP_SA1Track
 		beq t0,zr,1f
+#endif
 		srl t0,R_PC,SNCPU_BANK_SHIFT
 		andi t0,t0,0x7FF
 		lui t2,%hi(g_SNCPU_SA1HostBusPage)
@@ -2091,7 +2164,7 @@ _SNCPU_Fetch16Fast:
 #endif
 		addiu	R_CpuCycle,R_CpuCycle,2
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1) && !defined(SNCPU_ASM_VARIANT_HOST)
 		lwu		t0,SP_PCBank
 		subu	R_Addr,R_PC,t0
 #endif
@@ -2116,6 +2189,12 @@ _SNCPU_Fetch16Fast:
 		subu	R_Cycles,R_Cycles,R_PCCycles
 		jr		ra
 		subu	R_Cycles,R_Cycles,R_PCCycles
+#elif defined(SNCPU_ASM_VARIANT_HOST)
+        subu R_Cycles,R_Cycles,R_PCCycles
+        subu R_Cycles,R_Cycles,R_PCCycles
+        SNCPU_SA1_TRACK_PC(R_Addr,R_PCCycles,2)
+        jr ra
+        nop
 #elif defined(SNCPU_ASM_VARIANT_SA1)
 		lw t0,SP_SA1RomEnd
 		beq t0,zr,_SNCPU_Fetch16HostTiming
@@ -2198,7 +2277,7 @@ _SNCPU_Fetch24Fast:
 #endif
 		addiu	R_CpuCycle,R_CpuCycle,3
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1) && !defined(SNCPU_ASM_VARIANT_HOST)
 		lwu		t0,SP_PCBank
 		subu	R_Addr,R_PC,t0
 #endif
@@ -2227,6 +2306,13 @@ _SNCPU_Fetch24Fast:
 		subu	R_Cycles,R_Cycles,R_PCCycles
 		jr		ra
 		subu	R_Cycles,R_Cycles,R_PCCycles
+#elif defined(SNCPU_ASM_VARIANT_HOST)
+        subu R_Cycles,R_Cycles,R_PCCycles
+        subu R_Cycles,R_Cycles,R_PCCycles
+        subu R_Cycles,R_Cycles,R_PCCycles
+        SNCPU_SA1_TRACK_PC(R_Addr,R_PCCycles,3)
+        jr ra
+        nop
 #elif defined(SNCPU_ASM_VARIANT_SA1)
 		lw t0,SP_SA1RomEnd
 		beq t0,zr,_SNCPU_Fetch24HostTiming
@@ -2560,7 +2646,7 @@ _SNCPU_SBC16_DECIMAL:
 //
 */
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1) && !defined(SNCPU_ASM_VARIANT_HOST)
 SNCPU_ASM_EXECUTE:
 		b		_SNCPUExecute_ASM_SharedEntry
 		move	a1,zr
@@ -2570,7 +2656,7 @@ _SNCPUExecute_ASM_SharedEntry:
 #else
 SNCPU_ASM_EXECUTE:
 #endif
-		addiu	sp,sp,-0x90
+		addiu	sp,sp,-SNCPU_STACK_SIZE
         sd		s0,0x00(sp)
         sd		s1,0x08(sp)
         sd		s2,0x10(sp)
@@ -2583,7 +2669,11 @@ SNCPU_ASM_EXECUTE:
         sd		fp,0x48(sp)
 
 		move	R_pCpu, a0
-#if defined(SNCPU_ASM_VARIANT_PLAIN)
+#if defined(SNCPU_ASM_VARIANT_HOST)
+        sd gp,SP_HostGP
+        SNCPU_HOST_RELOAD_EVENTS()
+        sw zr,SP_SA1PCType
+#elif defined(SNCPU_ASM_VARIANT_PLAIN)
 		/* No SA-1 sidecars are referenced by this specialization. */
 #else
 #if !defined(SNCPU_ASM_VARIANT_SA1)
@@ -2618,7 +2708,7 @@ SNCPU_ASM_EXECUTE:
         move	R_PCCycles,zr
 		lui		R_PCCount,0xC000							// invalidate PCCount
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
         /* SA-1 often enters for only one or two instructions. Map the
            initial PC directly instead of bouncing through Fetch8Update
            and its subroutine return. Only mapped pages qualify; traps
@@ -2648,7 +2738,7 @@ _SNCPUExecute_Loop:
 		bltz	R_PCCount,_SNCPU_ExecuteFetchUpdate
 		addiu	R_PCCount,R_PCCount,-1
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1) && !defined(SNCPU_ASM_VARIANT_HOST)
 		lwu		t1,SP_PCBank
 		subu	R_Addr,R_PC,t1
 #endif
@@ -2729,6 +2819,7 @@ _SNCPUExecute_DoneNoRewind:
 
 		/* No callback follows: the private spill slots are dead at exit. */
 		SNCPU_SAVEARCHSTATE();
+        SNCPU_HOST_FLUSH_EVENTS()
 
 // cleanup stack frame
 
@@ -2743,7 +2834,7 @@ _SNCPUExecute_DoneNoRewind:
         ld		s1,0x08(sp)
         ld		s0,0x00(sp)
 		jr		ra
-		addiu	sp,sp,0x90
+		addiu	sp,sp,SNCPU_STACK_SIZE
 
 		// addr_imm8_SEP_
 	SNCPU_OP_E0(e2);
@@ -3068,7 +3159,7 @@ _SNCPU_Branch8Taken:
 		   emulator overhead. Batch only while both 16-bit addresses are in
 		   the two real I-RAM windows; all other cases keep the generic path. */
 
-#if !defined(SNCPU_ASM_VARIANT_PLAIN)
+#if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 #if defined(SNCPU_ASM_VARIANT_SA1)
 		or		t0,R_t0,R_t1
 #else
