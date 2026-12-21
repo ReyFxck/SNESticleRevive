@@ -42,7 +42,7 @@ typedef struct AudOutputStatsT {
     unsigned int queued_ee_frames, queued_iop_frames;
     unsigned int iop_capacity_frames, iop_min_frames, iop_max_frames;
     unsigned int underruns, silent_frames, backpressure_waits;
-    unsigned int missed_refills;
+    unsigned int missed_refills, iop_refills, iop_started, iop_paused;
     unsigned int submitted_frames, accepted_frames, zero_accepts, partial_accepts;
     unsigned int stats_launches, pending_services, inflight_frames, rpc_pending;
     unsigned int rebuffer_count, rebuffering;

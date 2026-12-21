@@ -90,6 +90,31 @@ static void check_attack(void)
         assert(!c.slow_streak);
     }
 }
+static void check_reserve(void)
+{
+    for (uint32_t rate=AUD_RATE_MIN; rate<=AUD_RATE_ONE; rate+=256) {
+        assert(AudRateWithReserve(rate,2048)==rate);
+        uint32_t last = rate;
+        for (uint32_t queued=2048; queued<=8192; queued+=32) {
+            uint32_t step=AudRateWithReserve(rate,queued);
+            assert(step>=last && step<=AUD_RATE_ONE && step<=rate+4096);
+            last=step;
+        }
+    }
+    // A sustained 30 FPS workload initially has 6000 EE frames queued.
+    // Host consumes 1600 per guest frame; no source PCM is dropped.
+    uint32_t queued=6000;
+    for (unsigned i=0;i<120;++i) {
+        uint32_t rate=AudRateWithReserve(AUD_RATE_MIN,queued);
+        uint32_t expanded=800u*AUD_RATE_ONE/rate;
+        assert(expanded>=800 && expanded<=1600);
+        queued=queued+expanded-1600;
+        assert(queued>=2000);
+    }
+    assert(queued<2100);
+    assert(AudRateWithReserve(AUD_RATE_ONE,8192)==AUD_RATE_ONE);
+}
+
 static void check_pcm(void)
 {
     enum {N=4096};
@@ -130,7 +155,7 @@ static void check_pcm(void)
 
 int main(void)
 {
-    check_clock();check_attack();check_pcm();
+    check_clock();check_attack();check_reserve();check_pcm();
     puts("audrate: PASS (60/30/recovery, PAL cadence, fast sustained-lag attack, wrap/reset, Q15 PCM bounds, chunk parity, unity identity)");
     return 0;
 }

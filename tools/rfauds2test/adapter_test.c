@@ -17,8 +17,10 @@ static short ring[CAPACITY * 2], request[RFAUDS2_ASYNC_MAX_FRAMES * 2];
 static short expected[STREAM * 2], played[STREAM * 2];
 static unsigned int read_pos, write_pos, queued, played_frames, expected_frames;
 static unsigned int request_frames, accepted, delay, consume_rate = 173;
+static unsigned int limit_once = ~0u;
 static unsigned int sync_controls, sync_queries, async_submits, async_queries;
 static unsigned int zero_accepts, partial_accepts, yield_count, underruns;
+static unsigned int silent_frames, refill_count;
 static int pending, completed, running, paused, cached_valid;
 static int fail_poll, errors;
 static rfauds2_stats cache;
@@ -60,6 +62,8 @@ static void snapshot(void)
     cache.started = running;
     cache.paused = paused;
     cache.underruns = underruns;
+    cache.silent_frames = silent_frames;
+    cache.refill_count = refill_count;
     cached_valid = 1;
 }
 static void consume(unsigned int frames)
@@ -84,6 +88,8 @@ static void advance(void)
     if (pending == 1) {
         accepted = request_frames;
         if (accepted > CAPACITY-queued) accepted = CAPACITY-queued;
+        if (accepted > limit_once) accepted = limit_once;
+        limit_once = ~0u;
         if (!accepted) ++zero_accepts;
         else if (accepted < request_frames) ++partial_accepts;
         for (i = 0; i < accepted; ++i) {
@@ -128,7 +134,7 @@ int rfauds2_start(void)
 int rfauds2_stop(void) { control(); running = paused = 0; snapshot(); return 0; }
 int rfauds2_pause(void) { assert(running && !paused); control(); paused = 1; snapshot(); return 0; }
 int rfauds2_resume(void) { assert(running && paused); control(); paused = 0; snapshot(); return 0; }
-int rfauds2_reset_stats(void) { control(); underruns = 0; snapshot(); return 0; }
+int rfauds2_reset_stats(void) { control(); underruns = silent_frames = refill_count = 0; snapshot(); return 0; }
 int rfauds2_flush(void)
 {
     control(); queued = read_pos = write_pos = 0; snapshot(); return 0;
@@ -260,10 +266,22 @@ int main(void)
     enqueue(4000, 0);
     enqueue(2048, 0); /* Fill the larger ring after the two primed halves. */
     for (i = 0; i < 40; ++i) { advance(); Aud_Service(); }
-    assert(zero_accepts);
+    assert(queued == CAPACITY && !zero_accepts);
+    unsigned int at_full = async_submits, stats_at_full = async_queries;
+    for (i = 0; i < 40; ++i) {
+        advance(); Aud_ServicePending(); Aud_Service();
+    }
+    assert(async_submits == at_full && async_queries > stats_at_full);
+    // A full queue can recover through a stats refresh, even if an
+    // admission races or returns a shorter prefix than advertised.
     consume_rate = 173;
-    /* Full queue and delayed replies force zero and partial admissions.
-       Many wraps must preserve every stereo frame exactly once. */
+    limit_once = 0;
+    for (i = 0; i < 16 && !zero_accepts; ++i) { advance(); Aud_Service(); }
+    assert(zero_accepts);
+    limit_once = 37;
+    for (i = 0; i < 16 && !partial_accepts; ++i) { advance(); Aud_Service(); }
+    assert(partial_accepts);
+    /* Many wraps must preserve every stereo frame exactly once. */
     for (i = 0; i < 80; ++i) {
         enqueue(3071, 0);
         advance(); Aud_BufferedAsyncStart();
@@ -314,7 +332,18 @@ int main(void)
     enqueue_impl(4000, 0, 1);
     for (i = 0; i < 40; ++i) { advance(); Aud_Service(); }
     assert(running && !queued);
-    ++underruns;
+    // A one-sample underrun (seen in the Trials gameplay capture) must
+    // not trigger a 3584-frame prebuffer pause.
+    ++underruns; ++silent_frames;
+    for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }
+    assert(!paused && Aud_GetOutputStats(&stats) && !stats.rebuffer_count);
+    // Old small losses outside the short refill window cannot add up
+    // to a false rebuffer. The next 511 missing samples are still below
+    // the threshold, but one more recent missing sample triggers recovery.
+    refill_count += 5; ++underruns; silent_frames += 511;
+    for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }
+    assert(!paused && Aud_GetOutputStats(&stats) && !stats.rebuffer_count);
+    ++underruns; ++silent_frames;
     for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }
     assert(paused && Aud_GetOutputStats(&stats) && stats.rebuffer_count == 1 && stats.rebuffering);
     enqueue_impl(798, 0, 1);
@@ -328,7 +357,7 @@ int main(void)
     assert(!paused && Aud_GetOutputStats(&stats) && stats.rebuffer_count == 1 && !stats.rebuffering);
     drain();
     // A blocking caller must be able to drain even a short recovery packet.
-    ++underruns;
+    ++underruns; silent_frames += 512;
     for (i = 0; i < 8; ++i) { advance(); Aud_Service(); }
     assert(paused);
     enqueue(37, 1);

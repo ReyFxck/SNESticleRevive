@@ -16,6 +16,10 @@ extern void DLog(const char *fmt, ...);
 #define AUD_LATENCY_MS 85u
 #define AUD_PREBUFFER_FRAMES 3584u
 #define AUD_REBUFFER_LOW_FRAMES 1024u
+/* One missing sample is not a reason to pause for ~75 ms. Re-prime
+   only when at least one full block was lost in a short refill window. */
+#define AUD_REBUFFER_TRIGGER_FRAMES 512u
+#define AUD_REBUFFER_WINDOW_REFILLS 4u
 /* Recover with the same reserve as startup; 512 extra frames only after
    starvation, not an increase in steady-state latency. */
 #define AUD_REBUFFER_TARGET_FRAMES 3584u
@@ -29,7 +33,8 @@ static int s_ready, s_play_requested, s_running;
 /* Gameplay async PCM only: re-prime after an observed starvation, not
    every low occupancy. Keep menu and legacy blocking playback unchanged. */
 static int s_rebuffer_enabled, s_rebuffering;
-static unsigned int s_seen_underruns, s_rebuffers;
+static unsigned int s_seen_underruns, s_seen_silent_frames, s_rebuffers;
+static unsigned int s_recent_silent, s_last_starve_refill;
 enum { AUD_IDLE, AUD_SUBMIT, AUD_STATS };
 static int s_pending;
 #define AUD_RATE_CHUNK 1024u
@@ -122,15 +127,29 @@ static void Aud_TryStart(int force)
     if (rfauds2_get_cached_stats(&stats) < 0) return;
 
     const int new_underrun = stats.underruns > s_seen_underruns;
+    const unsigned int lost = stats.silent_frames >= s_seen_silent_frames
+        ? stats.silent_frames - s_seen_silent_frames : 0;
     s_seen_underruns = stats.underruns;
+    s_seen_silent_frames = stats.silent_frames;
     if (s_running) {
+        if (stats.queued_frames > AUD_REBUFFER_LOW_FRAMES ||
+            stats.refill_count - s_last_starve_refill > AUD_REBUFFER_WINDOW_REFILLS)
+            s_recent_silent = 0;
+        if (new_underrun && lost && stats.queued_frames <= AUD_REBUFFER_LOW_FRAMES) {
+            // Saturate at the trigger: no wrap on long interruptions.
+            const unsigned int need = AUD_REBUFFER_TRIGGER_FRAMES - s_recent_silent;
+            s_recent_silent += lost < need ? lost : need;
+            s_last_starve_refill = stats.refill_count;
+        }
         if (!s_rebuffering && !force && s_rebuffer_enabled && new_underrun &&
+            s_recent_silent >= AUD_REBUFFER_TRIGGER_FRAMES &&
             stats.queued_frames <= AUD_REBUFFER_LOW_FRAMES &&
             s_count < AUD_REBUFFER_TARGET_FRAMES) {
             /* Pause consumption without flushing queued PCM. The IOP
                keeps servicing its SPU2 DMA blocks while paused. */
             if (!Aud_Result(rfauds2_pause(), "rebuffer pause")) return;
             s_rebuffering = 1;
+            s_recent_silent = 0;
             ++s_rebuffers;
         }
         if (!s_rebuffering) return;
@@ -158,20 +177,35 @@ static void Aud_Pump(int allow_stats, int allow_start)
     if (Aud_Poll()) {
         if (allow_start) Aud_TryStart(0);
         if (s_ready && s_count) {
-            count = s_count;
-            contiguous = AUD_EE_FRAMES - s_read;
-            if (count > contiguous) count = contiguous;
-            if (count > RFAUDS2_ASYNC_MAX_FRAMES)
-                count = RFAUDS2_ASYNC_MAX_FRAMES;
-            if (Aud_Result(rfauds2_submit_s16_async(s_pcm + s_read * 2u,
-                                                   count), "submit launch")) {
-                s_submitted += count;
-                s_flight_frames = count;
-                s_pending = AUD_SUBMIT;
+            rfauds2_stats stats;
+            unsigned int free_frames = RFAUDS2_ASYNC_MAX_FRAMES;
+            // TRY_SUBMIT returns an occupancy snapshot with its reply.
+            // A full ring needs a fresh small stats RPC, not another DMA
+            // of PCM that cannot fit. In-frame opportunistic callers may
+            // only use known space; regular service refreshes the snapshot.
+            if (rfauds2_get_cached_stats(&stats) >= 0 && stats.capacity_frames) {
+                free_frames = stats.capacity_frames > stats.queued_frames
+                    ? stats.capacity_frames - stats.queued_frames : 0;
             }
-        } else if (s_ready && allow_stats) {
-            /* Occupancy changes while the EE has nothing to submit. Avoid
-               synchronous queue queries in menu/BGM and frame callers. */
+            if (free_frames) {
+                count = s_count;
+                contiguous = AUD_EE_FRAMES - s_read;
+                if (count > contiguous) count = contiguous;
+                if (count > RFAUDS2_ASYNC_MAX_FRAMES)
+                    count = RFAUDS2_ASYNC_MAX_FRAMES;
+                if (count > free_frames) count = free_frames;
+                if (Aud_Result(rfauds2_submit_s16_async(s_pcm + s_read * 2u,
+                                                       count), "submit launch")) {
+                    s_submitted += count;
+                    s_flight_frames = count;
+                    s_pending = AUD_SUBMIT;
+                }
+                return;
+            }
+        }
+        if (s_ready && allow_stats) {
+            /* Refresh the small occupancy reply both when idle and when
+               the last reply reported no room. No PCM is discarded. */
             if (Aud_Result(rfauds2_get_stats_async(), "stats launch")) {
                 ++s_stats_launches;
                 s_pending = AUD_STATS;
@@ -199,7 +233,8 @@ static int Locked_Aud_Init(int sync, int buffersize, int maxenqueuesamples)
     s_pending = AUD_IDLE;
     s_running = 0;
     s_rebuffer_enabled = s_rebuffering = 0;
-    s_seen_underruns = s_rebuffers = 0;
+    s_seen_underruns = s_seen_silent_frames = s_rebuffers = 0;
+    s_recent_silent = s_last_starve_refill = 0;
     Aud_ResetGameRate();
     s_play_requested = 1;
     result = rfauds2_bind();
@@ -228,6 +263,7 @@ static void Locked_Aud_Enqueue(short *left, short *right, int size, int wait)
             /* Exceptional bounded back-pressure. No overwrite or silent
                drop: yield and collect nonblocking admissions until room. */
             ++s_backpressure_waits;
+            Aud_Pump(1, 1);
             RotateThreadReadyQueue(0);
             continue;
         }
@@ -335,7 +371,8 @@ static void Locked_Aud_Clearbuff(void)
     s_backpressure_waits = 0;
     s_running = 0;
     s_rebuffer_enabled = s_rebuffering = 0;
-    s_seen_underruns = s_rebuffers = 0;
+    s_seen_underruns = s_seen_silent_frames = s_rebuffers = 0;
+    s_recent_silent = s_last_starve_refill = 0;
     Aud_ResetGameRate();
     s_play_requested = 0;
 }
@@ -365,6 +402,9 @@ static int Locked_Aud_GetOutputStats(AudOutputStatsT *output)
     output->silent_frames = stats.silent_frames;
     output->backpressure_waits = s_backpressure_waits;
     output->missed_refills = stats.missed_refills;
+    output->iop_refills = stats.refill_count;
+    output->iop_started = stats.started;
+    output->iop_paused = stats.paused;
     output->submitted_frames = s_submitted;
     output->accepted_frames = s_accepted;
     output->zero_accepts = s_zero_accepts;
@@ -404,8 +444,7 @@ void Aud_ServicePending(void)
 void Aud_SetGameRate(unsigned int rate)
 {
     Aud_Lock();
-    s_game_rate = rate < AUD_RATE_MIN ? AUD_RATE_MIN :
-                  rate > AUD_RATE_ONE ? AUD_RATE_ONE : rate;
+    s_game_rate = AudRateWithReserve(rate, s_count);
     Aud_Unlock();
 }
 

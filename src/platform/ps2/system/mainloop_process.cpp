@@ -686,6 +686,8 @@ Bool MainLoopProcess()
                     audio.zero_accepts, audio.partial_accepts, audio.stats_launches,
                     audio.pending_services, audio.inflight_frames, audio.rpc_pending,
                     audio.rebuffer_count, audio.rebuffering);
+                DLog("[ps2-audio-spu2] refills=%u started/paused=%u/%u",
+                    audio.iop_refills, audio.iop_started, audio.iop_paused);
                 DLog("[ps2-audio-rate] step-q15=%u input/expanded=%u/%u",
                     audio.game_rate_q15, audio.game_input_frames, audio.game_output_frames);
             } else

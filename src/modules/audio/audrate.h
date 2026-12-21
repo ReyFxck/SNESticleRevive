@@ -93,6 +93,23 @@ static inline uint32_t AudRateClockObserve(AudRateClock *c, uint32_t frame,
     return c->rate;
 }
 
+/* A delayed VBlank estimate can manufacture a surplus during changes of
+   cadence. Preserve the DSP's input frames, but reduce the synthetic
+   expansion when the EE FIFO already carries over 2048 frames of reserve.
+   A bounded proportional correction cannot reduce output below unity. */
+static inline uint32_t AudRateWithReserve(uint32_t step, uint32_t queued)
+{
+    if (step < AUD_RATE_MIN) step = AUD_RATE_MIN;
+    if (step > AUD_RATE_ONE) step = AUD_RATE_ONE;
+    if (queued > 2048u && step < AUD_RATE_ONE) {
+        uint32_t correction = queued - 2048u;
+        if (correction > 4096u) correction = 4096u;
+        if (correction > AUD_RATE_ONE - step) correction = AUD_RATE_ONE - step;
+        step += correction;
+    }
+    return step;
+}
+
 typedef struct {
     int16_t left, right;
     uint32_t until;

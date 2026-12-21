@@ -33,6 +33,15 @@ class LabTests(unittest.TestCase):
         self.assertEqual(dict(zip(table[::2],table[1::2]))[0x4d], 0xff)
         self.assertTrue(all(dict(zip(table[::2],table[1::2]))[15+(i<<4)] for i in range(8)))
 
+    def test_spu2_refill_telemetry(self):
+        result = lab.parse_log(
+            "[  1.0000] [snes-frame] f=120 rom-video=ntsc host-target=60 budget=4915200 cycles min/avg/max=1/2/3 slow=0 threshold=105% capacity=60.0 fps\n"
+            "[  1.0001] [ps2-audio-spu2] refills=187 started/paused=1/0\n")
+        self.assertEqual(result["audio_spu2"], [{
+            "refills": 187, "started": 1, "paused": 0, "frame": 120,
+            "wall_timestamp": 1.0001}])
+        self.assertEqual(lab.parse_log("")["audio_spu2"], [])
+
     def test_colors(self):
         self.assertEqual(lab.dominant(bytes([0,180,0])*640), "green")
         self.assertEqual(lab.dominant(bytes([0,0,180])*640), "blue")
