@@ -53,6 +53,216 @@ static Uint8 SNCPUSA1BusType(Uint32 uAddr, Bool bSA1Side)
 	return SNCPU_SA1_BUS_NONE;
 }
 
+#if defined(__mips__)
+/* Immutable ROM decoding is cached, never the shared I-RAM data. On a
+   slice boundary the scheduler has materialized all host accesses for
+   that slice. A pure BIT/conditional-branch loop may therefore execute
+   with a local bus clock and live I-RAM snapshot, with the *same* per-byte
+   penalties as the R5900 interpreter. No emulated time is dropped. */
+static Bool SNCPUSA1DecodeWordPollPair(SNCpuT *cpu, const Uint8 *code,
+                                    Uint32 pc, SNCPUSA1WordPollPair *pair)
+{
+    Uint32 addr,low;
+    if (code[0]!=0x2c) return FALSE;
+    switch (code[3]) {
+    case 0x10:case 0x30:case 0x50:case 0x70:case 0xd0:case 0xf0:break;
+    default:return FALSE;
+    }
+    addr=cpu->Regs.rDB|code[1]|((Uint32)code[2]<<8);
+    low=addr&0xffffu;
+    if (SNCPUSA1BusType(addr,TRUE)!=SNCPU_SA1_BUS_IRAM ||
+        !((low<0x7ffu)||(low>=0x3000u&&low<0x37ffu)) ||
+        cpu->Bank[addr>>SNCPU_BANK_SHIFT].uBankCycle!=SNCPU_CYCLE_FAST)
+        return FALSE;
+    pair->addr=low&0x7ffu;
+    pair->target=(pc&0xff0000u)|((pc+5+(Int8)code[4])&0xffffu);
+    pair->branch=code[3];pair->rel=code[4];
+    pair->mask=(code[3]==0x10||code[3]==0x30)?SNCPU_FLAG_N:
+               (code[3]==0x50||code[3]==0x70)?SNCPU_FLAG_V:SNCPU_FLAG_Z;
+    pair->want=(code[3]==0x30||code[3]==0x70||code[3]==0xf0)?pair->mask:0;
+    return TRUE;
+}
+
+static Int32 SNCPUSA1WordPollPhase(const SNCPUSA1WordPollCache *c, Uint32 pc)
+{
+    const Uint32 d=pc-c->start;
+    if (d==0) return 0;
+    if (d==3) return 1;
+    if (c->count==2 && d==5) return 2;
+    if (c->count==2 && d==8) return 3;
+    return -1;
+}
+
+static Bool SNCPUSA1WordPollTaken(Uint32 p, Uint8 op)
+{
+    const Uint32 mask=(op==0x10||op==0x30)?SNCPU_FLAG_N:
+                      (op==0x50||op==0x70)?SNCPU_FLAG_V:SNCPU_FLAG_Z;
+    return ((p&mask)!=0)==(op==0x30||op==0x70||op==0xf0);
+}
+
+/* Advance one bus byte at its original timestamp. Row values are native
+   master-clock units and conflict accounting charges one tick per 6 units. */
+static inline Uint32 SNCPUSA1WordPollByte(Uint32 clock,const Uint8 *row,
+                                       Uint32 dirty,Uint32 *conflict)
+{
+    const Uint32 penalty=clock<dirty?row[clock]:0;
+    *conflict+=penalty;
+    return clock+SNCPU_CYCLE_FAST+penalty;
+}
+
+Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
+{
+    Uint32 pc=cpu->Regs.rPC, p=cpu->Regs.rP, cycle, limit, elapsed, machine=0, conflict=0;
+    Uint32 flags[2], values[2], phasePc, bus=cpu->uOpenBus;
+    const Uint32 romEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
+    const Uint32 iramEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM];
+    const Uint8 *romRow=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+    const Uint8 *iramRow=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
+    const Int32 now=SNCPUGetCounter(cpu,SNCPU_COUNTER_LINE);
+    const SNCpuBankT *bank=&cpu->Bank[pc>>SNCPU_BANK_SHIFT];
+    Int32 phase;
+    if (cpu->Cycles<=0 || now<0 || cpu->Regs.rE || (p&SNCPU_FLAG_M) ||
+        cpu->uSignal || cpu->nAbortCycles || !g_SNCPU_SA1IRAM ||
+        !bank->pMem || bank->bRAM || bank->uBankCycle!=SNCPU_CYCLE_FAST)
+        return 0;
+    phase=SNCPUSA1WordPollPhase(c,pc);
+    if (phase<0 || c->mapping!=bank->pMem || c->db!=cpu->Regs.rDB) {
+        Uint32 back,page=pc&~((Uint32)SNCPU_BANK_MASK);
+        Uint8 op=bank->pMem[pc];
+        SNCPUSA1WordPollCache next = {0};
+        if (op!=0x2c && op!=0x10 && op!=0x30 && op!=0x50 &&
+            op!=0x70 && op!=0xd0 && op!=0xf0) return 0;
+        if (SNCPUSA1BusType(pc,TRUE)!=SNCPU_SA1_BUS_ROM) return 0;
+        for (back=0;back<=8 && back<=pc-page;++back) {
+            const Uint32 start=pc-back;
+            if (start-page>SNCPU_BANK_SIZE-5 || (start&0xffffu)>0xfffau)
+                continue;
+            const Uint8 *code=bank->pMem+start;
+            if (!SNCPUSA1DecodeWordPollPair(cpu,code,start,&next.pair[0])) continue;
+            next.count=0;
+            if (start-page<=SNCPU_BANK_SIZE-10 && (start&0xffffu)<=0xfff5u &&
+                SNCPUSA1DecodeWordPollPair(cpu,code+5,start+5,&next.pair[1]) &&
+                next.pair[1].target==start &&
+                (next.pair[0].target==start || next.pair[0].target>=start+10))
+                next.count=2;
+            else if (next.pair[0].target==start) next.count=1;
+            if (!next.count) continue;
+            next.start=start; next.mapping=bank->pMem; next.db=cpu->Regs.rDB;
+            phase=SNCPUSA1WordPollPhase(&next,pc);
+            if (phase>=0) { *c=next;break; }
+        }
+        if (back>8 || back>pc-page || phase<0) return 0;
+    }
+    cycle=(Uint32)now; limit=cycle+(Uint32)cpu->Cycles;
+    /* Most synchronous slices contain only one or two instructions. The
+       rows are zero outside their dirty ranges. With sufficient headroom
+       to include the final instruction's overshoot, use the exact row
+       directly and derive contention from elapsed minus base clocks. */
+    if (cpu->Cycles<=36 && cycle<=SNCPU_SA1_BUS_UNIT_MAX-128u) {
+        do {
+            const Uint32 i=(Uint32)phase>>1;
+            const SNCPUSA1WordPollPair *pair=&c->pair[i];
+            phasePc=c->start+(i?5u:0u);
+            if (!(phase&1)) {
+                const Uint32 addr=pair->addr;
+                const Uint32 value=g_SNCPU_SA1IRAM[addr]|((Uint32)g_SNCPU_SA1IRAM[addr+1]<<8);
+                cycle+=SNCPU_CYCLE_FAST+romRow[cycle];
+                cycle+=SNCPU_CYCLE_FAST+romRow[cycle];
+                cycle+=SNCPU_CYCLE_FAST+romRow[cycle];
+                cycle+=SNCPU_CYCLE_FAST+iramRow[cycle];
+                cycle+=SNCPU_CYCLE_FAST+iramRow[cycle];
+                machine+=5;bus=value>>8;
+                p=(p&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|
+                    (bus&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
+                    ((value&cpu->Regs.rA.w)?0:SNCPU_FLAG_Z);
+                pc=phasePc+3;
+                if (cycle>=limit) break;
+            }
+            cycle+=SNCPU_CYCLE_FAST+romRow[cycle];
+            cycle+=SNCPU_CYCLE_FAST+romRow[cycle];
+            machine+=2;bus=pair->rel;
+            if ((p&pair->mask)==pair->want) {
+                cycle+=SNCPU_CYCLE_FAST;++machine;pc=pair->target;
+            } else pc=phasePc+5;
+            if (pc==c->start) phase=0;
+            else if (c->count==2 && pc==c->start+5) phase=2;
+            else break;
+        } while (cycle<limit);
+        conflict=cycle-(Uint32)now-machine*SNCPU_CYCLE_FAST;
+        goto done;
+    }
+    /* Data is sampled only after admission, at every scheduler entry.
+       The host cannot write I-RAM while this cartridge CPU is running. */
+    for (Uint32 i=0;i<c->count;++i) {
+        const Uint32 addr=c->pair[i].addr;
+        values[i]=g_SNCPU_SA1IRAM[addr]|((Uint32)g_SNCPU_SA1IRAM[addr+1]<<8);
+        flags[i]=((values[i]>>8)&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
+                 ((values[i]&cpu->Regs.rA.w)?0:SNCPU_FLAG_Z);
+    }
+    while (cycle<limit && phase>=0) {
+        const Uint32 i=(Uint32)phase>>1;
+        const SNCPUSA1WordPollPair *pair=&c->pair[i];
+        phasePc=c->start+(i?5u:0u);
+        if (!(phase&1)) {
+            /* Uncontended full repetitions can be retired arithmetically.
+               The short contended prefix and final partial loop are
+               executed operation by operation at their exact clocks. */
+            if (!phase && cycle>=romEnd && cycle>=iramEnd) {
+                const Bool first=SNCPUSA1WordPollTaken(flags[0],c->pair[0].branch);
+                const Bool second=c->count==2 && SNCPUSA1WordPollTaken(flags[1],c->pair[1].branch);
+                const Uint32 ticks=first&&c->pair[0].target==c->start?8:
+                    (!first&&second&&c->pair[1].target==c->start?15:0);
+                if (ticks) {
+                    const Uint32 loops=(limit-cycle)/(ticks*SNCPU_CYCLE_FAST);
+                    if (loops) {
+                        const Uint32 last=ticks==8?0:1;
+                        machine+=ticks*loops;cycle+=ticks*loops*SNCPU_CYCLE_FAST;
+                        p=(p&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|flags[last];
+                        bus=c->pair[last].rel; pc=c->start;
+                        if (cycle>=limit) break;
+                    }
+                }
+            }
+            if (cycle>=romEnd) cycle+=3*SNCPU_CYCLE_FAST;
+            else {
+                cycle=SNCPUSA1WordPollByte(cycle,romRow,romEnd,&conflict);
+                cycle=SNCPUSA1WordPollByte(cycle,romRow,romEnd,&conflict);
+                cycle=SNCPUSA1WordPollByte(cycle,romRow,romEnd,&conflict);
+            }
+            if (cycle>=iramEnd) cycle+=2*SNCPU_CYCLE_FAST;
+            else {
+                cycle=SNCPUSA1WordPollByte(cycle,iramRow,iramEnd,&conflict);
+                cycle=SNCPUSA1WordPollByte(cycle,iramRow,iramEnd,&conflict);
+            }
+            machine+=5;bus=values[i]>>8;
+            p=(p&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|flags[i];
+            pc=phasePc+3; ++phase;
+            if (cycle>=limit) break;
+        }
+        if (cycle>=romEnd) cycle+=2*SNCPU_CYCLE_FAST;
+        else {
+            cycle=SNCPUSA1WordPollByte(cycle,romRow,romEnd,&conflict);
+            cycle=SNCPUSA1WordPollByte(cycle,romRow,romEnd,&conflict);
+        }
+        machine+=2; bus=pair->rel;
+        if (SNCPUSA1WordPollTaken(p,pair->branch)) {
+            cycle+=SNCPU_CYCLE_FAST;++machine;pc=pair->target;
+        } else pc=phasePc+5;
+        if (pc==c->start) phase=0;
+        else if (c->count==2 && pc==c->start+5) phase=2;
+        else break;
+    }
+done:
+    elapsed=cycle-(Uint32)now;
+    cpu->Cycles-=(Int32)elapsed;
+    cpu->uCpuCycleCount+=machine;
+    cpu->Regs.rPC=pc;cpu->Regs.rP=(Uint8)p;cpu->uOpenBus=(Uint8)bus;
+    if (p&SNCPU_FLAG_X) {cpu->Regs.rX.w&=0xff;cpu->Regs.rY.w&=0xff;}
+    g_SNCPU_SA1BusConflictTicks+=conflict/SNCPU_CYCLE_FAST;
+    return machine;
+}
+#endif
+
 // Mark a contiguous range with at most one read/modify/write per bitset word.
 static inline void SNCPUSA1BusMarkBits(Uint32 *pBits, Uint32 uFirst, Uint32 uLast)
 {

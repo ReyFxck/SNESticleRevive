@@ -230,6 +230,19 @@ extern "C" {
 #endif
 Int32 SNCPUExecute_ASM_SA1Special(SNCpuT *pCpu);
 Int32 SNCPUExecute_ASM_SA1NoROM(SNCpuT *pCpu);
+typedef struct {
+    Uint32 addr,target;
+    Uint8 branch,rel,mask,want;
+} SNCPUSA1WordPollPair;
+typedef struct {
+    const Uint8 *mapping;
+    Uint32 start,db;
+    Uint8 count;
+    SNCPUSA1WordPollPair pair[2];
+} SNCPUSA1WordPollCache;
+/* Execute a trap-free polling slice, including exact bus contention. */
+Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *pCpu, SNCPUSA1WordPollCache *cache);
+
 #ifdef __cplusplus
 }
 #endif

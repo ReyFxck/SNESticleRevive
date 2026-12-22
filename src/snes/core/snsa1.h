@@ -133,6 +133,8 @@ public:
 	Uint32 GetLastSliceCycles() const { return m_State.LastSliceCycles; }
 	Uint64 GetIdleFastForwardTicks() const { return m_uIdleFastForwardTicks; }
 	Uint64 GetIdleSleepSlices() const { return m_uIdleSleepSlices; }
+	Uint64 GetWordPollTicks() const { return m_uWordPollTicks; }
+	Uint64 GetWordPollSlices() const { return m_uWordPollSlices; }
 	Bool   IsIdlePollSleeping() const { return m_bIdlePollSleeping; }
 	// No autonomous event can wake the currently latched polling loop.
 	Bool CanDeferHostPoll() const;
@@ -200,10 +202,15 @@ private:
 	Uint32       m_uBWRAMMask; // derived, not serialized
 	Uint64       m_uIdleFastForwardTicks;
 	Uint64       m_uIdleSleepSlices;
+	Uint64       m_uWordPollTicks;
+	Uint64       m_uWordPollSlices;
 	Bool         m_bIdlePollSleeping;
 	Uint16       m_uIdlePollIRAM;
 	Uint8        m_uIdlePollValue;
 	Uint32       m_uIdlePollLoopPC;
+#if defined(__mips__)
+	SNCPUSA1WordPollCache m_WordPollCache; // derived ROM decode, not serialized
+#endif
 };
 
 #endif

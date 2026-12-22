@@ -48,10 +48,15 @@ SNSA1::SNSA1()
 	m_uBWRAMMask = 0xFFFFFFFFu;
 	m_uIdleFastForwardTicks = 0;
 	m_uIdleSleepSlices = 0;
+	m_uWordPollTicks = 0;
+	m_uWordPollSlices = 0;
 	m_bIdlePollSleeping = FALSE;
 	m_uIdlePollIRAM = 0;
 	m_uIdlePollValue = 0;
 	m_uIdlePollLoopPC = 0;
+#if defined(__mips__)
+	memset(&m_WordPollCache, 0, sizeof(m_WordPollCache));
+#endif
 	SNCPUNew(&m_Cpu);
 	m_Cpu.pUserData = this;
 	Reset(TRUE);
@@ -194,6 +199,8 @@ void SNSA1::Reset(Bool bHardReset)
 	m_State.Running = FALSE;
 	m_uIdleFastForwardTicks = 0;
 	m_uIdleSleepSlices = 0;
+	m_uWordPollTicks = 0;
+	m_uWordPollSlices = 0;
 	ClearIdlePollSleep();
 
 	ResetCPUContext();
@@ -1354,6 +1361,9 @@ void SNSA1::MapRomGroup(Uint32 uWhich, Uint8 uMap)
 
 void SNSA1::MapCpuMemory()
 {
+#if defined(__mips__)
+	memset(&m_WordPollCache, 0, sizeof(m_WordPollCache));
+#endif
 	ClearIdlePollSleep();
 	Uint32 i, uBank;
 
@@ -1566,7 +1576,17 @@ Bool SNSA1::ExecuteCpuFast()
 	   every tiny S-CPU/SA-1 synchronization slice is redundant and extremely
 	   expensive in games which exchange shared memory thousands of times per
 	   frame. */
-	SNCPUExecute_ASM_SA1Dispatch(&m_Cpu);
+	if (!m_State.DMARunning && !m_State.ArithmeticPending &&
+	    !m_State.NMIPending && !m_State.TimerMatch && !m_Cpu.uSignal)
+	{
+#if SNDBG_LOG
+		const Uint32 retired = SNCPUSA1ExecuteWordPoll(&m_Cpu, &m_WordPollCache);
+		if (retired) { m_uWordPollTicks += retired; ++m_uWordPollSlices; }
+#else
+		SNCPUSA1ExecuteWordPoll(&m_Cpu, &m_WordPollCache);
+#endif
+	}
+	if (m_Cpu.Cycles > 0) SNCPUExecute_ASM_SA1Dispatch(&m_Cpu);
 	/* Keep the I-RAM sidecar live between slices. The dedicated SA-1 R5900 entry selects
 	   those fast paths, so the host S-CPU cannot accidentally use them. The pointer/config is refreshed on every
 	   architectural mutation instead of per micro-slice. */

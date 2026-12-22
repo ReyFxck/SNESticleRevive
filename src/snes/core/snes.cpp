@@ -5092,6 +5092,9 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				DLog("[snes-cpu-poll-active] iram-reads=%u rom-wram-iterations=%u", (unsigned)g_SCPUPollIRAMExecuted, (unsigned)g_SCPUPollROM);
 				DLog("[snes-cpu-poll-word] reads=%u", (unsigned)g_SCPUPollWordReads);
 				DLog("[snes-sa1-bus] conflict-ticks=%u dropped-events=%u",(unsigned)SNCPUSA1BusGetConflictTicks(),(unsigned)SNCPUSA1BusGetDroppedEvents());
+				DLog("[snes-sa1-wordwait] retired-ticks=%llu slices=%llu",
+					(unsigned long long)m_SA1.GetWordPollTicks(),
+					(unsigned long long)m_SA1.GetWordPollSlices());
 				DLog("[snes-sa1-idle] fast-forward-ticks=%llu sleep-slices=%llu active=%u",
 					(unsigned long long)m_SA1.GetIdleFastForwardTicks(),
 					(unsigned long long)m_SA1.GetIdleSleepSlices(),

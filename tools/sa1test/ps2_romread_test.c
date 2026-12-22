@@ -29,6 +29,9 @@ static Uint8 fixture_e, fixture_signal;
 static Int32 fixture_line, fixture_event_base;
 static unsigned fixture_speed=SNCPU_CYCLE_FAST;
 static unsigned selector_clear,selector_busy,selector_after,selector_iram;
+static SNCPUSA1WordPollCache word_poll_cache;
+static unsigned word_values,word_admitted;
+static Uint64 word_retired;
 static Uint8 abort_read(SNCpuT *pCpu, Uint32 addr)
 {
     /* Exercise a callback changing the held execution budget. */
@@ -50,6 +53,10 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
     SNCPUSetBank(&cpu,0xC00000,sizeof(rom),rom,FALSE);
     if (fixture) {
         memset(iram,0x69,sizeof(iram));
+        if (word_values) {
+            iram[0x10]=0x12; iram[0x11]=(word_values&1)?0x80:0x00;
+            iram[0x12]=0x34; iram[0x13]=(word_values&2)?0x80:0x40;
+        }
         SNCPUSetBank(&cpu,0,sizeof(iram),iram,TRUE);
         SNCPUSetTrap(&cpu,0x2000,0x2000,abort_read,NULL);
         SNCPUSA1FastMemConfig(iram,0xFF,NULL,0,FALSE,0,0);
@@ -80,7 +87,11 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
     SNCPUAddCycles(&cpu,budget);
     cpu.Counter[SNCPU_COUNTER_LINE]+=fixture_line;
     cpu.bRunning=TRUE;
-    if (native==3) {
+    if (native==4) {
+        const Uint32 done=SNCPUSA1ExecuteWordPoll(&cpu,&word_poll_cache);
+        if (done) { ++word_admitted;word_retired+=done; }
+        if (cpu.Cycles>0) SNCPUExecute_ASM_SA1Dispatch(&cpu);
+    } else if (native==3) {
         const unsigned end=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
         if (SNCPUSA1CanOmitROMChecks(&cpu)) {
             ++selector_clear;
@@ -334,6 +345,65 @@ int main(void)
         }
     }
     fixture_line=fixture_event_base=0; fixture_speed=SNCPU_CYCLE_FAST;
+    /* Cached native BIT polling, arbitrary instruction phase, changing
+       shared words and both ROM/I-RAM contention histories. The reference
+       is the normal native backend rather than the portable timing model. */
+    static const Int32 pollbudgets[]={1,7,12,18,24,48,90,180,512,1364};
+    static const Uint8 pollflags[]={0x04,0x84,0x46};
+    static const Uint32 pollphase[]={0,3,5,8};
+    unsigned wordcases=0,wordfail=0;
+    for (unsigned type=0;type<3;++type)
+    for (unsigned mirror=0;mirror<2;++mirror) {
+        memset(&word_poll_cache,0,sizeof(word_poll_cache));
+        const Uint8 hi=mirror?0x30:0x00;
+        const Uint8 program[]={0x2c,0x10,hi,type==0?0x10:type==1?0x30:0xf0,
+            type==0?0xfb:0x05,0x2c,0x12,hi,type==2?0x70:0x30,0xf6,0xea,0xea};
+        memset(rom+0x8000,0xea,64);
+        memcpy(rom+0x8000,program,sizeof(program));
+        for (unsigned phase=0;phase<(type==0?2:4);++phase)
+        for (unsigned vals=0;vals<3;++vals)
+        for (unsigned shared=0;shared<3;++shared)
+        for (unsigned b=0;b<sizeof(pollbudgets)/sizeof(pollbudgets[0]);++b)
+        for (unsigned f=0;f<sizeof(pollflags);++f) {
+            word_values=vals+2; fixture_line=vals==0?0:vals==1?3:144;
+            const Uint32 pc=0xc08000+pollphase[phase];
+            const Result ref=execute(pc,pollflags[f],pollbudgets[b],shared,2,1);
+            const Result got=execute(pc,pollflags[f],pollbudgets[b],shared,4,1);
+            ++wordcases;
+            if (memcmp(&ref,&got,sizeof(ref)) && ++wordfail<=12)
+                report("SA1 WORD POLL FAIL type=%u mirror=%u phase=%u values=%u shared=%u budget=%d p=%02X pc=%06X/%06X cyc=%d/%d machine=%u/%u conflict=%u/%u\n",
+                    type,mirror,phase,vals,shared,pollbudgets[b],pollflags[f],
+                    ref.regs.rPC,got.regs.rPC,ref.cycles,got.cycles,ref.machine,got.machine,ref.conflicts,got.conflicts);
+        }
+    }
+    /* Guard the direct-row headroom at both ends of its boundary. Use
+       short budgets (including one full instruction's overshoot). */
+    {
+        const Uint8 edgeProgram[]={0x2c,0x10,0x00,0x10,0xfb,0xea};
+        const Int32 edgeClocks[]={SNCPU_SA1_BUS_UNIT_MAX-129,
+            SNCPU_SA1_BUS_UNIT_MAX-128,SNCPU_SA1_BUS_UNIT_MAX-127,
+            SNCPU_SA1_BUS_UNIT_MAX-1,SNCPU_SA1_BUS_UNIT_MAX};
+        memset(&word_poll_cache,0,sizeof(word_poll_cache));
+        memset(rom+0x8000,0xea,64);
+        memcpy(rom+0x8000,edgeProgram,sizeof(edgeProgram));
+        word_values=2; fixture_event_base=2000;
+        for (unsigned i=0;i<sizeof(edgeClocks)/sizeof(edgeClocks[0]);++i)
+        for (unsigned phase=0;phase<2;++phase)
+        for (unsigned b=0;b<5;++b) {
+            fixture_line=edgeClocks[i];
+            const Uint32 pc=0xc08000+pollphase[phase];
+            const Result ref=execute(pc,0x04,pollbudgets[b],1,2,1);
+            const Result got=execute(pc,0x04,pollbudgets[b],1,4,1);
+            ++wordcases;
+            if (memcmp(&ref,&got,sizeof(ref)) && ++wordfail<=12)
+                report("SA1 WORD POLL EDGE FAIL clock=%d phase=%u budget=%d\n",
+                       fixture_line,phase,pollbudgets[b]);
+        }
+    }
+    word_values=fixture_line=fixture_event_base=0;
+    report("SA1 word poll differential: %u cases, %u admitted, %llu retired, %u failures\n",
+           wordcases,word_admitted,(unsigned long long)word_retired,wordfail);
+    failures+=wordfail+(!word_admitted);
     if (!selector_clear || !selector_busy || !selector_after || !selector_iram) ++failures;
     report("SA1 selector coverage: clear=%u busy=%u post-row=%u IRAM-only=%u\n",
         selector_clear,selector_busy,selector_after,selector_iram);
