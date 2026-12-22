@@ -154,11 +154,13 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
         if (back>8 || back>pc-page || phase<0) return 0;
     }
     cycle=(Uint32)now; limit=cycle+(Uint32)cpu->Cycles;
-    /* Most synchronous slices contain only one or two instructions. The
-       rows are zero outside their dirty ranges. With sufficient headroom
-       to include the final instruction's overshoot, use the exact row
-       directly and derive contention from elapsed minus base clocks. */
-    if (cpu->Cycles<=36 && cycle<=SNCPU_SA1_BUS_UNIT_MAX-128u) {
+    /* Use the exact rows directly for short slices and a contended
+       prefix of longer slices. Rows are zero outside their dirty ranges.
+       Keep headroom for the worst final instruction overshoot; once a
+       longer slice has no pending contention, fold the remaining loop. */
+    const Bool shortSlice=cpu->Cycles<=36;
+    if ((shortSlice || cycle<romEnd || cycle<iramEnd) &&
+        limit<=SNCPU_SA1_BUS_UNIT_MAX-96u) {
         do {
             const Uint32 i=(Uint32)phase>>1;
             const SNCPUSA1WordPollPair *pair=&c->pair[i];
@@ -186,10 +188,12 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
             } else pc=phasePc+5;
             if (pc==c->start) phase=0;
             else if (c->count==2 && pc==c->start+5) phase=2;
-            else break;
+            else { phase=-1;break; }
+            if (!shortSlice && cycle>=romEnd && cycle>=iramEnd && cycle<limit) break;
         } while (cycle<limit);
         conflict=cycle-(Uint32)now-machine*SNCPU_CYCLE_FAST;
-        goto done;
+        if (shortSlice || phase<0 || cycle>=limit) goto done;
+        // Remaining clock range is clear. Use the full repetition fold.
     }
     /* Data is sampled only after admission, at every scheduler entry.
        The host cannot write I-RAM while this cartridge CPU is running. */

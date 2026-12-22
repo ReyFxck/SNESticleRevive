@@ -382,7 +382,9 @@ int main(void)
         const Uint8 edgeProgram[]={0x2c,0x10,0x00,0x10,0xfb,0xea};
         const Int32 edgeClocks[]={SNCPU_SA1_BUS_UNIT_MAX-129,
             SNCPU_SA1_BUS_UNIT_MAX-128,SNCPU_SA1_BUS_UNIT_MAX-127,
-            SNCPU_SA1_BUS_UNIT_MAX-1,SNCPU_SA1_BUS_UNIT_MAX};
+            SNCPU_SA1_BUS_UNIT_MAX-120,SNCPU_SA1_BUS_UNIT_MAX-119,
+            SNCPU_SA1_BUS_UNIT_MAX-97,SNCPU_SA1_BUS_UNIT_MAX-1,
+            SNCPU_SA1_BUS_UNIT_MAX};
         memset(&word_poll_cache,0,sizeof(word_poll_cache));
         memset(rom+0x8000,0xea,64);
         memcpy(rom+0x8000,edgeProgram,sizeof(edgeProgram));
