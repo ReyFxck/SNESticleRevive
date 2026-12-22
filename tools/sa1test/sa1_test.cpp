@@ -218,6 +218,48 @@ static Uint8 ReferenceHostBus(Uint32 addr)
     return 0;
 }
 
+// A whole ROM fetch can be packed only when no scheduler boundary lies
+// inside it. Compare the grouped and byte-by-byte occupancy across both
+// host speeds, odd/even clocks, and the end of the bus row.
+static void TestGroupedROMFetch()
+{
+    SNCpuT host;
+    SNCPUNew(&host);
+    SNCPUSA1BusSetHost(&host);
+    Uint8 reference[SNCPU_SA1_BUS_UNIT_MAX];
+    unsigned cases=0;
+    const Uint32 starts[]={0,1,2,3,31,32,97,1023,1337,1359,2018,2021,2047};
+    for (Uint32 start: starts)
+    for (Uint32 speed=6;speed<=8;speed+=2)
+    for (Uint32 bytes=1; bytes<=3; ++bytes) {
+        const Uint32 end=start+speed*bytes;
+        if (end>SNCPU_SA1_BUS_TICK_MAX*2u) continue;
+        Uint32 dirty=0;
+        for (unsigned grouped=0; grouped<2; ++grouped) {
+            SNCPUSA1BusBeginLine();
+            const Uint32 prefix=(SNCPU_SA1_BUS_ROM<<19)|(speed==6?1u<<16:0);
+            if (grouped)
+                SNCPUSA1BusAppendEvent(end,prefix|(bytes<<17));
+            else
+                for (Uint32 i=1;i<=bytes;++i)
+                    SNCPUSA1BusAppendEvent(start+i*speed,prefix|(1u<<17));
+            SNCPUSA1BusFinalize(end);
+            const Uint8 *row=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+            if (!grouped) {
+                memcpy(reference,row,sizeof(reference));
+                dirty=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
+            } else {
+                CHECK(!memcmp(reference,row,sizeof(reference)),"grouped ROM fetch occupancy");
+                CHECK(dirty==g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM],"grouped ROM row extent");
+            }
+        }
+        ++cases;
+    }
+    SNCPUSA1BusSetHost(NULL);
+    SNCPUDelete(&host);
+    printf("Grouped ROM fetch differential: %u cases PASS\n",cases);
+}
+
 static void TestPackedBusDifferential()
 {
     SNCpuT host, sa1;
@@ -1498,6 +1540,7 @@ int main(void)
 	TestResetReleaseAndScheduler();
 	TestSA1ControlFlowTiming();
 	TestSharedBusContention();
+	TestGroupedROMFetch();
 	TestPackedBusDifferential();
 	TestPremappedIRAMRecorder();
 	TestDeferredBusDifferential();

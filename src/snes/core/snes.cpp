@@ -2777,13 +2777,21 @@ Bool SnesSystem::TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
             SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc,0xad);
 #endif
             const Uint32 clock=(Uint32)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
-            SNCPUSA1BusAppendEvent(clock+speed,romPrefix|(1u<<17));
+            /* There is no synchronization between the three fetches.
+               Keep the old event granularity at the line/capacity boundary,
+               where a partially finalized instruction must remain visible. */
+            if (clock+3u*speed<=(Uint32)m_nGSULineLimit &&
+                g_SNCPU_SA1BusEventCount<=SNCPU_SA1_BUS_EVENT_MAX-3u) {
+                SNCPUSA1BusAppendEvent(clock+3u*speed,romPrefix|(3u<<17));
+            } else {
+                SNCPUSA1BusAppendEvent(clock+speed,romPrefix|(1u<<17));
 #if defined(__mips__)
-            SNCPUSA1BusAppendEvent(clock+3u*speed,romPrefix|(2u<<17));
+                SNCPUSA1BusAppendEvent(clock+3u*speed,romPrefix|(2u<<17));
 #else
-            SNCPUSA1BusAppendEvent(clock+2u*speed,romPrefix|(1u<<17));
-            SNCPUSA1BusAppendEvent(clock+3u*speed,romPrefix|(1u<<17));
+                SNCPUSA1BusAppendEvent(clock+2u*speed,romPrefix|(1u<<17));
+                SNCPUSA1BusAppendEvent(clock+3u*speed,romPrefix|(1u<<17));
 #endif
+            }
             m_Cpu.Cycles-=3*speed; m_Cpu.uCpuCycleCount+=3;
             m_Cpu.uOpenBus=code[2];
             Uint32 value=0;
@@ -2813,8 +2821,13 @@ Bool SnesSystem::TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
         SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc+3,code[3]);
 #endif
         const Uint32 clock=(Uint32)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
-        SNCPUSA1BusAppendEvent(clock+speed,romPrefix|(1u<<17));
-        SNCPUSA1BusAppendEvent(clock+2u*speed,romPrefix|(1u<<17));
+        if (clock+2u*speed<=(Uint32)m_nGSULineLimit &&
+            g_SNCPU_SA1BusEventCount<=SNCPU_SA1_BUS_EVENT_MAX-2u) {
+            SNCPUSA1BusAppendEvent(clock+2u*speed,romPrefix|(2u<<17));
+        } else {
+            SNCPUSA1BusAppendEvent(clock+speed,romPrefix|(1u<<17));
+            SNCPUSA1BusAppendEvent(clock+2u*speed,romPrefix|(1u<<17));
+        }
         const bool taken=((m_Cpu.Regs.rP&SNCPU_FLAG_Z)!=0)==wantZero;
         m_Cpu.Cycles-=2u*speed+(taken?SNCPU_CYCLE_FAST:0);
         m_Cpu.uCpuCycleCount+=2+(taken?1:0);

@@ -437,6 +437,28 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 				if (!p[18]) p[18]=SNCPU_CYCLE_FAST;
 				if ((uEnd&1) && !p[24]) p[24]=SNCPU_CYCLE_FAST;
 			}
+		} else if (uType==SNCPU_SA1_BUS_ROM && nBytes &&
+		           uEnd>=uSpeed*nBytes && uEnd<=2*SNCPU_SA1_BUS_TICK_MAX) {
+			/* Consecutive fetches at one speed are one continuous ROM
+			   occupation. Mark a full byte's three/four ticks per iteration
+			   rather than branching for every tick of a packed fetch. */
+			const Uint32 first=(uEnd-uSpeed*nBytes)>>1;
+			const Uint32 end=((uEnd-1)>>1)*SNCPU_CYCLE_FAST+1;
+			Uint8 *p=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM]+first*SNCPU_CYCLE_FAST;
+			if (end>g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM])
+				g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM]=end;
+			if (bFast) {
+				do {
+					p[0]=p[6]=p[12]=SNCPU_CYCLE_FAST;
+					p+=18;
+				} while (--nBytes);
+			} else {
+				do {
+					p[0]=p[6]=p[12]=p[18]=SNCPU_CYCLE_FAST;
+					p+=24;
+				} while (--nBytes);
+			}
+			if (uEnd&1) p[0]=SNCPU_CYCLE_FAST;
 		} else if (uType && uEnd) {
 			if (!nBytes) nBytes=1;
 			uDuration=uSpeed*nBytes; uStart=(uEnd>=uDuration)?uEnd-uDuration:0;
