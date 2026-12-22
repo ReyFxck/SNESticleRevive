@@ -43,7 +43,7 @@ jobs:
             elf: SNESticle-diag1-gsu-texture-ref.elf
           - variant: diag1-gsu-local-pc
             elf: SNESticle-diag1-gsu-local-pc.elf
-    # Each variant has its own runner and clean object directory.
+    # Each variant has an independent, content-validated incremental cache.
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -134,6 +134,15 @@ jobs:
           restore-keys: |
             snesticle-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-
 
+      - name: Restore incremental PS2 objects
+        id: objectcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/snesticle-objects/${{ matrix.variant }}
+          key: snesticle-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: |
+            snesticle-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-
+
       - name: Validate GSU native code emitter on host
         if: matrix.variant == 'diag1'
         run: bash tools/superfxtest/test_jit.sh
@@ -150,8 +159,25 @@ jobs:
           CI_VU0_SHADOW: ${{ vars.CI_VU0_SHADOW }}
         shell: bash
         run: |
+          export CI_OBJECT_CACHE_DIR="$HOME/.cache/snesticle-objects/${{ matrix.variant }}"
           ccache --zero-stats
           bash tools/ci/build-variant.sh "${{ matrix.variant }}"
+
+      - name: Prepare incremental object snapshot
+        id: object_snapshot
+        if: success() && steps.objectcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 tools/ci/object_cache.py save "build/ci-${{ matrix.variant }}" "$HOME/.cache/snesticle-objects/${{ matrix.variant }}"
+
+      - name: Save incremental PS2 objects
+        if: steps.object_snapshot.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/snesticle-objects/${{ matrix.variant }}
+          key: ${{ steps.objectcache.outputs.cache-primary-key }}
 
       - name: Collect native SuperFX and PPU assembly
         id: ee_report
@@ -208,6 +234,9 @@ jobs:
 
       - name: Verify GNU make parallelism and variant flag isolation
         run: python3 tools/ci/test_build_parallel.py
+
+      - name: Verify incremental cache invalidation
+        run: python3 tools/ci/test_object_cache.py
 
       - name: Verify HostFS URI and directory handling
         run: python3 tools/test_hostfs_saf.py

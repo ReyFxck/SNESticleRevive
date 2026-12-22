@@ -82,11 +82,18 @@ hires_carrier=0
 if [[ "$1" == diag1-hires ]]; then hires_carrier=1; fi
 vu0_shadow=0
 if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
+# Use exactly the same options to materialize the current compile-mode
+# stamp before restoring any objects and to run the actual build.
+build_args=(OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}"
+    SNES_DIAGNOSTICS="$diagnostics" SNES_CARRIER_NATIVE_HIRES="$hires_carrier" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0
+    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="$opt_level"
+    SNGSU_FETCH_RANGE="$range_setting" SNGSU_TEXTURE_KERNEL="$texture_setting" SNGSU_ROM_COPY_KERNEL="$copy_setting" SNGSU_EDGE_KERNEL="$edge_setting" SNGSU_JIT="$jit_setting" SNGSU_STRUCTURAL="$structural_setting" SNGSU_JIT_WIDE="${CI_GSU_JIT_WIDE:-1}" SNGSU_LOCAL_PC="$local_pc" SNGSU_LOCAL_PIPELINE="$local_pipeline" SNGSU_LOCAL_PREFIX="$local_prefix" SNGSU_JIT_ROM_REGION="$rom_region" SNGSU_JIT_SLICE_ONLY="$slice_only" SNGSU_JIT_COMPACT_DISPATCH="$compact_dispatch" SNGSU_JIT_DIRECT_TRACE="$direct_trace" SNGSU_JIT_CONDITIONAL_CHAIN="$conditional_chain" SNGSU_PLOT_SPANS="$plot_setting" SNGSU_MMI_STORE="$mmi_setting" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0)
+if [[ -n "${CI_OBJECT_CACHE_DIR:-}" ]]; then
+    make "${build_args[@]}" "$build_dir/.meta/compile-mode.txt"
+    python3 tools/ci/object_cache.py restore "$build_dir" "$CI_OBJECT_CACHE_DIR"
+fi
 make OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 build-begin
-make -j"$jobs" --output-sync=target OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}" strip \
-    SNES_DIAGNOSTICS="$diagnostics" SNES_CARRIER_NATIVE_HIRES="$hires_carrier" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0 \
-    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="$opt_level" \
-    SNGSU_FETCH_RANGE="$range_setting" SNGSU_TEXTURE_KERNEL="$texture_setting" SNGSU_ROM_COPY_KERNEL="$copy_setting" SNGSU_EDGE_KERNEL="$edge_setting" SNGSU_JIT="$jit_setting" SNGSU_STRUCTURAL="$structural_setting" SNGSU_JIT_WIDE="${CI_GSU_JIT_WIDE:-1}" SNGSU_LOCAL_PC="$local_pc" SNGSU_LOCAL_PIPELINE="$local_pipeline" SNGSU_LOCAL_PREFIX="$local_prefix" SNGSU_JIT_ROM_REGION="$rom_region" SNGSU_JIT_SLICE_ONLY="$slice_only" SNGSU_JIT_COMPACT_DISPATCH="$compact_dispatch" SNGSU_JIT_DIRECT_TRACE="$direct_trace" SNGSU_JIT_CONDITIONAL_CHAIN="$conditional_chain" SNGSU_PLOT_SPANS="$plot_setting" SNGSU_MMI_STORE="$mmi_setting" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0
+make -j"$jobs" --output-sync=target "${build_args[@]}" strip
 
 echo "[ci] compile/link/strip: $((SECONDS-start))s"
 make OBJ_DIR="$build_dir" COLOR=0 JOBS="$jobs" build-summary
