@@ -596,6 +596,38 @@ Uint32 SNCPURead16PlainTimed(SNCpuT *pCpu, Uint32 Addr)
     return lo | ((Uint32)_SNCPUPlainTimedRead8(pCpu, Addr + 1u) << 8);
 }
 
+/* Native S-CPU on an SA-1 cartridge: keep each shared byte at its
+   own bus timestamp, including when the first trap aborts or remaps the
+   CPU. The native caller flushes the recorder before entering this
+   helper and reloads it afterwards. Only the register spill is shared. */
+static __inline void _SNCPUHostTimedRecord(SNCpuT *pCpu, Uint32 addr, Uint32 speed)
+{
+    if (!g_SNCPU_SA1BusTrackEnabled || pCpu!=g_SNCPU_SA1BusHostCpu) return;
+    Uint32 type=g_SNCPU_SA1HostBusPage[(addr&0xffffffu)>>SNCPU_BANK_SHIFT];
+    if (type==SNCPU_SA1_BUS_MIX_HIGH)
+        type=((addr&0xf800u)==0x3000u)?SNCPU_SA1_BUS_IRAM:SNCPU_SA1_BUS_NONE;
+    if (type)
+        SNCPUSA1BusAppendEvent((Uint32)SNCPUGetCounter(pCpu,SNCPU_COUNTER_LINE),
+            (type<<19)|(1u<<17)|(speed<SNCPU_CYCLE_SLOW?(1u<<16):0));
+}
+static __inline Uint8 _SNCPUHostTimedRead8(SNCpuT *pCpu, Uint32 addr)
+{
+    SNCpuBankT *bank=&pCpu->Bank[addr>>SNCPU_BANK_SHIFT];
+    const Uint32 speed=bank->uBankCycle;
+    pCpu->Cycles-=speed;
+    ++pCpu->uCpuCycleCount;
+    _SNCPUHostTimedRecord(pCpu,addr,speed);
+    const Uint8 data=bank->pMem?bank->pMem[addr]:bank->pReadTrapFunc(pCpu,addr);
+    pCpu->uOpenBus=data;
+    return data;
+}
+
+Uint32 SNCPURead16HostTimed(SNCpuT *pCpu, Uint32 addr)
+{
+    const Uint32 lo=_SNCPUHostTimedRead8(pCpu,addr);
+    return lo|((Uint32)_SNCPUHostTimedRead8(pCpu,addr+1)<<8);
+}
+
 static __inline Bool _SNCPUCanUsePlainWord(SNCpuT *pCpu, Uint32 Addr)
 {
 #if SNESTICLE_ROMLAB
@@ -776,6 +808,25 @@ Uint32 SNCPUWrite16PlainTimed(SNCpuT *pCpu, Uint32 Addr, Uint32 Data)
     _SNCPUPlainTimedWrite8(pCpu, Addr, (Uint8)Data);
     _SNCPUPlainTimedWrite8(pCpu, Addr + 1u, (Uint8)(Data >> 8));
     return Data >> 8;
+}
+
+static __inline void _SNCPUHostTimedWrite8(SNCpuT *pCpu, Uint32 addr, Uint8 value)
+{
+    SNCpuBankT *bank=&pCpu->Bank[addr>>SNCPU_BANK_SHIFT];
+    const Uint32 speed=bank->uBankCycle;
+    pCpu->Cycles-=speed;
+    ++pCpu->uCpuCycleCount;
+    pCpu->uOpenBus=value;
+    _SNCPUHostTimedRecord(pCpu,addr,speed);
+    if (bank->bRAM) bank->pMem[addr]=value;
+    else bank->pWriteTrapFunc(pCpu,addr,value);
+}
+
+Uint32 SNCPUWrite16HostTimed(SNCpuT *pCpu, Uint32 addr, Uint32 value)
+{
+    _SNCPUHostTimedWrite8(pCpu,addr,(Uint8)value);
+    _SNCPUHostTimedWrite8(pCpu,addr+1,(Uint8)(value>>8));
+    return value>>8;
 }
 
 static void  _SNCPUWrite16(SNCpuT *pCpu, Uint32 Addr, Uint16 Data)

@@ -16,6 +16,8 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu);
    independent timings, open bus and map lookup. Write returns the high byte. */
 Uint32 SNCPURead16PlainTimed(SNCpuT *pCpu, Uint32 Addr);
 Uint32 SNCPUWrite16PlainTimed(SNCpuT *pCpu, Uint32 Addr, Uint32 Data);
+Uint32 SNCPURead16HostTimed(SNCpuT *pCpu, Uint32 Addr);
+Uint32 SNCPUWrite16HostTimed(SNCpuT *pCpu, Uint32 Addr, Uint32 Data);
 #if SNDBG_LOG
 extern Uint32 g_SNCPUPlainWordReads, g_SNCPUPlainWordWrites;
 #endif

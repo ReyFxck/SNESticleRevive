@@ -554,6 +554,8 @@ static int RunCommand(const Options &options)
     // Opt in to the SA-1 ROM/private-WRAM span alone for replay differential.
     const char *sa1RomPoll=getenv("ROMLAB_SA1_ROM_POLL");
     g_RomLabSA1ROMPollOnly=sa1RomPoll && strcmp(sa1RomPoll,"1")==0;
+    const char *sa1Poll=getenv("ROMLAB_SA1_POLL");
+    g_RomLabSCPUPollFastPath=sa1Poll && strcmp(sa1Poll,"1")==0;
 
     std::string error;
     SnesRom rom;
@@ -2611,6 +2613,59 @@ static bool CheckActiveSCPUPollDifferential()
     puts("Active I-RAM polling differential: PASS"); return true;
 }
 
+static bool CheckWordSCPUPollDifferential()
+{
+    // Synthetic status and I-RAM waits in 16-bit accumulator mode.
+    // Exercise low-bank mirrors, each branch phase and a changing watched
+    // byte, with an optional IRQ while the host performs a trapped word.
+    const Uint8 worker[]={0x18,0xfb,0xa9,0xff,0x8d,0x2a,0x22,0xc2,0x10,
+        0xa2,0xff,0x7f,0xca,0xd0,0xfd,0xa9,0x80,0x85,0x11,0xa9,0x81,
+        0x8d,0x09,0x22,0xdb};
+    const Uint8 single[]={0x2c,0x10,0x30,0x10,0xfb,0x80,0xfe};
+    const Uint8 pair[]={0x2c,0x00,0x23,0xf0,0xfb,0x2c,0x10,0x30,0x10,0xf6,0x80,0xfe};
+    const Uint8 exitPair[]={0x2c,0x10,0x30,0x30,0x07,0x2c,0x00,0x23,0xf0,0xf6,0x80,0xfe,0x80,0xfe};
+    for (unsigned fixture=0;fixture<12;++fixture) {
+        std::unique_ptr<SnesStateT> states[2];
+        Uint32 machine[2]; Uint8 bus[2];
+        for (unsigned fast=0;fast<2;++fast) {
+            auto image=BuildSelfTestRom();
+            auto *header=(SNRomInfoT *)&image[0x7fc0];
+            header->RomMakeup=0x23; header->RomType=0x35; header->SRAMSize=3;
+            memcpy(image.data(),worker,sizeof(worker));
+            const Uint8 irq[]={0x48,0xe2,0x20,0xa9,0x80,0x8d,0x02,0x22,0xc2,0x20,0x68,0x40};
+            memcpy(image.data()+0x100,irq,sizeof(irq)); image[0x7fee]=0;image[0x7fef]=0x81;
+            CMemFileIO file;file.Open(image.data(),(Uint32)image.size());
+            SnesRom rom;
+            if (rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE || rom.m_eMapping!=SNROM_MAPPING_SA1) return false;
+            SnesSystem sys;sys.SetSnesRom(&rom);sys.Reset();
+            SNCpuT *cpu=sys.GetCpu();
+            SNCPUWrite8(cpu,0x002203,0); SNCPUWrite8(cpu,0x002204,0x80); SNCPUWrite8(cpu,0x002200,0);
+            if (fixture>=9) SNCPUWrite8(cpu,0x002201,0x80);
+            const unsigned kind=fixture%3;
+            const Uint8 *code=kind==0?single:(kind==1?pair:exitPair);
+            const unsigned len=kind==0?sizeof(single):(kind==1?sizeof(pair):sizeof(exitPair));
+            const Uint32 pc=fixture<3?0x7e1000:(fixture<6?0x001000:0x801000);
+            for (unsigned j=0;j<len;++j) SNCPUWrite8(cpu,0x7e1000+j,code[j]);
+            cpu->Regs.rPC=pc+(fixture>=6?3:0); cpu->Regs.rE=0;
+            cpu->Regs.rP=SNCPU_FLAG_X|SNCPU_FLAG_Z|(fixture<9?SNCPU_FLAG_I:0);
+            cpu->Regs.rA.w=0x000f; cpu->Regs.rDB=0;cpu->Regs.rDP=0;cpu->uSignal=0;
+            Emu::SysInputT input={};
+            for (size_t j=1;j<EMUSYS_DEVICE_NUM;++j) input.uPad[j]=EMUSYS_DEVICE_DISCONNECTED;
+            g_RomLabSCPUPollFastPath=(Bool)fast;g_RomLabSCPUPollExecuted=0;
+            for (unsigned f=0;f<3;++f) sys.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
+            if (fast && g_RomLabSCPUPollExecuted<100) {
+                fprintf(stderr,"word poll no admission %u: %llu\n",fixture,(unsigned long long)g_RomLabSCPUPollExecuted);return false;}
+            states[fast].reset(new SnesStateT);sys.SaveState(states[fast].get());
+            machine[fast]=cpu->uCpuCycleCount;bus[fast]=cpu->uOpenBus;
+        }
+        g_RomLabSCPUPollFastPath=FALSE;
+        if (memcmp(states[0].get(),states[1].get(),sizeof(SnesStateT)) ||
+            machine[0]!=machine[1] || bus[0]!=bus[1]) {
+            fprintf(stderr,"word poll mismatch %u, machine %u/%u bus %02x/%02x\n",fixture,machine[0],machine[1],bus[0],bus[1]);return false;}
+    }
+    puts("16-bit active S-CPU polling differential: PASS (12 fixtures)"); return true;
+}
+
 static bool CheckSufamiAndPeripherals()
 {
     using namespace SNSufami;
@@ -2718,7 +2773,7 @@ static int SelfTestCommand()
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;
-    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckSA1ROMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
+    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckSA1ROMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckWordSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
     if (!CheckMappedVRAMDMA()) return 1;

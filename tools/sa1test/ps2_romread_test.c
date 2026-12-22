@@ -115,18 +115,33 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
    ROM, private WRAM and mixed I-RAM pages exercise all recorder outcomes. */
 typedef struct {
     Result result;
-    Uint32 count, dropped, callback_count, events[SNCPU_SA1_BUS_EVENT_MAX];
+    Uint32 count, dropped, callback_count, callback_hash, events[SNCPU_SA1_BUS_EVENT_MAX];
+    Uint8 mirror_end[4];
 } HostResult;
 static Uint8 hostram[0x2000], mixedram[0x2000];
 static const Uint8 *host_program;
-static unsigned callback_count;
+static unsigned callback_count, callback_hash, callback_remap;
 static Uint8 host_abort_read(SNCpuT *pCpu, Uint32 addr)
 {
     /* Check visibility at callback entry, then mutate the recorder before
        the interpreter reloads its private count. */
     callback_count=g_SNCPU_SA1BusEventCount;
+    callback_hash=callback_hash*16777619u ^ (addr+((Uint32)pCpu->uOpenBus<<24));
+    callback_hash=callback_hash*16777619u ^ (Uint32)SNCPUGetCounter(pCpu,SNCPU_COUNTER_LINE);
     SNCPUSA1BusRecord(pCpu,0xC10000,8,1);
+    if (callback_remap) {
+        // The high byte must resolve the new page and access speed even
+        // when the low byte already aborted the active dispatch.
+        SNCPUSetBank(pCpu,0x2000,sizeof(mixedram),mixedram,TRUE);
+        SNCPUSetMemSpeed(pCpu,0x2000,sizeof(mixedram),SNCPU_CYCLE_FAST);
+        callback_remap=0;
+    }
     return abort_read(pCpu,addr);
+}
+static void host_abort_write(SNCpuT *pCpu, Uint32 addr, Uint8 data)
+{
+    (void)host_abort_read(pCpu,addr);
+    callback_hash=callback_hash*16777619u ^ data;
 }
 static HostResult execute_host(Uint32 pc, Uint8 flags, Int32 budget,
                                unsigned speed, int variant, int trap)
@@ -136,7 +151,7 @@ static HostResult execute_host(Uint32 pc, Uint8 flags, Int32 budget,
     SNCPUNew(&cpu);
     memset(hostram,0xEA,sizeof(hostram));
     memset(mixedram,0xEA,sizeof(mixedram));
-    callback_count=0;
+    callback_count=callback_hash=0; callback_remap=trap==2;
     if ((pc>>16)==0 && pc>=0x2000 && pc<0x4000 && host_program) {
         for (unsigned i=0;i<8 && (pc&0x1fff)+i<0x2000;++i)
             mixedram[(pc&0x1fff)+i]=host_program[i];
@@ -147,7 +162,7 @@ static HostResult execute_host(Uint32 pc, Uint8 flags, Int32 budget,
     SNCPUSetBank(&cpu,0,sizeof(hostram),hostram,TRUE);
     SNCPUSetBank(&cpu,0x7E0000,sizeof(hostram),hostram,TRUE);
     if (trap)
-        SNCPUSetTrap(&cpu,0x2000,0x2000,host_abort_read,NULL);
+        SNCPUSetTrap(&cpu,0x2000,0x2000,host_abort_read,host_abort_write);
     else
         SNCPUSetBank(&cpu,0x2000,sizeof(mixedram),mixedram,TRUE);
     SNCPUSetMemSpeed(&cpu,0,SNCPU_MEM_SIZE,speed);
@@ -176,8 +191,10 @@ static HostResult execute_host(Uint32 pc, Uint8 flags, Int32 budget,
     out.result.bus=cpu.uOpenBus;
     out.result.signal=cpu.uSignal;
     memcpy(out.result.memory,mixedram+0x1000,sizeof(out.result.memory));
+    memcpy(out.mirror_end,mixedram+0x17fc,sizeof(out.mirror_end));
     out.count=g_SNCPU_SA1BusEventCount;
     out.callback_count=callback_count;
+    out.callback_hash=callback_hash;
     out.dropped=SNCPUSA1BusGetDroppedEvents();
     memcpy(out.events,g_SNCPU_SA1BusEventInfo,out.count*sizeof(Uint32));
     SNCPUSA1BusSetHost(NULL);
@@ -331,14 +348,16 @@ int main(void)
         {0xA9,0x49,0x01,0x69,0x99,0x00,0xEA,0xEA},
         {0xF0,0x02,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA},
         {0xAD,0x00,0x20,0xEA,0xEA,0xEA,0xEA,0xEA},
-        {0xAD,0xFF,0x37,0xEA,0xEA,0xEA,0xEA,0xEA}
+        {0xAD,0xFF,0x37,0xEA,0xEA,0xEA,0xEA,0xEA},
+        {0x8D,0xFE,0x37,0xEA,0xEA,0xEA,0xEA,0xEA},
+        {0x2C,0x00,0x30,0xD0,0xFB,0xEA,0xEA,0xEA}
     };
     for (unsigned f=0; f<sizeof(hostops)/sizeof(hostops[0]); ++f)
     for (unsigned p=0; p<sizeof(hostpcs)/sizeof(hostpcs[0]); ++p)
     for (unsigned b=0; b<sizeof(hostbudgets)/sizeof(hostbudgets[0]); ++b)
     for (unsigned w=0; w<3; ++w)
     for (unsigned speed=6; speed<=8; speed+=2)
-    for (unsigned trap=0; trap<2; ++trap) {
+    for (unsigned trap=0; trap<3; ++trap) {
         memset(rom,0xEA,sizeof(rom));
         const Uint32 pc=hostpcs[p];
         if (trap && pc>=0x2000 && pc<0x4000) continue;

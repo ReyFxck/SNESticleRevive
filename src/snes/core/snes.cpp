@@ -109,7 +109,7 @@ static Uint32 g_SA1SyncCalls = 0, g_SA1SyncNoAdvance = 0, g_SA1SyncSamples = 0;
 static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
 static Uint32 g_WRAMPollSkipped = 0, g_HVBJOYPollSkipped = 0;
 static Uint32 g_CPUBlockMoveBytes = 0, g_CPUAPUPollReads = 0;
-static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0, g_SCPUPollROM = 0;
+static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0, g_SCPUPollWordReads = 0, g_SCPUPollROM = 0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
 static Uint32 g_DbgGSURomMapped = 0, g_DbgGSURomRevoked = 0;
@@ -451,7 +451,7 @@ static void SnesDbgResetWindow(void)
 	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
 	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
-	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = g_SCPUPollROM = 0;
+	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = g_SCPUPollWordReads = g_SCPUPollROM = 0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
     memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
     memset(g_DbgGSUSyncTicks, 0, sizeof(g_DbgGSUSyncTicks));
@@ -2730,6 +2730,120 @@ Bool SnesSystem::TryFastForwardSA1ROMPoll(Uint32 pc, const SNCpuBankT &bank)
     return TRUE;
 }
 
+// Native-mode BIT absolute polling of the shared status / I-RAM bus.
+// Retire every read and branch at its original timestamp. Two adjacent
+// tests may share a backward edge; no game identity or fixed PC is used.
+Bool SnesSystem::TryExecuteSCPUWordPoll(Uint32 pc, const SNCpuBankT &bank)
+{
+    if (m_Cpu.Regs.rE || (m_Cpu.Regs.rP & SNCPU_FLAG_M) ||
+        !bank.bRAM || !bank.pMem || bank.uBankCycle != SNCPU_CYCLE_SLOW)
+        return FALSE;
+    const Uint8 op=bank.pMem[pc];
+    if (op!=0x2c && op!=0xf0 && op!=0xd0 && op!=0x10 && op!=0x30 &&
+        op!=0x50 && op!=0x70) return FALSE;
+    // Verify private WRAM, including low-bank mirrors. All admitted bytes
+    // are immutable during the loop: SA-1 cannot write S-CPU WRAM.
+    const Uint32 page=pc & ~((Uint32)SNCPU_BANK_MASK);
+    struct Pair { Uint32 pc,addr,target,prefix; Uint8 branch,rel,hi,speed; Bool iram; };
+    Pair pairs[2]={};
+    unsigned count=0, phase=0;
+    auto decode=[&](Uint32 start,Pair &p)->bool {
+        if (start<page || start-page>SNCPU_BANK_SIZE-5 ||
+            (start&0xffffu)>0xfffau) return false;
+        const Uint8 *code=bank.pMem+start;
+        if ((uintptr_t)code-(uintptr_t)m_Ram>sizeof(m_Ram)-5u ||
+            code[0]!=0x2c) return false;
+        switch(code[3]) { case 0x10:case 0x30:case 0x50:case 0x70:
+            case 0xd0:case 0xf0: break; default:return false; }
+        const Uint32 addr=m_Cpu.Regs.rDB|code[1]|((Uint32)code[2]<<8);
+        if (addr>0xffffffu || (addr&0x400000u)) return false;
+        const Uint16 low=(Uint16)addr;
+        const Bool iram=low>=0x3000u && low<0x37ffu;
+        if (!iram && low!=0x2300u) return false;
+        const SNCpuBankT &io=m_Cpu.Bank[addr>>SNCPU_BANK_SHIFT];
+        if (io.pMem || io.pReadTrapFunc!=Read2000) return false;
+        const Uint8 tag=g_SNCPU_SA1HostBusPage[addr>>SNCPU_BANK_SHIFT];
+        if (!g_SNCPU_SA1BusTrackEnabled || g_SNCPU_SA1BusHostCpu!=&m_Cpu ||
+            (iram && tag!=SNCPU_SA1_BUS_IRAM && tag!=SNCPU_SA1_BUS_MIX_HIGH) ||
+            (!iram && tag!=SNCPU_SA1_BUS_NONE && tag!=SNCPU_SA1_BUS_MIX_HIGH))
+            return false;
+        p.pc=start; p.addr=addr; p.target=(start&0xff0000u)|
+            ((start+5+(Int8)code[4])&0xffffu);
+        p.branch=code[3]; p.rel=code[4]; p.hi=code[2]; p.speed=io.uBankCycle; p.iram=iram;
+        p.prefix=(SNCPU_SA1_BUS_IRAM<<19)|(1u<<17)|
+            (p.speed<SNCPU_CYCLE_SLOW?(1u<<16):0);
+        return true;
+    };
+    for (unsigned back=0; back<=8 && back<=pc-page; ++back) {
+        const Uint32 start=pc-back;
+        if (!decode(start,pairs[0])) continue;
+        if (decode(start+5,pairs[1]) &&
+            (pairs[0].target==start || pairs[0].target>=start+10) &&
+            pairs[1].target==start) count=2;
+        else if (pairs[0].target==start) count=1;
+        else continue;
+        for (phase=0;phase<count;++phase)
+            if (pc==pairs[phase].pc || pc==pairs[phase].pc+3) break;
+        if (phase<count) break;
+        count=0;
+    }
+    if (!count) return FALSE;
+    m_Cpu.nAbortCycles=0;
+    m_Cpu.bRunning=TRUE;
+    while (m_Cpu.Cycles>0 && !m_Cpu.uSignal && !m_bLineIRQReschedule) {
+        const Pair &p=pairs[phase];
+        if (pc==p.pc) {
+#if SNESTICLE_ROMLAB
+            SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc,0x2c);
+#endif
+            m_Cpu.Cycles-=3*bank.uBankCycle;
+            m_Cpu.uCpuCycleCount+=3;
+            m_Cpu.uOpenBus=p.hi;
+            Uint32 value=0;
+            // The second byte occurs even if byte one requests dispatch
+            // exit (IRQ); the held abort budget remains in the clock.
+            for (unsigned byte=0;byte<2;++byte) {
+                m_Cpu.Cycles-=p.speed; ++m_Cpu.uCpuCycleCount;
+                const Int32 clock=SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
+                if (p.iram) SNCPUSA1BusAppendEvent((Uint32)clock,p.prefix);
+                SyncSA1To(clock);
+#if SNDBG_LOG
+                ++g_DbgChipReads[SNDBG_CHIP_SA1];
+                ++g_SCPUPollWordReads;
+                if (p.iram) ++g_SCPUPollIRAMExecuted;
+#endif
+#if SNESTICLE_ROMLAB
+                ++g_RomLabSCPUPollExecuted;
+#endif
+                const Uint8 data=p.iram ? m_SA1.ReadIRAM((Uint16)(p.addr+byte)):
+                    m_SA1.ReadSCPURegister((Uint16)(p.addr+byte),m_Cpu.uOpenBus);
+                m_Cpu.uOpenBus=data; value|=(Uint32)data<<(byte*8);
+            }
+            m_Cpu.Regs.rP=(m_Cpu.Regs.rP&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z)) |
+                ((value>>8)&(SNCPU_FLAG_N|SNCPU_FLAG_V)) |
+                ((m_Cpu.Regs.rA.w&value)?0:SNCPU_FLAG_Z);
+            pc+=3;
+            if (m_Cpu.Cycles<=0 || m_Cpu.uSignal || m_bLineIRQReschedule) break;
+        }
+#if SNESTICLE_ROMLAB
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc,p.branch);
+#endif
+        const Uint8 mask=(p.branch==0xf0 || p.branch==0xd0)?SNCPU_FLAG_Z:
+            ((p.branch==0x10 || p.branch==0x30)?SNCPU_FLAG_N:SNCPU_FLAG_V);
+        const Bool want=p.branch==0xf0 || p.branch==0x30 || p.branch==0x70;
+        const Bool taken=((m_Cpu.Regs.rP&mask)!=0)==want;
+        m_Cpu.Cycles-=2*bank.uBankCycle+(taken?SNCPU_CYCLE_FAST:0);
+        m_Cpu.uCpuCycleCount+=2+(taken?1:0);
+        m_Cpu.uOpenBus=p.rel; pc=taken?p.target:p.pc+5;
+        if (pc==pairs[0].pc) phase=0;
+        else if (count==2 && pc==pairs[1].pc) phase=1;
+        else break;
+    }
+    m_Cpu.Regs.rPC=pc; m_Cpu.bRunning=FALSE;
+    if (m_Cpu.nAbortCycles) { m_Cpu.Cycles+=m_Cpu.nAbortCycles; m_Cpu.nAbortCycles=0; }
+    return TRUE;
+}
+
 // Skip only complete, side-effect-free iterations of two known polling
 // instruction shapes in private WRAM. Measure one real iteration in the
 // selected backend, and leave the last iteration to normal execution.
@@ -2743,13 +2857,19 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 #endif
 	if (!m_bSA1 || m_Cpu.Cycles < 160 || m_Cpu.uSignal ||
 	    m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_Cpu.Regs.rE ||
-	    !(m_Cpu.Regs.rP & SNCPU_FLAG_M) || m_bLineIRQReschedule)
+	    m_bLineIRQReschedule)
 		return FALSE;
 	const Int32 clock = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
 	if (clock < 0 || clock + m_Cpu.Cycles > SNES_CYCLESPERLINE)
 		return FALSE;
 	Uint32 pc = m_Cpu.Regs.rPC & 0xFFFFFFu;
 	const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
+    if (!(m_Cpu.Regs.rP & SNCPU_FLAG_M)) {
+#if SNESTICLE_ROMLAB
+        if (!g_RomLabSCPUPollFastPath) return FALSE;
+#endif
+        return TryExecuteSCPUWordPoll(pc,bank);
+    }
 	if (bank.pMem && !bank.bRAM)
 		return TryFastForwardSA1ROMPoll(pc, bank);
 #if SNESTICLE_ROMLAB
@@ -4970,6 +5090,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				DLog("[snes-cpu-poll] iterations vblank/iram=%u/%u",
 				     (unsigned)g_SCPUPollVBlank, (unsigned)g_SCPUPollIRAM);
 				DLog("[snes-cpu-poll-active] iram-reads=%u rom-wram-iterations=%u", (unsigned)g_SCPUPollIRAMExecuted, (unsigned)g_SCPUPollROM);
+				DLog("[snes-cpu-poll-word] reads=%u", (unsigned)g_SCPUPollWordReads);
 				DLog("[snes-sa1-bus] conflict-ticks=%u dropped-events=%u",(unsigned)SNCPUSA1BusGetConflictTicks(),(unsigned)SNCPUSA1BusGetDroppedEvents());
 				DLog("[snes-sa1-idle] fast-forward-ticks=%llu sleep-slices=%llu active=%u",
 					(unsigned long long)m_SA1.GetIdleFastForwardTicks(),

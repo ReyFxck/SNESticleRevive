@@ -85,7 +85,7 @@
 #define SP_SA1IramEnd 0x84(sp)
 #define SP_SA1PCType  0x88(sp)
 #define SP_WrapAddr   0x8C(sp) /* survives nested read trap spills */
-#if defined(SNCPU_ASM_VARIANT_HOST)
+#if defined(SNCPU_ASM_VARIANT_HOST) || defined(SNCPU_ASM_VARIANT_SA1)
 #define SNCPU_STACK_SIZE 0xA0
 #define SP_HostGP 0x90(sp)
 #else
@@ -358,9 +358,8 @@
    change the abort budget, so refresh after restoring the architecture. */
 #if defined(SNCPU_ASM_VARIANT_SA1)
 #define SNCPU_SA1_ACCESS_CLOCK(_end,...) \
-		lw t0,SP_SA1ClockBase ;\
 		lw t1,_end ;\
-		subu t0,t0,R_Cycles ;\
+		subu t0,gp,R_Cycles ;\
 		__VA_ARGS__
 #else
 #define SNCPU_SA1_ACCESS_CLOCK(_end,...) \
@@ -1006,7 +1005,15 @@
 		sw		R_CpuCycle,SNCPU_uCpuCycleCount ; \
 		sw		R_Cycles, SNCPU_Cycles
 
-#if defined(SNCPU_ASM_VARIANT_SA1) || defined(SNCPU_ASM_VARIANT_HOST)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+/* The dedicated interpreter owns gp between C calls. Keep the invariant
+   line-clock origin in a register, instead of reloading a stack slot at
+   every shared access. Restore the ABI gp at all C-call boundaries. */
+#define SNCPU_SA1_REFRESH_CLOCK() \
+		lw gp,SNCPU_Counter2 ;\
+		lw t1,SNCPU_nAbortCycles ;\
+		subu gp,gp,t1
+#elif defined(SNCPU_ASM_VARIANT_HOST)
 #define SNCPU_SA1_REFRESH_CLOCK() \
 		lw t0,SNCPU_Counter2 ;\
 		lw t1,SNCPU_nAbortCycles ;\
@@ -1027,7 +1034,10 @@
 		lw		R_CpuCycle,SNCPU_uCpuCycleCount ; \
 		lw		R_Cycles,SNCPU_Cycles
 
-#if !defined(SNCPU_ASM_VARIANT_HOST)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+#define SNCPU_HOST_FLUSH_EVENTS() ld gp,SP_HostGP
+#define SNCPU_HOST_RELOAD_EVENTS()
+#elif !defined(SNCPU_ASM_VARIANT_HOST)
 #define SNCPU_HOST_FLUSH_EVENTS()
 #define SNCPU_HOST_RELOAD_EVENTS()
 #endif
@@ -1378,15 +1388,20 @@ _SNCPU_Write16_Slow:
         jr		ra					// return
         nop
 
-#if defined(SNCPU_ASM_VARIANT_PLAIN)
+#if defined(SNCPU_ASM_VARIANT_PLAIN) || defined(SNCPU_ASM_VARIANT_HOST)
 /* Both bytes remain separate bus transactions. Avoid a second complete
-   spill/restore between the C callbacks; SA-1 retains its precise ASM path. */
+   spill/restore between the C callbacks; the cartridge CPU itself retains
+   its precise ASM path. */
 _SNCPU_Write16PlainTrap:
         sw      ra,SP_RA0
         SNCPU_SAVEREGSTATE()
         move    a0,R_pCpu
         move    a1,R_Addr
+#if defined(SNCPU_ASM_VARIANT_HOST)
+        jal     SNCPUWrite16HostTimed
+#else
         jal     SNCPUWrite16PlainTimed
+#endif
         move    a2,R_Data
         move    R_Data,v0
         lw      ra,SP_RA0
@@ -1418,7 +1433,7 @@ _SNCPU_Write16_Fast:
         lh		t2,SNCPU_uBankCycle(t0)					// t2 = bank cycle count | (bRAM << 8)
         lw		t1,SNCPU_pMem(t0)						// t1 = bank addr
 
-#if defined(SNCPU_ASM_VARIANT_PLAIN)
+#if defined(SNCPU_ASM_VARIANT_PLAIN) || defined(SNCPU_ASM_VARIANT_HOST)
         bgez    t2,_SNCPU_Write16PlainTrap
 #else
         bgez	t2,_SNCPU_Write16_Slow					// if !RAM goto write trap
@@ -1794,12 +1809,16 @@ _SNCPU_Read16_Slow:
         jr		ra					// return
         addiu	R_Addr,R_Addr,-1
 
-#if defined(SNCPU_ASM_VARIANT_PLAIN)
+#if defined(SNCPU_ASM_VARIANT_PLAIN) || defined(SNCPU_ASM_VARIANT_HOST)
 _SNCPU_Read16PlainTrap:
         sw      ra,SP_RA0
         SNCPU_SAVEREGSTATE()
         move    a0,R_pCpu
+#if defined(SNCPU_ASM_VARIANT_HOST)
+        jal     SNCPURead16HostTimed
+#else
         jal     SNCPURead16PlainTimed
+#endif
         move    a1,R_Addr
         move    R_Data,v0
         lw      ra,SP_RA0
@@ -1830,7 +1849,7 @@ _SNCPU_Read16_Fast:
         lw		t1,SNCPU_pMem(t0)						// t1 = bank addr
         lbu		t2,SNCPU_uBankCycle(t0)					// t2 = bank cycle count
 
-#if defined(SNCPU_ASM_VARIANT_PLAIN)
+#if defined(SNCPU_ASM_VARIANT_PLAIN) || defined(SNCPU_ASM_VARIANT_HOST)
         beq     t1,zr,_SNCPU_Read16PlainTrap
 #else
         beq		t1,zr,_SNCPU_Read16_Slow					// if bankaddr==0 goto trap
@@ -2692,7 +2711,9 @@ SNCPU_ASM_EXECUTE:
 #elif defined(SNCPU_ASM_VARIANT_PLAIN)
 		/* No SA-1 sidecars are referenced by this specialization. */
 #else
-#if !defined(SNCPU_ASM_VARIANT_SA1)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        sd gp,SP_HostGP
+#else
 		/* a1=0 selects the host recorder, a1=1 the SA-1 penalty paths. */
         sw zr,SP_SA1PCType
 		sw a1,SP_SA1Exec
