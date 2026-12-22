@@ -2730,6 +2730,104 @@ Bool SnesSystem::TryFastForwardSA1ROMPoll(Uint32 pc, const SNCpuBankT &bank)
     return TRUE;
 }
 
+// A ROM-based LDA absolute / BEQ or BNE wait on physical SA-1 I-RAM.
+// Unlike private WRAM polling, all instruction fetches contend with the
+// cartridge CPU. Preserve the bus stream, including the packed operand
+// word, and synchronize separately at each byte of the data operand.
+Bool SnesSystem::TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
+{
+    if (!bank.pMem || bank.bRAM || !m_pRom || m_Cpu.nAbortCycles ||
+        g_SNCPU_SA1BusHostCpu!=&m_Cpu || !g_SNCPU_SA1BusTrackEnabled ||
+        g_SNCPU_SA1HostBusPage[pc>>SNCPU_BANK_SHIFT]!=SNCPU_SA1_BUS_ROM)
+        return FALSE;
+    const Uint8 *code=bank.pMem+pc;
+    bool branch=code[0]==0xf0 || code[0]==0xd0;
+    if (branch) {
+        if ((pc&SNCPU_BANK_MASK)<3u) return FALSE;
+        pc-=3; code-=3;
+    }
+    if ((pc&SNCPU_BANK_MASK)>SNCPU_BANK_SIZE-5u || (pc&0xffffu)>0xfffau ||
+        m_pRom->GetBytes()<5u ||
+        (uintptr_t)code-(uintptr_t)m_pRom->GetData()>m_pRom->GetBytes()-5u ||
+        code[0]!=0xad || (code[3]!=0xf0 && code[3]!=0xd0) || code[4]!=0xfb)
+        return FALSE;
+    const Uint32 addr=m_Cpu.Regs.rDB|code[1]|((Uint32)code[2]<<8);
+    const bool word=!(m_Cpu.Regs.rP&SNCPU_FLAG_M);
+    if ((addr&0x40f800u)!=0x003000u || addr>0xffffffu ||
+        (word && (addr&0x7ffu)==0x7ffu) ||
+        ((m_Cpu.Regs.rP&SNCPU_FLAG_X) && ((m_Cpu.Regs.rX.w|m_Cpu.Regs.rY.w)&0xff00u)))
+        return FALSE;
+    const SNCpuBankT &io=m_Cpu.Bank[addr>>SNCPU_BANK_SHIFT];
+    const Uint32 tag=g_SNCPU_SA1HostBusPage[addr>>SNCPU_BANK_SHIFT];
+    const Uint32 speed=bank.uBankCycle, dataSpeed=io.uBankCycle;
+    if (io.pMem || io.pReadTrapFunc!=Read2000 ||
+        (tag!=SNCPU_SA1_BUS_IRAM && tag!=SNCPU_SA1_BUS_MIX_HIGH) ||
+        (speed!=SNCPU_CYCLE_FAST && speed!=SNCPU_CYCLE_SLOW) ||
+        (dataSpeed!=SNCPU_CYCLE_FAST && dataSpeed!=SNCPU_CYCLE_SLOW))
+        return FALSE;
+    const Uint32 romPrefix=(SNCPU_SA1_BUS_ROM<<19) |
+        (speed==SNCPU_CYCLE_FAST?1u<<16:0u);
+    const Uint32 ramPrefix=(SNCPU_SA1_BUS_IRAM<<19)|(1u<<17) |
+        (dataSpeed==SNCPU_CYCLE_FAST?1u<<16:0u);
+    const bool wantZero=code[3]==0xf0;
+    m_Cpu.nAbortCycles=0; m_Cpu.bRunning=TRUE;
+    while (m_Cpu.Cycles>0 && !m_Cpu.uSignal && !m_bLineIRQReschedule) {
+        if (!branch) {
+#if SNESTICLE_ROMLAB
+            SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc,0xad);
+#endif
+            const Uint32 clock=(Uint32)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
+            SNCPUSA1BusAppendEvent(clock+speed,romPrefix|(1u<<17));
+#if defined(__mips__)
+            SNCPUSA1BusAppendEvent(clock+3u*speed,romPrefix|(2u<<17));
+#else
+            SNCPUSA1BusAppendEvent(clock+2u*speed,romPrefix|(1u<<17));
+            SNCPUSA1BusAppendEvent(clock+3u*speed,romPrefix|(1u<<17));
+#endif
+            m_Cpu.Cycles-=3*speed; m_Cpu.uCpuCycleCount+=3;
+            m_Cpu.uOpenBus=code[2];
+            Uint32 value=0;
+            for (unsigned byte=0;byte<(word?2u:1u);++byte) {
+                m_Cpu.Cycles-=dataSpeed; ++m_Cpu.uCpuCycleCount;
+                const Int32 end=SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
+                SNCPUSA1BusAppendEvent((Uint32)end,ramPrefix);
+                SyncSA1To(end);
+                const Uint8 data=m_SA1.ReadIRAM((Uint16)(addr+byte));
+                m_Cpu.uOpenBus=data; value|=(Uint32)data<<(8*byte);
+#if SNESTICLE_ROMLAB
+                ++g_RomLabSCPUPollExecuted;
+#endif
+#if SNDBG_LOG
+                ++g_DbgChipReads[SNDBG_CHIP_SA1];
+                ++g_SCPUPollIRAMExecuted;
+#endif
+            }
+            if (word) m_Cpu.Regs.rA.w=(Uint16)value;
+            else m_Cpu.Regs.rA.b.l=(Uint8)value;
+            m_Cpu.Regs.rP=(m_Cpu.Regs.rP&~(SNCPU_FLAG_N|SNCPU_FLAG_Z)) |
+                ((word?value>>8:value)&SNCPU_FLAG_N) | (value?0:SNCPU_FLAG_Z);
+            branch=true;
+            if (m_Cpu.Cycles<=0 || m_Cpu.uSignal || m_bLineIRQReschedule) break;
+        }
+#if SNESTICLE_ROMLAB
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu,pc+3,code[3]);
+#endif
+        const Uint32 clock=(Uint32)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
+        SNCPUSA1BusAppendEvent(clock+speed,romPrefix|(1u<<17));
+        SNCPUSA1BusAppendEvent(clock+2u*speed,romPrefix|(1u<<17));
+        const bool taken=((m_Cpu.Regs.rP&SNCPU_FLAG_Z)!=0)==wantZero;
+        m_Cpu.Cycles-=2u*speed+(taken?SNCPU_CYCLE_FAST:0);
+        m_Cpu.uCpuCycleCount+=2+(taken?1:0);
+        m_Cpu.uOpenBus=code[4];
+        branch=false;
+        if (!taken) { pc+=5;break; }
+    }
+    m_Cpu.Regs.rPC=pc+(branch?3u:0u);
+    m_Cpu.bRunning=FALSE;
+    if (m_Cpu.nAbortCycles) {m_Cpu.Cycles+=m_Cpu.nAbortCycles;m_Cpu.nAbortCycles=0;}
+    return TRUE;
+}
+
 // Native-mode BIT absolute polling of the shared status / I-RAM bus.
 // Retire every read and branch at its original timestamp. Two adjacent
 // tests may share a backward edge; no game identity or fixed PC is used.
@@ -2864,6 +2962,14 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 		return FALSE;
 	Uint32 pc = m_Cpu.Regs.rPC & 0xFFFFFFu;
 	const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
+    if (bank.pMem && !bank.bRAM) {
+#if SNESTICLE_ROMLAB
+        if (g_RomLabSCPUPollFastPath && TryExecuteSCPUROMIRAMPoll(pc,bank))
+#else
+        if (TryExecuteSCPUROMIRAMPoll(pc,bank))
+#endif
+            return TRUE;
+    }
     if (!(m_Cpu.Regs.rP & SNCPU_FLAG_M)) {
 #if SNESTICLE_ROMLAB
         if (!g_RomLabSCPUPollFastPath) return FALSE;

@@ -264,6 +264,7 @@ private:
     Bool    TryExecuteGSUPoll();
     Bool    TryFastForwardSCPUPoll();
     Bool    TryFastForwardSA1ROMPoll(Uint32 pc, const SNCpuBankT &bank);
+    Bool    TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank);
     Bool    TryFastForwardWRAMPoll();
     Bool    TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank);
     Bool    TryExecuteAPUPoll(Uint32 pc, const SNCpuBankT &bank);

@@ -2613,6 +2613,70 @@ static bool CheckActiveSCPUPollDifferential()
     puts("Active I-RAM polling differential: PASS"); return true;
 }
 
+static bool CheckROMActiveSCPUPollDifferential()
+{
+    // Synthetic ROM load/branch with a running cartridge CPU that changes
+    // I-RAM, including a possible interrupt during the trapped word.
+    for (unsigned fixture=0;fixture<32;++fixture) {
+        std::unique_ptr<SnesStateT> states[2];
+        Uint32 machine[2],conflicts[2]; Uint8 bus[2];
+        const bool word=(fixture&1)!=0, branch=(fixture&2)!=0;
+        const bool fastRom=(fixture&4)!=0, irq=(fixture&8)!=0;
+        const bool waitNonzero=(fixture&16)!=0;
+        for (unsigned fast=0;fast<2;++fast) {
+            auto image=BuildSelfTestRom();
+            auto *header=(SNRomInfoT *)&image[0x7fc0];
+            header->RomMakeup=0x23; header->RomType=0x35; header->SRAMSize=3;
+            const Uint8 worker[]={0x18,0xfb,0xa9,0xff,0x8d,0x2a,0x22,
+                0xc2,0x10,0xa2,0xff,0x7f,0xca,0xd0,0xfd,0xa9,(Uint8)(waitNonzero?0:0x80),
+                0x85,(Uint8)(word?0x11:0x10),0xa9,0x81,0x8d,0x09,0x22,0xdb};
+            const Uint8 poll[]={0xad,0x10,0x30,(Uint8)(waitNonzero?0xd0:0xf0),0xfb,0x80,0xfe};
+            const Uint8 handler[]={0x48,0xe2,0x20,0xa9,0x80,0x8d,0x02,0x22,
+                0xc2,0x20,0x68,0x40};
+            const Uint8 handler8[]={0x48,0xa9,0x80,0x8d,0x02,0x22,0x68,0x40};
+            memcpy(image.data(),worker,sizeof(worker));
+            memcpy(image.data()+0x200,poll,sizeof(poll));
+            if(word) memcpy(image.data()+0x100,handler,sizeof(handler));
+            else memcpy(image.data()+0x100,handler8,sizeof(handler8));
+            image[0x7fee]=0;image[0x7fef]=0x81;
+            CMemFileIO file;file.Open(image.data(),(Uint32)image.size());
+            SnesRom rom;
+            if(rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE || rom.m_eMapping!=SNROM_MAPPING_SA1) return false;
+            SnesSystem sys;sys.SetSnesRom(&rom);sys.Reset();
+            SNCpuT *cpu=sys.GetCpu();
+            SNCPUWrite8(cpu,0x002203,0);SNCPUWrite8(cpu,0x002204,0x80);SNCPUWrite8(cpu,0x002200,0);
+            if(waitNonzero) {
+                SNCPUWrite8(cpu,0x002229,0xff);
+                SNCPUWrite8(cpu,word?0x003011:0x003010,0x80);
+            }
+            if(irq) SNCPUWrite8(cpu,0x002201,0x80);
+            if(fastRom) SNCPUWrite8(cpu,0x00420d,1);
+            cpu->Regs.rPC=(fastRom?0x808200:0x008200)+(branch?3:0);
+            cpu->Regs.rE=0;cpu->Regs.rP=SNCPU_FLAG_X|(waitNonzero?0:SNCPU_FLAG_Z)|
+                (word?0:SNCPU_FLAG_M)|(irq?0:SNCPU_FLAG_I);
+            cpu->Regs.rA.w=0x4200;cpu->Regs.rDB=0;cpu->Regs.rDP=0;cpu->uSignal=0;
+            Emu::SysInputT input={};
+            for(size_t j=1;j<EMUSYS_DEVICE_NUM;++j) input.uPad[j]=EMUSYS_DEVICE_DISCONNECTED;
+            g_RomLabSCPUPollFastPath=(Bool)fast;g_RomLabSCPUPollExecuted=0;
+            for(unsigned f=0;f<3;++f)sys.ExecuteFrame(&input,NULL,NULL,Emu::System::MODE_ACCURATEDETERMINISTIC);
+            if(fast && g_RomLabSCPUPollExecuted<100) {
+                fprintf(stderr,"ROM active poll no admission %u: %llu\n",fixture,(unsigned long long)g_RomLabSCPUPollExecuted);
+                return false;
+            }
+            states[fast].reset(new SnesStateT);sys.SaveState(states[fast].get());
+            machine[fast]=cpu->uCpuCycleCount;bus[fast]=cpu->uOpenBus;conflicts[fast]=SNCPUSA1BusGetConflictTicks();
+        }
+        g_RomLabSCPUPollFastPath=FALSE;
+        if(memcmp(states[0].get(),states[1].get(),sizeof(SnesStateT)) ||
+            machine[0]!=machine[1] || bus[0]!=bus[1] || conflicts[0]!=conflicts[1]) {
+            fprintf(stderr,"ROM active poll mismatch %u machine %u/%u bus %02x/%02x conflicts %u/%u\n",
+                fixture,machine[0],machine[1],bus[0],bus[1],conflicts[0],conflicts[1]);
+            return false;
+        }
+    }
+    puts("ROM active S-CPU polling differential: PASS (32 fixtures)");return true;
+}
+
 static bool CheckWordSCPUPollDifferential()
 {
     // Synthetic status and I-RAM waits in 16-bit accumulator mode.
@@ -2773,7 +2837,7 @@ static int SelfTestCommand()
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;
-    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckSA1ROMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckWordSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
+    if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckSA1ROMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckROMActiveSCPUPollDifferential() || !CheckWordSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
     if (!CheckMappedVRAMDMA()) return 1;
