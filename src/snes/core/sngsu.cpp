@@ -23,29 +23,123 @@
 #include "sngsu.h"
 #include "sngsuplanes.h"
 #include "sngsustore.h"
+#ifndef SNESTICLE_ROMLAB
+#define SNESTICLE_ROMLAB 0
+#endif
+#ifndef SNGSU_PLOT_HOIST
+#define SNGSU_PLOT_HOIST 1
+#endif
+#ifndef SNGSU_ADMISSION_PROOF
+#define SNGSU_ADMISSION_PROOF 1
+#endif
+// Layout: one hot section for the per-slice path (interpreter loop,
+// exact kernels, native dispatcher/executor) and one far cold section
+// for admission/compilation/selftest/legacy Run. Section names sort so
+// the hot cluster lands first among the orphan .text.* sections. This
+// applies to the interpreter too: without it the ~27 KB hot cluster is
+// interleaved with cold code and the duplicate StepOnce decoder.
+#ifndef SNGSU_JIT_LAYOUT
+#define SNGSU_JIT_LAYOUT 0
+#endif
+#if SNGSU_JIT_LAYOUT && defined(__GNUC__)
+#define SNGSU_HOT_TEXT_N(group) __attribute__((section(".text.hot.sngsu" #group),hot))
+#define SNGSU_COLD_TEXT __attribute__((section(".text.unlikely.sngsu"),cold,noinline))
+#else
+#define SNGSU_HOT_TEXT_N(group)
+#define SNGSU_COLD_TEXT
+#endif
 #if SNGSU_JIT_ACTIVE
 #include "sngsujit.h"
+#ifndef SNGSU_JIT_SMALL_TABLES
+#define SNGSU_JIT_SMALL_TABLES 0
+#endif
+#ifndef SNGSU_JIT_AGG
+#define SNGSU_JIT_AGG 0
+#endif
+#ifndef SNGSU_JIT_AGG_MIN_COMPILE
+#define SNGSU_JIT_AGG_MIN_COMPILE 7
+#endif
+#ifndef SNGSU_JIT_AGG_MIN_EXEC
+#define SNGSU_JIT_AGG_MIN_EXEC 6
+#endif
+#ifndef SNGSU_JIT_AGG_PROBE_SHIFT
+#define SNGSU_JIT_AGG_PROBE_SHIFT 6
+#endif
+#ifndef SNGSU_JIT_AGG_REPEAT_OVERSHOOT
+#define SNGSU_JIT_AGG_REPEAT_OVERSHOOT 4096
+#endif
+#ifndef SNGSU_JIT_AGG_INLINE_EXEC
+#define SNGSU_JIT_AGG_INLINE_EXEC 0
+#endif
+#ifndef SNGSU_JIT_AGG_UNHINT_SHORT
+#define SNGSU_JIT_AGG_UNHINT_SHORT 1
+#endif
+#ifndef SNGSU_JIT_AGG_KERNEL_FIRST
+#define SNGSU_JIT_AGG_KERNEL_FIRST 1
+#endif
+#ifndef SNGSU_JIT_AGG_GUARD_PARK
+#define SNGSU_JIT_AGG_GUARD_PARK 1
+#endif
+#ifndef SNGSU_JIT_AGG_EXPENSIVE_SHORT
+#define SNGSU_JIT_AGG_EXPENSIVE_SHORT 1
+#endif
+#ifndef SNGSU_JIT_AGG_FULL
+#define SNGSU_JIT_AGG_FULL 0
+#endif
+#ifndef SNGSU_JIT_AGG_FULL_COOLDOWN
+#define SNGSU_JIT_AGG_FULL_COOLDOWN 0
+#endif
+#ifndef SNGSU_JIT_AGG_FULL_PROTECT
+#define SNGSU_JIT_AGG_FULL_PROTECT 0
+#endif
+#ifndef SNGSU_JIT_AGG_FULL_FASTNEG
+#define SNGSU_JIT_AGG_FULL_FASTNEG 0
+#endif
+#ifndef SNGSU_JIT_AGG_FULL_WARM
+#define SNGSU_JIT_AGG_FULL_WARM 0
+#endif
+#ifndef SNGSU_JIT_AGG_FULL_SAMPLE
+#define SNGSU_JIT_AGG_FULL_SAMPLE 0
+#endif
+#ifndef SNGSU_JIT_FULL
+#define SNGSU_JIT_FULL 0
+#endif
+// Small-table round: hint/cooldown/hotness were direct-indexed by the
+// 16-bit guest PC (256+64+64 KiB of mostly-cold BSS). Hashing the PC
+// into 8K slots keeps the touched lines resident; collisions only
+// lose a hint (the hot path re-checks the entry PC) or share a
+// cooldown/hotness counter, never guest state.
+#if SNGSU_JIT_SMALL_TABLES
+enum { JitHintEntries=8192, JitAltEntries=1024, JitPcEntries=8192 };
+static inline unsigned JitPcSlot(Uint16 pc) {
+    return ((Uint32)pc*2654435761u>>19)&(JitPcEntries-1);
+}
+#else
+enum { JitHintEntries=65536, JitAltEntries=4096, JitPcEntries=65536 };
+static inline unsigned JitPcSlot(Uint16 pc) { return pc; }
+#endif
 // Packed hot-site token: 13-bit slot+1, 8-bit opcode, 8-bit budget,
 // and three readiness bits. Interpreter can reject unsuitable exits
 // before returning to the native dispatcher.
-static Uint32 jitHint[65536];
+static Uint32 jitHint[JitHintEntries];
 static inline bool JitHintMatches(Uint32 h,Uint8 op,Int32 remaining) {
-    return remaining>0 && h && ((h>>13)&255)==op && ((h>>21)&255)<=(Uint32)remaining;
+    return remaining>0 && h && ((h>>13)&255)==op &&
+        (SNGSU_JIT_AGG || ((h>>21)&255)<=(Uint32)remaining);
 }
 #if SNGSU_JIT_WIDE
 // An alternate leaf is useful when a smaller scheduler budget cannot
 // enter the last successful translation. Keep the second level bounded
 // (32 KiB), and never consult it on a direct primary hit or cold PC.
 struct JitAlternate { Uint32 pc, token; };
-static JitAlternate jitAlternate[4096];
+static JitAlternate jitAlternate[JitAltEntries];
 #endif
 static inline Uint32 LookupJitHint(Uint16 pc, Uint8 op, Int32 remaining)
 {
-    const Uint32 primary=jitHint[pc];
+    const Uint32 primary=jitHint[JitPcSlot(pc)];
     if(JitHintMatches(primary,op,remaining))return primary;
 #if SNGSU_JIT_WIDE
     if(primary) {
-        const JitAlternate &alt=jitAlternate[pc&4095u];
+        const JitAlternate &alt=jitAlternate[pc&(JitAltEntries-1)];
         if(alt.pc==pc && JitHintMatches(alt.token,op,remaining))return alt.token;
     }
 #endif
@@ -54,15 +148,19 @@ static inline Uint32 LookupJitHint(Uint16 pc, Uint8 op, Int32 remaining)
 static inline void RememberJitHint(Uint16 pc,Uint32 token,bool preferOld=false)
 {
 #if SNGSU_JIT_WIDE
-    const Uint32 old=jitHint[pc];
+    const Uint32 old=jitHint[JitPcSlot(pc)];
     if(old && old!=token) {
-        if(preferOld) {jitAlternate[pc&4095u]={pc,token};return;}
-        jitAlternate[pc&4095u]={pc,old};
+        if(preferOld) {jitAlternate[pc&(JitAltEntries-1)]={pc,token};return;}
+        jitAlternate[pc&(JitAltEntries-1)]={pc,old};
     }
 #endif
-    jitHint[pc]=token;
+    jitHint[JitPcSlot(pc)]=token;
 }
-static Uint8 jitCooldown[65536];
+static Uint8 jitCooldown[JitPcEntries];
+// Saturating per-PC branch-target hotness. Only a demonstrably hot PC may
+// use the smaller admission gates (probe budget / minimum leaf size);
+// cold PCs keep the conservative gates that measured better before.
+static Uint8 jitBranchHot[JitPcEntries];
 static Uint8 jitSelfState;
 // A cached-byte proof is tied to the current chip instance and its
 // actual instruction-cache contents, not the scheduler's slice length.
@@ -75,7 +173,18 @@ static bool jitValidationActive;
 #if SNGSU_JIT_WIDE
 static bool jitBranchAdmission;
 #endif
-static void AdvanceJitValidationEpoch();
+// Token already resolved by Step at a flow boundary; RunActiveCycles
+// consumes it instead of repeating the hint-table lookup.
+static Uint32 jitPendingToken;
+// Cold-admission bookkeeping is sampled: paying hint+hotness+cooldown
+// table traffic at every flow boundary taxes the interpreter path that
+// covers most ops. One boundary in 64 may nominate a cold probe.
+static Uint32 jitFlowProbeTick;
+#ifndef SNGSU_JIT_AGG_MISS_PROBE_SHIFT
+#define SNGSU_JIT_AGG_MISS_PROBE_SHIFT 4
+#endif
+static Uint32 jitMissProbeTick;
+SNGSU_COLD_TEXT static void AdvanceJitValidationEpoch();
 static inline void InvalidateJitCacheProof(const SNGSU *chip)
 {
     if (jitValidationOwner == chip) AdvanceJitValidationEpoch();
@@ -186,7 +295,7 @@ SNGSU::SNGSU()
 }
 
 #if SNGSU_JIT_ACTIVE && !SNGSU_JIT_TEST
-static void ResetNativeCache();
+SNGSU_COLD_TEXT static void ResetNativeCache();
 #endif
 void SNGSU::SetMemory(Uint8 *pRom, Uint32 uRomSize, Uint8 *pRam, Uint32 uRamSize)
 {
@@ -257,6 +366,19 @@ void SNGSU::Reset()
 #if SNGSU_TEXTURE_KERNEL
     m_TextureRuns = m_TextureRetired = 0;
 #endif
+#if SNGSU_ISLAND_KERNEL
+    m_IslandRuns = m_IslandRetired = 0;
+    m_IslandEntryRuns = m_IslandEntryRetired = 0;
+#endif
+#if SNGSU_LDW_KERNEL
+    m_LdwRuns = m_LdwRetired = 0;
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL
+    m_DoomPlotRuns = m_DoomPlotRetired = 0;
+#endif
+#if SNGSU_FILL_EDGE_KERNEL
+    m_FillEdgeRuns = m_FillEdgeRetired = 0;
+#endif
 #if SNGSU_ROM_COPY_KERNEL
     m_RomCopyRuns = m_RomCopyRetired = 0;
 #endif
@@ -264,7 +386,22 @@ void SNGSU::Reset()
     m_EdgeRuns=m_EdgeRetired=0;
 #endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
+#if SNGSU_PLOT_SPAN_KERNEL
+    m_PlotSpanRuns = m_PlotSpanRetired = 0;
+#endif
     m_FusedInstructions = m_FusedSlowFetches = 0;
+    m_StepCalls = m_RunActiveCalls = 0;
+    memset(m_StepOpcode, 0, sizeof(m_StepOpcode));
+    memset(m_StepPrefix, 0, sizeof(m_StepPrefix));
+#if SNESTICLE_ROMLAB
+    memset(m_AuditTrans, 0, sizeof(m_AuditTrans));
+    memset(m_AuditPc, 0, sizeof(m_AuditPc));
+    memset(m_AuditPcOp, 0, sizeof(m_AuditPcOp));
+    memset(m_Audit, 0, sizeof(m_Audit));
+    m_AuditPrev = 0xFF;
+    memset(m_Pat, 0, sizeof(m_Pat));
+    m_PatPrev = m_PatPrev2 = 0xFF;
+#endif
     m_RegisterSpanInstructions = m_RegisterSpanRuns = 0;
     m_JitRuns = m_JitRetired = m_JitCompiles = m_JitMisses = m_JitRejected = m_JitWords = 0;
     m_JitProbes = m_JitSamples = m_JitHitSamples = m_JitCompileTicks = 0;
@@ -278,6 +415,10 @@ void SNGSU::Reset()
 #if SNGSU_JIT_ACTIVE
     m_JitChainSideExits=m_JitDirectRuns=m_JitDirectSideExits=0;
 #endif
+    m_JitShortParks=m_JitGuardParks=m_JitTerminalRuns=0;
+    memset(m_JitRunBuckets,0,sizeof(m_JitRunBuckets));
+    m_JitShortParks=m_JitGuardParks=m_JitTerminalRuns=0;
+    memset(m_JitRunBuckets,0,sizeof(m_JitRunBuckets));
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -293,6 +434,7 @@ void SNGSU::Reset()
     m_PixOffset[0] = m_PixOffset[1] = 0xFFFF;
     memset(m_Cache, 0, sizeof(m_Cache));
     m_CacheValid = 0;
+    ++m_CacheEpoch;
 #if SNGSU_CACHED_BLOCKS
     memset(m_TraceDecode, 0, sizeof(m_TraceDecode));
 #endif
@@ -390,7 +532,7 @@ Bool SNGSU::RestoreState(const Uint8 *in)
     m_LastRamAddr=s.lastRamAddr;m_Color=s.color;m_POR=s.por;
     memcpy(m_PixColor,s.pixColor,sizeof(m_PixColor));memcpy(m_PixFlags,s.pixFlags,sizeof(m_PixFlags));
     memcpy(m_PixOffset,s.pixOffset,sizeof(m_PixOffset));
-    memcpy(m_Cache,s.cache,sizeof(m_Cache));m_CacheValid=s.cacheValid;
+    memcpy(m_Cache,s.cache,sizeof(m_Cache));m_CacheValid=s.cacheValid;++m_CacheEpoch;
     BindProgramBank();
     return TRUE;
 }
@@ -435,6 +577,7 @@ Uint8 SNGSU::RomReadByte(Uint8 uBank, Uint16 uAddr) const
 // Cached instruction bytes remain independent of the underlying RAM contents.
 void SNGSU::BindProgramBank()
 {
+    m_FetchProofLine = 0x10000u;
     m_CodeFast.base = NULL;
     m_CodeFast.mask = 0;
     if (m_PBR < 0x60 && m_pRomFast)
@@ -465,7 +608,7 @@ Uint8 SNGSU::RawCodeRead(Uint16 uAddr) const
     return ProgramReadByte(uAddr);
 }
 
-void SNGSU::UpdateRomBuffer()
+SNGSU_HOT_TEXT_N(1) void SNGSU::UpdateRomBuffer()
 {
     if (!m_pRom || !m_uRomSize)
     {
@@ -489,7 +632,14 @@ void SNGSU::UpdateRomBuffer()
 
 SNGSU_ALWAYS_INLINE void SNGSU::AdvanceFetchEvents(Int32 clocks)
 {
-    if ((m_RomDelay | m_RamDelay) == 0) return;
+    if (__builtin_expect((m_RomDelay | m_RamDelay) == 0, 1)) return;
+    // ROM event not completing and no RAM event: decrement inline
+    // instead of calling AdvancePendingClocks out of the hot cluster.
+    if (!m_RamDelay && m_RomDelay > clocks)
+    {
+        m_RomDelay = (Int16)(m_RomDelay - clocks);
+        return;
+    }
     if (!m_RomDelay)
     {
         const Int32 delay = m_RamDelay - clocks;
@@ -520,7 +670,7 @@ inline void SNGSU::AdvanceClocks(Int32 nClocks)
     AdvanceFetchEvents(nClocks);
 }
 
-void SNGSU::AdvancePendingClocks(Int32 nClocks)
+SNGSU_HOT_TEXT_N(1) void SNGSU::AdvancePendingClocks(Int32 nClocks)
 {
     GSU_PROFILE(GSU_PROF_EVENT);
     if (m_RomDelay > 0)
@@ -552,12 +702,12 @@ void SNGSU::AdvancePendingClocks(Int32 nClocks)
     }
 }
 
-inline void SNGSU::SyncRomBuffer()
+SNGSU_HOT_TEXT_N(1) void SNGSU::SyncRomBuffer()
 {
     if (m_RomDelay > 0) AdvanceClocks(m_RomDelay);
 }
 
-inline void SNGSU::SyncRamBuffer()
+SNGSU_HOT_TEXT_N(1) void SNGSU::SyncRamBuffer()
 {
     if (m_RamDelay > 0) AdvanceClocks(m_RamDelay);
 }
@@ -583,9 +733,11 @@ inline void SNGSU::RamBufferWrite(Uint32 uAddr, Uint8 v)
 void SNGSU::FlushCodeCache()
 {
 #if SNGSU_JIT_ACTIVE
-    InvalidateJitCacheProof(this);
+    if (m_CacheValid) InvalidateJitCacheProof(this);
 #endif
     m_CacheValid = 0;
+    ++m_CacheEpoch;
+    m_FetchProofLine = 0x10000u;
 }
 
 #if SNDBG_LOG
@@ -602,6 +754,19 @@ void SNGSU::ClearDiagWindow()
 #if SNGSU_TEXTURE_KERNEL
     m_TextureRuns = m_TextureRetired = 0;
 #endif
+#if SNGSU_ISLAND_KERNEL
+    m_IslandRuns = m_IslandRetired = 0;
+    m_IslandEntryRuns = m_IslandEntryRetired = 0;
+#endif
+#if SNGSU_LDW_KERNEL
+    m_LdwRuns = m_LdwRetired = 0;
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL
+    m_DoomPlotRuns = m_DoomPlotRetired = 0;
+#endif
+#if SNGSU_FILL_EDGE_KERNEL
+    m_FillEdgeRuns = m_FillEdgeRetired = 0;
+#endif
 #if SNGSU_ROM_COPY_KERNEL
     m_RomCopyRuns = m_RomCopyRetired = 0;
 #endif
@@ -609,7 +774,22 @@ void SNGSU::ClearDiagWindow()
     m_EdgeRuns=m_EdgeRetired=0;
 #endif
     m_PlotBlockInstructions = m_PlotBlockRuns = 0;
+#if SNGSU_PLOT_SPAN_KERNEL
+    m_PlotSpanRuns = m_PlotSpanRetired = 0;
+#endif
     m_FusedInstructions = m_FusedSlowFetches = 0;
+    m_StepCalls = m_RunActiveCalls = 0;
+    memset(m_StepOpcode, 0, sizeof(m_StepOpcode));
+    memset(m_StepPrefix, 0, sizeof(m_StepPrefix));
+#if SNESTICLE_ROMLAB
+    memset(m_AuditTrans, 0, sizeof(m_AuditTrans));
+    memset(m_AuditPc, 0, sizeof(m_AuditPc));
+    memset(m_AuditPcOp, 0, sizeof(m_AuditPcOp));
+    memset(m_Audit, 0, sizeof(m_Audit));
+    m_AuditPrev = 0xFF;
+    memset(m_Pat, 0, sizeof(m_Pat));
+    m_PatPrev = m_PatPrev2 = 0xFF;
+#endif
     m_RegisterSpanInstructions = m_RegisterSpanRuns = 0;
     m_JitRuns = m_JitRetired = m_JitCompiles = m_JitMisses = m_JitRejected = m_JitWords = 0;
     m_JitProbes = m_JitSamples = m_JitHitSamples = m_JitCompileTicks = 0;
@@ -623,6 +803,8 @@ void SNGSU::ClearDiagWindow()
 #if SNGSU_JIT_ACTIVE
     m_JitChainSideExits=m_JitDirectRuns=m_JitDirectSideExits=0;
 #endif
+    m_JitShortParks=m_JitGuardParks=m_JitTerminalRuns=0;
+    memset(m_JitRunBuckets,0,sizeof(m_JitRunBuckets));
     m_OutsideFetches = m_LineFills = 0;
 #if SNDBG_DEEP
     memset(&m_Profile, 0, sizeof(m_Profile));
@@ -691,7 +873,7 @@ inline Uint16 SNGSU::RamReadWordReady(Uint16 uAddr)
     return (Uint16)(b0 | (b1 << 8));                  // normal (LE)
 }
 
-Uint16 SNGSU::RamReadWord(Uint16 uAddr)
+SNGSU_HOT_TEXT_N(1) Uint16 SNGSU::RamReadWord(Uint16 uAddr)
 {
     // A GSU load must observe all earlier buffered stores, including a
     // store to the same byte. The buffer delays writes, not read ordering.
@@ -730,7 +912,7 @@ SNGSU_ALWAYS_INLINE Uint16 SNGSU::RamLoadTimed(Uint16 addr, Int32 latency)
     return RamReadWordReady(addr);
 }
 
-void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
+SNGSU_HOT_TEXT_N(1) void SNGSU::RamWriteWord(Uint16 uAddr, Uint16 v)
 {
     GSU_PROFILE(GSU_PROF_WORD_STORE);
     const Uint32 addr = RamLinear((Uint16)(uAddr & ~1));
@@ -832,6 +1014,11 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
     // CBR and cache lines are 16-byte aligned, so the logical
     // range cannot cross the 16-bit PC or LoROM half-bank boundary.
     Uint8 *dst = m_Cache + (line << 4);
+#if SNGSU_JIT_ACTIVE
+    Uint8 previousLine[16];
+    memcpy(previousLine, dst, 16);
+    const bool lineWasValid = (m_CacheValid & ((Uint32)1 << line)) != 0;
+#endif
     if (m_CodeFast.base && m_CodeFast.mask >= 15)
         SNGSUCopyCodeLine(dst, m_CodeFast.base + (base & m_CodeFast.mask));
     else
@@ -857,9 +1044,13 @@ Uint8 SNGSU::CodeReadSlow(Uint16 pc, Uint16 offset, Int32 &nFetchClocks)
                 dst[i] = RawCodeRead((Uint16)(base + i));
     }
 #if SNGSU_JIT_ACTIVE
-    InvalidateJitCacheProof(this);
+    // Refilling identical bytes into an already-valid line cannot stale a
+    // byte proof; only an actual byte or validity change advances epoch.
+    if (!lineWasValid || memcmp(previousLine, dst, 16) != 0)
+        InvalidateJitCacheProof(this);
 #endif
     m_CacheValid |= (Uint32)1 << line;
+    ++m_CacheEpoch;
 #if !SNGSU_LOCAL_PIPELINE
     nFetchClocks = 16 * nMemClocks;
 #endif
@@ -876,7 +1067,7 @@ SNGSU_ALWAYS_INLINE Uint8 SNGSU::Pipe(Int32 cacheClocks, Uint8 &pipeline, Int32 
 #define GSU_PIPE_ARGS
 #define pipeline m_Pipeline
 #define pipelineClocks m_PipelineFetchClocks
-inline Uint8 SNGSU::Pipe(Int32 cacheClocks)
+SNGSU_ALWAYS_INLINE Uint8 SNGSU::Pipe(Int32 cacheClocks)
 #endif
 {
     // O byte de operando ja estava prebuscado. Cobra seu fetch agora e agenda
@@ -954,13 +1145,9 @@ inline Uint16 SNGSU::PipeWord(Int32 cacheClocks)
 Bool SNGSU::SnesCanAccessRom() const { return (m_SCMR & 0x10) == 0; }  // RON
 Bool SNGSU::SnesCanAccessRam() const { return (m_SCMR & 0x08) == 0; }  // RAN
 
-void SNGSU::SyncSharedRam()
-{
-    // The S-CPU may observe cartridge RAM only after the GSU's buffered
-    // write has reached the shared memory. Do not flush pixel caches here:
-    // those are still private GSU state until the GSU releases RAN.
-    SyncRamBuffer();
-}
+// SyncSharedRam is an inline gate in sngsu.h: the S-CPU may observe
+// cartridge RAM only after the buffered write lands; pixel caches stay
+// private GSU state until RAN is released.
 
 //  MMIO do lado SNES ($3000-$34FF)
 Uint8 SNGSU::ReadReg(Uint16 uAddrLow)
@@ -1014,9 +1201,12 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
     {
         Uint32 off = ((a - 0x3100) + (m_CBR & 0x01FF)) & 0x01FF;
 #if SNGSU_JIT_ACTIVE
-        InvalidateJitCacheProof(this);
+        if (m_Cache[off] != uData ||
+            ((off & 15) == 15 && !(m_CacheValid & ((Uint32)1 << (off >> 4)))))
+            InvalidateJitCacheProof(this);
 #endif
         m_Cache[off] = uData;
+        ++m_CacheEpoch;
         if ((off & 15) == 15) m_CacheValid |= (Uint32)1 << (off >> 4);
         return;
     }
@@ -1116,8 +1306,10 @@ void SNGSU::WriteReg(Uint16 uAddrLow, Uint8 uData)
 //  Execucao
 inline void SNGSU::ResetPrefix()
 {
-    m_Sreg = 0; m_Dreg = 0;
-    m_bAlt1 = FALSE; m_bAlt2 = FALSE; m_bB = FALSE;
+    // S/D/Alt1/Alt2/B plus pad are one aligned 8-byte group: a single
+    // EE sd clears the whole prefix on the per-opcode retire path.
+    typedef Uint64 __attribute__((may_alias)) PrefixGroup;
+    *reinterpret_cast<PrefixGroup *>(&m_Sreg) = 0;
 }
 
 inline void SNGSU::SetZSfromWord(Uint16 v)
@@ -1177,7 +1369,7 @@ SNGSU_ALWAYS_INLINE Uint32 SNGSU::PixelRowAddr(Uint8 x, Uint8 y, Int32 bpp) cons
 }
 
 // Descarrega um dos dois caches de pixels para a RAM (bitplanes do SNES).
-void SNGSU::PixFlush(Int32 nCache)
+SNGSU_HOT_TEXT_N(3) void SNGSU::PixFlush(Int32 nCache)
 {
     GSU_PROFILE(GSU_PROF_PIXEL_FLUSH);
     nCache &= 1;
@@ -1189,6 +1381,7 @@ void SNGSU::PixFlush(Int32 nCache)
     Uint8 y = (Uint8)(offset >> 5);
     Int32  bpp = ScreenBpp();
     Uint32 rowAddr = PixelRowAddr(xbase, y, bpp);
+
     /* Transpose the eight cached colors once. The old loop retested the
        same coverage and color bits for every bitplane (up to 64 pixels). */
     Uint64 planes = SNGSUPackAlignedPixelPlanesMSB(m_PixColor[nCache]);
@@ -1342,7 +1535,9 @@ void SNGSU::PixFlushAll()
     if (m_PixFlags[0]) PixFlush(0);
 }
 
-void SNGSU::Plot()
+
+
+SNGSU_HOT_TEXT_N(3) void SNGSU::Plot()
 {
 #if SNDBG_DEEP
     m_Diag.Plots++;
@@ -1385,7 +1580,7 @@ void SNGSU::Plot()
         PixMovePrimaryToSecondary();
 }
 
-Uint16 SNGSU::Rpix()
+SNGSU_HOT_TEXT_N(3) Uint16 SNGSU::Rpix()
 {
 #if SNDBG_DEEP
     m_Diag.Rpix++;
@@ -1587,8 +1782,23 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
     const auto publishPC=[]() {};
     const auto reloadPC=[]() {};
 #endif
-    const auto publishState=[&]() { publishPC();publishDecoder();publishFlags(); };
-    const auto reloadState=[&]() { reloadPC();reloadDecoder();reloadFlags(); };
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP && !SNGSU_FETCH_RANGE
+    // Persistent line proof: loaded once per slice, published on exit.
+    // Bytes are read live; FlushCodeCache/BindProgramBank invalidate.
+    Uint32 provedLine = m_FetchProofLine;
+    const Uint8 *lineBytes = m_FetchProofBytes;
+    Int32 lineDelta = m_FetchProofDelta;
+#endif
+    const auto publishState=[&]() { publishPC();publishDecoder();publishFlags();
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP && !SNGSU_FETCH_RANGE
+        m_FetchProofLine=provedLine;m_FetchProofBytes=lineBytes;m_FetchProofDelta=lineDelta;
+#endif
+    };
+    const auto reloadState=[&]() { reloadPC();reloadDecoder();reloadFlags();
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP && !SNGSU_FETCH_RANGE
+        provedLine=m_FetchProofLine;lineBytes=m_FetchProofBytes;lineDelta=m_FetchProofDelta;
+#endif
+    };
 #if SNDBG_DEEP
     ++m_Profile.opcode[pipeline];
     GSU_PROFILE(GSUOpStage(pipeline));
@@ -1601,20 +1811,24 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
     Uint16 proofBase=0;
     Uint32 proofLength=0;
 #define GSU_INVALIDATE_FETCH_PROOF() (proofLength=0)
-#else
-    Uint32 provedLine = 0x10000u;
-#define GSU_INVALIDATE_FETCH_PROOF() (provedLine=0x10000u)
-#endif
     const Uint8 *lineBytes = nullptr;
     Int32 lineClocks = 0;
+#else
+#define GSU_INVALIDATE_FETCH_PROOF() (provedLine=0x10000u)
 #endif
+#endif
+    Int32 instructionClocks;
+    Uint8 op;
 #if !SNDBG_DEEP
 fetch_normal:
 #endif
+    {
     const Int32 fetch = pipelineClocks;
-    // Simple opcodes keep their fetch cost in a host register. The timed
-    // helpers still update the member when an opcode can add bus clocks.
-    Int32 instructionClocks = fetch > 0 ? fetch : 0;
+    // Invariant: pipelineClocks > 0. Reset seeds 1/2, Restore validates
+    // it, CodeRead/Pipe and the JIT key only ever store positive fetch
+    // costs. Simple opcodes keep their fetch cost in a host register;
+    // timed helpers still update the member when an opcode adds clocks.
+    instructionClocks = fetch;
 #if SNDBG_DEEP
     m_Diag.Instructions++;
     m_Diag.CurrentJobInstructions++;
@@ -1634,8 +1848,8 @@ fetch_normal:
     // Pipeline de um byte do GSU: executa o byte que ja estava prebuscado e
     // busca o byte apontado por R15. Uma escrita posterior em R15 conserva
     // esse byte como delay slot e muda somente a proxima origem de fetch.
-    if (fetch > 0) AdvanceFetchEvents(fetch);
-    Uint8 op = pipeline;
+    AdvanceFetchEvents(fetch);
+    op = pipeline;
 #if SNGSU_HOT_FETCH && !SNDBG_DEEP
     const Uint16 fetchPC = stepPC;
 #if SNGSU_FETCH_RANGE
@@ -1643,15 +1857,19 @@ fetch_normal:
     if(delta<proofLength)
     {
         pipeline=lineBytes[delta];
-#else
-    const Uint32 line = fetchPC >> 4;
-    if (line == provedLine)
-    {
-        pipeline = lineBytes[fetchPC & 15];
-#endif
         pipelineClocks = lineClocks;
 #if SNDBG_LOG
         if (lineClocks != cacheClocks) ++m_OutsideFetches;
+#endif
+#else
+    const Uint32 line = fetchPC >> 4;
+    if (__builtin_expect(line == provedLine, 1))
+    {
+        pipeline = lineBytes[fetchPC & 15];
+        pipelineClocks = cacheClocks + lineDelta;
+#if SNDBG_LOG
+        if (lineDelta) ++m_OutsideFetches;
+#endif
 #endif
     }
     else
@@ -1696,7 +1914,7 @@ fetch_normal:
             if (off < 512)
             {
                 lineBytes = m_Cache + (off & ~15u);
-                lineClocks = cacheClocks;
+                lineDelta = 0;
                 provedLine = line;
             }
             else if (m_CodeFast.base && (m_CodeFast.mask & 15) == 15)
@@ -1704,7 +1922,7 @@ fetch_normal:
                 // The aligned 16-byte span cannot straddle a mapping
                 // mirror, and every read observes live program RAM.
                 lineBytes = m_CodeFast.base + ((fetchPC & ~15u) & m_CodeFast.mask);
-                lineClocks = cacheClocks + 4;
+                lineDelta = 4;
                 provedLine = line;
             }
         }
@@ -1713,7 +1931,78 @@ fetch_normal:
 #else
     pipeline = CodeRead(stepPC, pipelineClocks, cacheClocks);
 #endif
-
+    }
+#if SNDBG_LOG && SNESTICLE_ROMLAB
+    ++m_StepOpcode[op];
+    ++m_StepPrefix[(m_bAlt1?1:0)|(m_bAlt2?2:0)|(m_bB?4:0)];
+    ++m_AuditTrans[m_AuditPrev*256u+op];
+    { const Uint16 apc=(Uint16)(stepPC-1); if(m_AuditPc[apc]&&m_AuditPcOp[apc]!=op)++m_Audit[24]; m_AuditPcOp[apc]=op; ++m_AuditPc[apc]; }
+    {   // m_Audit: 0 nop,1 nop-after-flow,2 prefix,3 prefix-after-prefix,
+        // 4 with-same,5 to-same-dest,6 from-same-src,7 alt-redundant,
+        // 8 branch,9 branch-taken (filled below via prev),10 loop,
+        // 11 stop,12 getc/getb-rom-wait-op,13 plot,14 delay-nop-pair
+        const Uint8 prev=m_AuditPrev;
+        const bool isPrefix=(op>=0x20&&op<=0x2F)||(op>=0x3D&&op<=0x3F)||(!m_bB&&((op>=0x10&&op<=0x1F)||(op>=0xB0&&op<=0xBF)));
+        const bool prevPrefix=(prev>=0x10&&prev<=0x2F)||(prev>=0xB0&&prev<=0xBF)||(prev>=0x3D&&prev<=0x3F);
+        const bool prevFlow=(prev>=0x05&&prev<=0x0F)||prev==0x3C||(prev>=0x98&&prev<=0x9D);
+        if(op==0x01){++m_Audit[0]; if(prevFlow)++m_Audit[1];}
+        if(isPrefix){++m_Audit[2]; if(prevPrefix)++m_Audit[3];}
+        if(op>=0x20&&op<=0x2F&&m_bB&&m_Sreg==(op&15)&&m_Dreg==(op&15))++m_Audit[4];
+        if(op>=0x10&&op<=0x1F&&!m_bB&&m_Dreg==(op&15))++m_Audit[5];
+        if(op>=0xB0&&op<=0xBF&&!m_bB&&m_Sreg==(op&15))++m_Audit[6];
+        if(op==0x3D&&m_bAlt1)++m_Audit[7];
+        if(op==0x3E&&m_bAlt2)++m_Audit[7];
+        if(op==0x3F&&m_bAlt1&&m_bAlt2)++m_Audit[7];
+        if(op>=0x05&&op<=0x0F)++m_Audit[8];
+        if(op==0x3C)++m_Audit[10];
+        if(op==0x00)++m_Audit[11];
+        if(op==0xDF||op==0xEF)++m_Audit[12];
+        if(op==0x4C)++m_Audit[13];
+        {   // Pattern counters: prev/prev2 skip ALT prefixes only.
+            const Uint8 pp=m_PatPrev, pp2=m_PatPrev2;
+            const bool alt1=m_bAlt1, alt2=m_bAlt2;
+            if(op==0xEF){++m_Pat[0]; if(pp==0xDE)++m_Pat[2]; if(pp==0xDE&&pp2==0xEF)++m_Pat[3];}
+            if(op==0xDE&&pp==0xEF)++m_Pat[1];
+            if(op==0x9F){ if(alt1)++m_Pat[5]; else ++m_Pat[4]; }
+            if(op==0x04){++m_Pat[7]; if(pp==0x9F)++m_Pat[6];}
+            if(op>=0x30&&op<=0x3B){ if(alt1)++m_Pat[17]; else ++m_Pat[16]; }
+            if(op>=0x40&&op<=0x4B){ if(alt1)++m_Pat[19]; else ++m_Pat[18]; }
+            if(op==0x4C){ if(alt1)++m_Pat[24]; else {++m_Pat[23]; if(pp==0x70)++m_Pat[27];} }
+            if(op==0x70)++m_Pat[25];
+            if(op==0xDF&&!alt1&&!alt2)++m_Pat[26];
+            if(op==0x0A&&pp==0x4C)++m_Pat[28];
+            if(op>=0x50&&op<=0x5F&&alt2)++m_Pat[31];
+            if(op>=0x80&&op<=0x8F){ if(alt1)++m_Pat[33]; else ++m_Pat[32]; }
+            if(op==0xC0)++m_Pat[34]; if(op==0x9E)++m_Pat[35];
+            if(op==0x4D)++m_Pat[36]; if(op==0x95)++m_Pat[37];
+            if(op==0x4F)++m_Pat[38]; if(op==0x03)++m_Pat[39];
+            if(op==0x96)++m_Pat[40]; if(op==0x97)++m_Pat[41];
+            if(op>=0xA0&&op<=0xAF)++m_Pat[42];
+            if(op>=0xF0)++m_Pat[43];
+            if(op>=0x98&&op<=0x9D)++m_Pat[44];
+            if(op>=0x91&&op<=0x94)++m_Pat[45];
+            if(op==0x90)++m_Pat[46]; if(op==0x02)++m_Pat[47];
+            if(op>=0x60&&op<=0x6F&&alt1&&alt2)++m_Pat[48]; // CMP
+            if(op>=0x05&&op<=0x0F&&pp>=0x60&&pp<=0x6F)++m_Pat[49]; // sub/cmp>branch
+            if(op==0x3C){
+                ++m_Pat[8];
+                const bool taken=(Uint16)(m_R[12]-1)!=0;
+                if(taken){
+                    ++m_Pat[9];
+                    const Uint32 body=(Uint16)((stepPC-1)-m_R[13])+1;
+                    ++m_Pat[body<=4?10:body<=8?11:body<=16?12:body<=32?13:14];
+                    if(m_R[12]==16)++m_Pat[15];
+                    if(pp>=0x30&&pp<=0x3B){++m_Pat[20]; if(pp2>=0x40&&pp2<=0x4B)++m_Pat[21];}
+                    if((pp>=0xD0&&pp<=0xDD)||(pp>=0xE0&&pp<=0xED))++m_Pat[22];
+                    if(pp==0x04||pp==0x03||pp==0x96)++m_Pat[50]; // shift>LOOP (div-ish)
+                    if(pp==0x4C)++m_Pat[51]; // PLOT>LOOP
+                }
+            }
+            if(op<0x3D||op>0x3F){ m_PatPrev2=pp; m_PatPrev=op; }
+        }
+        m_AuditPrev=op;
+    }
+#endif
     Uint8 n;
     Bool take; // branch condition, assigned only by branch opcodes
     n = op & 15;
@@ -1730,6 +2019,52 @@ fetch_normal:
     case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
     case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: // WITH Rn (Sreg=Dreg=n, B=1)
     {
+#if SNGSU_ISLAND_KERNEL && SNGSU_ISLAND_ENTRY && !SNDBG_DEEP && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+        // Island outer setup: WITH R12 / MOVE R1,R12 / WITH R3 /
+        // MOVE R8,R3 / MERGE... Execute the four setup opcodes here
+        // and enter the island kernel at MERGE (phase 2), skipping
+        // four Step dispatches per outer iteration (~323/f title).
+        if (op == 0x2c && pipeline == 0x11 && !alt1() && !alt2() &&
+            pipelineClocks == cacheClocks &&
+            remaining - instructionClocks >= 15 * cacheClocks &&
+            m_pRomFast && m_ROMBR <= 0x5f)
+        {
+            const Uint16 base = (Uint16)(stepPC + 3);
+            if (IslandProof(base) == 3)
+            {
+                {
+                    AdvanceFetchEvents(3 * cacheClocks);
+                    m_R[1] = m_R[12];
+                    m_R[8] = m_R[3];
+                    clearPrefix();
+                    pipeline = 0x70;
+                    pipelineClocks = cacheClocks;
+                    stepPC = (Uint16)(base + 1);
+                    publishState();
+#if SNDBG_LOG
+                    m_Runaway = retired + 3;
+                    const Uint32 entryRetired0 = m_Runaway;
+#endif
+                    const Int32 tail = RunIslandLoop(
+                        remaining - instructionClocks - 3 * cacheClocks,
+                        (Uint32)cacheClocks, base, FALSE, 2);
+                    reloadState();
+#if SNDBG_LOG
+                    retired = m_Runaway;
+                    if (tail != remaining - instructionClocks - 3 * cacheClocks)
+                    {
+                        ++m_IslandEntryRuns;
+                        m_IslandEntryRetired += retired - entryRetired0;
+                    }
+#endif
+                    if (tail > 0) { remaining = tail; goto fetch_normal; }
+                    remaining = tail + m_LastStepClocks;
+                    publishState();
+                    return TRUE;
+                }
+            }
+        }
+#endif
         setWith(n);
         goto prefix_retire;
     }
@@ -1762,6 +2097,38 @@ fetch_normal:
     case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
     case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F: // ADD / ADC / ADD#imm / ADC#imm
     {
+#if SNGSU_FILL_EDGE_KERNEL && !SNDBG_DEEP && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+        // Fill edge-step admission: ADD with BCC in the pipeline and
+        // the proven 10-byte loop in cache. Refusal (tail unchanged)
+        // executes the ADD below exactly as before.
+        if (pipeline == 0x0c && !alt1() && !alt2() &&
+            pipelineClocks == cacheClocks &&
+            remaining - instructionClocks >= 10 * cacheClocks + 64)
+        {
+            const Uint16 base = (Uint16)(stepPC - 1);
+            const Uint32 off = (Uint16)(base - m_CBR);
+            if (off <= 501 && IsFillEdgeLoop(off))
+            {
+                publishState();
+#if SNDBG_LOG
+                m_Runaway = retired;
+#endif
+                const Int32 tail = RunFillEdgeLoop(
+                    remaining - instructionClocks, (Uint32)cacheClocks, base);
+                reloadState();
+#if SNDBG_LOG
+                retired = m_Runaway;
+#endif
+                if (tail != remaining - instructionClocks)
+                {
+                    if (tail > 0) { remaining = tail; goto fetch_normal; }
+                    remaining = tail + m_LastStepClocks;
+                    publishState();
+                    return TRUE;
+                }
+            }
+        }
+#endif
         const Uint16 sr = readReg(source());
         Uint32 a = sr;
         Uint32 b = alt2() ? (Uint32)n : (Uint32)readReg(n);
@@ -1789,6 +2156,49 @@ fetch_normal:
         break;
     case 0x70: // MERGE
     {
+#if SNGSU_ISLAND_KERNEL && SNGSU_ISLAND_ENTRY && !SNDBG_DEEP && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+        // Island-loop entry at MERGE: the delay PLOT already executed
+        // in Step and the MERGE fetch already advanced, so the kernel
+        // starts mid-iteration (phase 1) instead of after the first
+        // taken BPL. Clean prefix proves MERGE writes R0 as encoded.
+        if (pipeline == 0x1e && !source() && !dest() && !alt1() && !alt2() &&
+            !with() && pipelineClocks == cacheClocks &&
+            remaining - instructionClocks >= 10 * cacheClocks &&
+            m_pRomFast && m_ROMBR <= 0x5f)
+        {
+            const Uint16 base = (Uint16)(stepPC - 1);
+            const Uint32 proof = IslandProof(base);
+            const Bool variant = proof == 2;
+            if (proof)
+            {
+                publishState();
+#if SNDBG_LOG
+                m_Runaway = retired;
+                const Uint32 entryRetired0 = m_Runaway;
+#endif
+                const Int32 tail = RunIslandLoop(
+                    remaining - instructionClocks, (Uint32)cacheClocks,
+                    base, variant, 1);
+                reloadState();
+#if SNDBG_LOG
+                retired = m_Runaway;
+                if (tail != remaining - instructionClocks)
+                {
+                    ++m_IslandEntryRuns;
+                    m_IslandEntryRetired += retired - entryRetired0;
+                }
+#endif
+                if (tail != remaining - instructionClocks)
+                {
+                    if (tail > 0) { remaining = tail; goto fetch_normal; }
+                    remaining = tail + m_LastStepClocks;
+                    publishState();
+                    return TRUE;
+                }
+                // Refused (watchdog boundary): execute MERGE normally.
+            }
+        }
+#endif
         Uint16 res = (Uint16)((m_R[7] & 0xFF00) | ((m_R[8] >> 8) & 0x00FF));
         ov = (res & 0xC0C0) != 0;
         cy = (res & 0xE0E0) != 0;
@@ -1833,6 +2243,16 @@ fetch_normal:
     {
         m_LastStepClocks = instructionClocks;
         if (alt1()) { Uint16 px = Rpix(); setWordZS(px); writeReg(dest(), px); }
+        else if (!SNDBG_DEEP && !(m_POR & 0x03) && (m_Color & 0x0F) &&
+                 (Uint16)(((Uint16)(m_R[2] & 0xFF) << 5) + ((m_R[1] & 0xFF) >> 3)) == m_PixOffset[0] &&
+                 (m_PixFlags[0] | (Uint8)(1 << (m_R[1] & 7))) != 0xFF)
+        {
+            // Inline Plot() common case: opaque, no dither, same pixel
+            // row, row not completed by this pixel. Identical state.
+            m_PixColor[0][m_R[1] & 7] = m_Color;
+            m_PixFlags[0] |= (Uint8)(1 << (m_R[1] & 7));
+            m_R[1]++;
+        }
         else         { Plot(); }
         instructionClocks = m_LastStepClocks;
     }
@@ -1961,19 +2381,31 @@ fetch_normal:
     }
         break;
     case 0xD0: case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xD7:
-    case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: // INC Rn
+    case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: // INC Rn
     {
         Uint16 res = (Uint16)(readReg(n) + 1); setWordZS(res);
         m_R[n] = res;
-        if (n == 14) UpdateRomBuffer();
+    }
+        break;
+    case 0xDE: // INC R14 (ROM address register: refresh prefetch)
+    {
+        Uint16 res = (Uint16)(m_R[14] + 1); setWordZS(res);
+        m_R[14] = res;
+        UpdateRomBuffer();
     }
         break;
     case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: case 0xE6: case 0xE7:
-    case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0xEC: case 0xED: case 0xEE: // DEC Rn
+    case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0xEC: case 0xED: // DEC Rn
     {
         Uint16 res = (Uint16)(readReg(n) - 1); setWordZS(res);
         m_R[n] = res;
-        if (n == 14) UpdateRomBuffer();
+    }
+        break;
+    case 0xEE: // DEC R14
+    {
+        Uint16 res = (Uint16)(m_R[14] - 1); setWordZS(res);
+        m_R[14] = res;
+        UpdateRomBuffer();
     }
         break;
     case 0xA0: case 0xA1: case 0xA2: case 0xA3: case 0xA4: case 0xA5: case 0xA6: case 0xA7:
@@ -2037,6 +2469,39 @@ fetch_normal:
         m_Diag.Branches++;
         if (take) m_Diag.BranchesTaken++;
 #endif
+#if SNDBG_LOG && SNESTICLE_ROMLAB
+        if (take) ++m_Audit[9];
+#endif
+#if SNGSU_ISLAND_KERNEL && !SNDBG_DEEP && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+        if (take && op == 0x0a && pipeline == 0x4c &&
+            (disp == -8 || disp == -10) &&
+            !source() && !dest() && !alt1() && !alt2() && !with() &&
+            pipelineClocks == cacheClocks &&
+            remaining - instructionClocks >= 24 * cacheClocks &&
+            m_pRomFast && m_ROMBR <= 0x5f)
+        {
+            const Uint16 base = (Uint16)(stepPC + disp);
+            const Uint32 proof = IslandProof(base);
+            if (disp == -10 ? proof == 2 : (proof == 1 || proof == 3))
+            {
+                publishState();
+#if SNDBG_LOG
+                m_Runaway = retired;
+#endif
+                const Int32 tail = RunIslandLoop(
+                    remaining - instructionClocks, (Uint32)cacheClocks,
+                    base, disp == -10);
+                reloadState();
+#if SNDBG_LOG
+                retired = m_Runaway;
+#endif
+                if (tail > 0) { remaining = tail; goto fetch_normal; }
+                remaining = tail + m_LastStepClocks;
+                publishState();
+                return TRUE;
+            }
+        }
+#endif
         if (take) stepPC = (Uint16)(stepPC + disp - 1);
         goto retire_flow;                    // Bxx preserves ALT/TO/FROM/WITH
     }
@@ -2050,7 +2515,17 @@ fetch_normal:
         m_Diag.Branches++;
         if (m_R[12] != 0) m_Diag.BranchesTaken++;
 #endif
-#if SNGSU_CACHED_BLOCKS && SNGSU_STRUCTURAL
+#if SNDBG_LOG && SNESTICLE_ROMLAB && SNGSU_DOOM_PLOT_KERNEL && !SNDBG_DEEP
+        // Audit 40..43: Doom-plot LOOP sightings by R12 after decrement
+        // (0/1/2/3+) when the delay slot is PLOT; 44: signature match.
+        if (pipeline == 0x4c)
+        {
+            ++m_Audit[40 + (m_R[12] >= 3 ? 3 : m_R[12])];
+            const Uint32 doff = (Uint16)(m_R[13] - m_CBR);
+            if (doff < 512 && IsDoomPlotLoop(doff)) ++m_Audit[44];
+        }
+#endif
+#if SNGSU_CACHED_BLOCKS && SNGSU_STRUCTURAL && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
         // A taken LOOP can reach a known cached kernel *inside* a long
         // scheduler slice. Enter at the prefetched delay slot rather than
         // interpreting the rest of the loop until the next CPU boundary.
@@ -2058,9 +2533,13 @@ fetch_normal:
         if ((Uint16)(m_R[12] - 1) >= 2 && m_R[12] &&
             pipelineClocks == cacheClocks &&
             remaining - instructionClocks >= 4 * cacheClocks &&
-            (pipeline == 0xd1 || pipeline == 0x4c
+            (pipeline == 0xd1 || pipeline == 0x4c ||
+             (pipeline >= 0x30 && pipeline <= 0x3b)
 #if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
                 || (pipeline >= 0xd0 && pipeline <= 0xdb)
+#endif
+#if SNGSU_LDW_KERNEL && !SNDBG_DEEP
+                || pipeline == 0xda
 #endif
             ))
         {
@@ -2074,11 +2553,31 @@ fetch_normal:
                 const bool store = width == 4 && !m_RomDelay && m_pRamFast &&
                     remaining - instructionClocks >= 2 * (cacheClocks == 1 ? 10 : 14) &&
                     code[0] == 0x31 && code[1] == 0xd1 && code[2] == 0x3c && code[3] == 0xd1;
+                // LOOP;STW(Rn) repeated store, admitted mid-slice at
+                // the delay slot (previously slice-entry only). Same
+                // guards as RunExactCachedKernel: clean R0 source, no
+                // ALT1, no pending ROM event, fast RAM mapped.
+                const bool repeated = width == 2 && pipeline >= 0x30 &&
+                    pipeline <= 0x3b && code[0] == 0x3c &&
+                    code[1] == pipeline && !m_RomDelay && m_pRamFast &&
+                    source() == 0 && !alt1() &&
+                    remaining - instructionClocks >=
+                        2 * cacheClocks + (cacheClocks == 1 ? 5 : 6);
                 const bool plot = width == 2 && code[0] == 0x3c && code[1] == 0x4c
 #if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
                     && pipeline == 0x4c
 #endif
                     ;
+#if SNGSU_PLOT_SPAN_KERNEL && !SNDBG_DEEP
+                const Uint32 spanK = (pipeline == 0x4c && code[0] == 0x4c)
+                    ? PlotSpanLoopWidth(off) : 0;
+                const bool spanplot = spanK &&
+                    remaining - instructionClocks >=
+                        (Int32)(2 * (spanK + 2) * cacheClocks);
+#else
+                const Uint32 spanK = 0;
+                const bool spanplot = false;
+#endif
 #if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
                 const bool texture = pipeline == 0x4c && code[0] == 0x70 &&
                     remaining - instructionClocks >= 11 * cacheClocks && IsTextureLoop(off);
@@ -2099,7 +2598,21 @@ fetch_normal:
 #else
                 const bool edge = false;
 #endif
-                if (store || plot || texture || copy || edge)
+#if SNGSU_LDW_KERNEL && !SNDBG_DEEP
+                const bool ldw = pipeline == 0xda && code[0] == 0x41 &&
+                    remaining - instructionClocks >= 10 * cacheClocks + 12 &&
+                    IsLdwLoop(off);
+#else
+                const bool ldw = false;
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL && !SNDBG_DEEP
+                const bool doomplot = pipeline == 0x4c && code[0] == 0x4e &&
+                    remaining - instructionClocks >= 6 * cacheClocks &&
+                    IsDoomPlotLoop(off);
+#else
+                const bool doomplot = false;
+#endif
+                if (store || repeated || plot || texture || copy || edge || ldw || doomplot || spanplot)
                 {
                     // Publish exactly the state after LOOP, before the
                     // slot fetch. The existing kernels own all subsequent
@@ -2122,7 +2635,18 @@ fetch_normal:
 #if SNGSU_TEXTURE_KERNEL && !SNDBG_DEEP
                         texture ? RunTextureLoop(budget, cacheClocks) :
 #endif
+#if SNGSU_LDW_KERNEL && !SNDBG_DEEP
+                        ldw ? RunLdwLoop(budget, cacheClocks, 0) :
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL && !SNDBG_DEEP
+                        doomplot ? RunDoomPlotLoop(budget, cacheClocks) :
+#endif
+#if SNGSU_PLOT_SPAN_KERNEL && !SNDBG_DEEP
+                        spanplot ? RunPlotSpanKernel(budget, cacheClocks, spanK) :
+#endif
                         store ? RunExactStoreKernel(budget, 3, cacheClocks)
+                        : repeated ? RunRepeatedStoreKernel(budget, cacheClocks,
+                                                            pipeline & 15, TRUE)
                         : RunExactPlotKernel(budget, cacheClocks, TRUE);
                     reloadState();
 #if SNDBG_LOG
@@ -2330,20 +2854,42 @@ retire_flow:
     // Wide admission may probe an unhinted cold site with enough budget.
     {
         const Int32 branchBudget=remaining-instructionClocks;
-        if(branchBudget>=8) {
+        if(branchBudget>=(SNGSU_JIT_FULL?4:24)) { // short budgets cannot profit from dispatch (FULL: coverage first)
             const Uint16 target=(Uint16)(stepPC+1);
-            bool hot=LookupJitHint(target,pipeline,branchBudget)!=0;
+            Uint32 flowToken=LookupJitHint(target,pipeline,branchBudget);
+            if(flowToken) {
+                // Token readiness bits (requirements&7) reject leaves whose
+                // RAM/ROM pending state cannot pass the native guards, and
+                // a guard failure parks the hint in cooldown instead of
+                // re-entering the dispatcher at every flow boundary.
+                const unsigned ready=((!m_RamDelay||m_RamBufValid)?1u:0u)|
+                    ((!m_RomDelay&&m_RomBufValid)?2u:0u)|(!m_RomDelay?4u:0u);
+                if(((flowToken>>29)&ready)!=((flowToken>>29)&7u)) flowToken=0;
+            }
+            bool hot=flowToken!=0;
 #if SNGSU_JIT_WIDE
-            // Only a real control-flow boundary can trigger a cold lookup
-            // within a slice. A shared per-PC backoff limits failed probes.
-            if(!hot && !jitHint[target] && jitValidationActive && branchBudget>=40 &&
-               pipeline!=0 && pipeline!=2) {
-                Uint8 &cooldown=jitCooldown[target];
-                if(cooldown) --cooldown;
-                else { jitBranchAdmission=true; hot=true; }
+            // Cold admission bookkeeping is sampled 1-in-64 flow
+            // boundaries; hot hints above stay exact and unsampled.
+            if(!hot && branchBudget>=(SNGSU_JIT_FULL?4:24) && pipeline!=0 && pipeline!=2 &&
+               ((SNGSU_JIT_FULL && (!SNGSU_JIT_AGG || (SNGSU_JIT_AGG_FULL && !SNGSU_JIT_AGG_FULL_SAMPLE))) || ((++jitFlowProbeTick)&((1u<<SNGSU_JIT_AGG_PROBE_SHIFT)-1u))==0)) {
+                if(jitBranchHot[JitPcSlot(target)]<248) jitBranchHot[JitPcSlot(target)]+=8;
+                if(SNGSU_JIT_FULL && SNGSU_JIT_AGG_FULL && SNGSU_JIT_AGG_FULL_FASTNEG &&
+                   jitCooldown[JitPcSlot(target)]) {
+                    // Negative cache hit: stay in Step instead of paying
+                    // the dispatcher round-trip for a known refusal.
+                    --jitCooldown[JitPcSlot(target)];
+                }
+                else if(SNGSU_JIT_FULL) { jitBranchAdmission=true; hot=true; }
+                else if(!jitHint[JitPcSlot(target)] && jitValidationActive &&
+                   branchBudget>=(jitBranchHot[JitPcSlot(target)]>=64?24:40)) {
+                    Uint8 &cooldown=jitCooldown[JitPcSlot(target)];
+                    if(cooldown) --cooldown;
+                    else { jitBranchAdmission=true; hot=true; }
+                }
             }
 #endif
             if(hot) {
+                jitPendingToken=flowToken;
                 ++stepPC;
                 m_LastStepClocks = instructionClocks;
                 publishState();
@@ -2362,7 +2908,7 @@ retire_pc:
     // Keep the normal retirement path in the same decoder. A single
     // legacy Run(1) still has zero budget and cannot enter another opcode.
     // Deep mode retains its per-opcode profiling scope.
-    if (instructionClocks > 0 && remaining > instructionClocks)
+    if (remaining > instructionClocks)
     {
         remaining -= instructionClocks;
         goto fetch_normal;
@@ -2402,6 +2948,16 @@ retire_pc:
 #undef signFlag
 #undef zeroFlag
 
+
+
+// Legacy Run() must not inline a second copy of the whole Step decoder:
+// on the EE that duplicate (11 KB) evicts the hot RunActiveCycles Step
+// from the 16 KB I-cache even when the JIT never enters a leaf.
+__attribute__((noinline)) SNGSU_COLD_TEXT Bool SNGSU::StepOnce(Int32 &remaining,Uint32 &retired,Uint32 &fused,Int32 cacheClocks)
+{
+    return Step(remaining,retired,fused,cacheClocks);
+}
+
 void SNGSU::Run(Int32 nInstructions)
 {
     // API mantida para as bancadas host-side e chamadas legadas que pedem
@@ -2411,7 +2967,7 @@ void SNGSU::Run(Int32 nInstructions)
     Uint32 retired = m_Runaway, fused = 0;
     if (m_bGo)
         while (nInstructions-- > 0)
-            if (!Step(single, retired, fused, cacheClocks)) break;
+            if (!StepOnce(single, retired, fused, cacheClocks)) break;
 #if SNDBG_LOG
     m_Runaway = retired;
     m_FusedInstructions += fused;
@@ -2424,7 +2980,7 @@ void SNGSU::Run(Int32 nInstructions)
 // iterations whose three (or two) fetched bytes are already cached.
 // Nothing is generated at runtime: we revalidate bytes on every entry,
 // retire exact guest clocks, and retain Step for every other instruction.
-Int32 SNGSU::RunCachedLoop(Int32 remaining)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunCachedLoop(Int32 remaining)
 {
 #if SNGSU_CACHED_BLOCKS
     const Uint32 clock = 2u - (m_CLSR & 1u);
@@ -2505,7 +3061,7 @@ Int32 SNGSU::RunCachedLoop(Int32 remaining)
 
 // Two measured hot byte sequences, selected only from valid live cache.
 // The store kernel accepts all four pipeline rotations, not just LOOP.
-Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
                                       Uint32 distance, Uint32 clock)
 {
     // The slice gate verified the anchor, cache line, clock and count.
@@ -2525,6 +3081,25 @@ Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
        code[0]>=0x20 && code[0]<=0x2b && remaining>=(Int32)(10*clock) &&
        !(m_RomDelay | m_RamDelay) && IsEdgeLoop(off,m_Pipeline))
         return RunEdgeLoop(remaining,clock);
+#endif
+#if SNGSU_LDW_KERNEL && !SNDBG_DEEP
+    if (((!distance && m_Pipeline == 0xda) ||
+         (distance == 1 && m_Pipeline == 0x41)) &&
+        code[0] == 0x41 && IsLdwLoop(off))
+        return RunLdwLoop(remaining, clock, distance);
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL && !SNDBG_DEEP
+    if (!distance && m_Pipeline == 0x4c &&
+        remaining >= (Int32)(6 * clock) && IsDoomPlotLoop(off))
+        return RunDoomPlotLoop(remaining, clock);
+#endif
+#if SNGSU_PLOT_SPAN_KERNEL && !SNDBG_DEEP
+    if (!distance && m_Pipeline == 0x4c && !m_bAlt1 && code[0] == 0x4c)
+    {
+        const Uint32 k = PlotSpanLoopWidth(off);
+        if (k && remaining >= (Int32)(2 * (k + 2) * clock))
+            return RunPlotSpanKernel(remaining, clock, k);
+    }
 #endif
     if (code[0] == 0x3c)
     {
@@ -2547,8 +3122,10 @@ Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
     static const Uint8 storeLoop[] = {0x31, 0xd1, 0x3c, 0xd1};
     if (code[anchor] != m_Pipeline || memcmp(code, storeLoop, sizeof(storeLoop)))
         return remaining;
-    // On the store-first rotation the incoming prefix may be meaningful.
-    // Keep it on the generic path rather than guessing the source/width.
+    // Only the store-first rotation sees the incoming prefix: anchors
+    // 1/3 start with INC R1 and anchor 2 with LOOP, both of which
+    // consume/discard prefixes in Step, so their STW is always the
+    // clean word store of R0 this kernel performs.
     if (!anchor && (m_Sreg != 0 || m_bAlt1)) return remaining;
     return RunExactStoreKernel(remaining, anchor, clock);
 }
@@ -2556,7 +3133,7 @@ Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 off,
 // LOOP/STW(Rn) writes the same value to the same address every time.
 // No ROM event or guest read can observe the intermediate copies. Preserve
 // initial pending write, final low byte, final high-byte latch, and all clocks.
-Int32 SNGSU::RunRepeatedStoreKernel(Int32 remaining, Uint32 clock, Uint8 reg, Bool slotFirst)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunRepeatedStoreKernel(Int32 remaining, Uint32 clock, Uint8 reg, Bool slotFirst)
 {
     const Int32 latency = clock == 1 ? 5 : 6;
     const Int32 before = (Int32)(slotFirst ? clock : 2 * clock);
@@ -2621,7 +3198,7 @@ Int32 SNGSU::RunRepeatedStoreKernel(Int32 remaining, Uint32 clock, Uint8 reg, Bo
     return remaining - firstCost - (Int32)(loops - 1) * steadyCost;
 }
 
-Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
 {
     const Int32 latency = (Int32)clock + 4;
     const Int32 before = (Int32)(((4 - anchor) & 3u) + 1) * (Int32)clock;
@@ -2740,7 +3317,7 @@ Int32 SNGSU::RunExactStoreKernel(Int32 remaining, Uint32 anchor, Uint32 clock)
 
 // Collapse only the interior of a sequential pixel row. The final pixel
 // (which can flush the secondary cache) always uses the original Plot.
-inline Uint32 SNGSU::PlotInterior(Uint32 maxPairs)
+inline Uint32 SNGSU::PlotInterior(Uint32 maxPairs, Bool decR12)
 {
     if (maxPairs < 2 || m_RomDelay || (!SNGSU_PLOT_SPANS && m_RamDelay)) return 0;
     const Uint8 x = (Uint8)m_R[1], y = (Uint8)m_R[2];
@@ -2781,7 +3358,7 @@ inline Uint32 SNGSU::PlotInterior(Uint32 maxPairs)
     m_PixFlags[0] = (Uint8)((1u << (start + n)) - 1);
 #endif
     m_R[1] = (Uint16)(m_R[1] + n);
-    m_R[12] = (Uint16)(m_R[12] - n);
+    if (decR12) m_R[12] = (Uint16)(m_R[12] - n);
 #if SNDBG_DEEP
     m_Diag.Plots += n;
 #endif
@@ -2805,7 +3382,7 @@ Bool SNGSU::IsTextureLoop(Uint32 off) const
         c[8] == 0xdf && c[9] == 0x3c && c[10] == 0x4c;
 }
 
-Int32 SNGSU::RunTextureLoop(Int32 remaining, Uint32 clock)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunTextureLoop(Int32 remaining, Uint32 clock)
 {
     if (m_Sreg || m_Dreg || m_bAlt1 || m_bAlt2 || m_bB ||
         m_Pipeline != 0x4c || m_R[15] != m_R[13] || !m_R[12] ||
@@ -2866,6 +3443,837 @@ Int32 SNGSU::RunTextureLoop(Int32 remaining, Uint32 clock)
 }
 #endif
 
+#if SNGSU_ISLAND_KERNEL && !SNDBG_DEEP
+// Exact kernel for the Yoshi's Island title raster loop (and its variant):
+//   PLOT(delay) MERGE TO R14 ADD Rn WITH R8 SUB Rn GETC BPL -8
+//   PLOT(delay) MERGE TO R14 ADD Rn WITH R8 ADD Rn FROM Rn SUB R8 GETC BPL -10
+// Admission happens on the taken BPL in Step, with the delay-slot PLOT in
+// the pipeline and R15 at MERGE. Every fetch clock, ROM/RAM pending event,
+// flag, prefix and exit boundary below mirrors the scalar Step sequence;
+// only dispatch/fetch decoding of the proven bytes is removed. The final
+// not-taken iteration (including its delay PLOT) is executed here only
+// when the budget proves Step would execute it too.
+Bool SNGSU::IsIslandLoop(Uint32 off, Bool variant) const
+{
+    const Uint32 width = variant ? 11u : 9u;
+    if (off > 512u - width || !(m_CacheValid & (1u << (off >> 4))) ||
+        !(m_CacheValid & (1u << ((off + width - 1) >> 4)))) return FALSE;
+    const Uint8 *c = m_Cache + off;
+    // Operand registers are cached at entry, so they must be ones the
+    // loop itself never writes (not R0/R1/R2/R7/R8/R14/R15).
+    const auto stable = [](Uint8 op) {
+        const Uint8 r = op & 15;
+        return r == 3 || r == 4 || r == 5 || r == 6 || r >= 9;
+    };
+    if (c[0] != 0x70 || c[1] != 0x1e || c[2] < 0x50 || c[2] > 0x5d ||
+        !stable(c[2]) || c[3] != 0x28) return FALSE;
+    if (!variant)
+        return c[4] >= 0x60 && c[4] <= 0x6d && stable(c[4]) && c[5] == 0xdf &&
+               c[6] == 0x0a && c[7] == 0xf8 && c[8] == 0x4c;
+    return c[4] >= 0x50 && c[4] <= 0x5d && stable(c[4]) &&
+           c[5] >= 0xb0 && c[5] <= 0xbd && stable(c[5]) &&
+           c[6] == 0x68 && c[7] == 0xdf && c[8] == 0x0a &&
+           c[9] == 0xf6 && c[10] == 0x4c;
+}
+
+
+#if SNGSU_ISLAND_KERNEL && !SNDBG_DEEP
+Uint32 SNGSU::IslandProof(Uint16 base)
+{
+#if SNGSU_ADMISSION_PROOF
+    const Uint32 key = (Uint32)base | ((Uint32)m_CBR << 16);
+    if (key == m_IslandProofKey && m_IslandProofEpoch == m_CacheEpoch)
+        return m_IslandProofCode;
+#endif
+    const Uint32 off = (Uint16)(base - m_CBR);
+    Uint32 code = 0;
+    if (off < 512)
+    {
+        if (IsIslandLoop(off, TRUE)) code = 2;
+        else if (IsIslandLoop(off, FALSE))
+        {
+            code = 1;
+            if (off >= 4)
+            {
+                const Uint8 *c = m_Cache + off - 4;
+                if (c[0] == 0x2c && c[1] == 0x11 && c[2] == 0x23 && c[3] == 0x18)
+                    code = 3;
+            }
+        }
+    }
+#if SNGSU_ADMISSION_PROOF
+    m_IslandProofKey = key;
+    m_IslandProofEpoch = m_CacheEpoch;
+    m_IslandProofCode = code;
+#endif
+    return code;
+}
+#endif
+
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunIslandLoop(Int32 remaining, Uint32 clock,
+                                               Uint16 base, Bool variant,
+                                               Uint32 phase)
+{
+    const Uint8 *c = m_Cache + (Uint16)(base - m_CBR);
+    const Uint16 addReg = m_R[c[2] & 15];
+    const Uint16 subReg = variant ? 0 : m_R[c[4] & 15];
+    const Uint16 varAdd = variant ? m_R[c[4] & 15] : 0;
+    const Uint16 varFrom = variant ? m_R[c[5] & 15] : 0;
+    const Uint16 mergeHi = (Uint16)(m_R[7] & 0xff00);
+    Uint16 r0 = m_R[0], r8 = m_R[8], r14 = m_R[14];
+    Int32 zs = m_ZS;
+    Bool cy = m_bCY, ov = m_bOV;
+    Uint32 retired = 0;
+    const Int32 iterClocks = (variant ? 11 : 9) * (Int32)clock;
+    const Int32 romWaitMax = (variant || clock == 2) ? 0 : 2;
+    // Fast event path (clock=1, no pending RAM write at entry): the ROM
+    // latency sequence is fixed per iteration (R14 write, 3 or 5 fetches,
+    // GETC wait of 2 or 0), so the byte can be read directly from the
+    // fast ROM map and the delay state published arithmetically instead
+    // of AdvancePendingClocks/RomReadByte calls per iteration. A PLOT
+    // flush can create a RAM delay mid-run; segments then fall back to
+    // AdvanceFetchEvents until it drains, preserving event order.
+    const Bool fastEvents = clock == 1 && m_pRomFast && !m_RamDelay && !m_RomDelay;
+    const FastRomBank romMap = m_FastRomBank[m_ROMBR];
+#if SNGSU_PLOT_HOIST
+    // POR and R2 (Y) cannot change inside this kernel: only R0/R1/R8/R14
+    // and COLOR are written, and Plot() never writes POR/R2.
+    const Bool plotPorFast = !(m_POR & 0x03);
+    const Uint16 plotYBase = (Uint16)((m_R[2] & 0xff) << 5);
+#endif
+    const auto plot = [&]() {
+        // Step's inline PLOT common case, else the full Plot().
+#if SNGSU_PLOT_HOIST
+        if (plotPorFast && (m_Color & 0x0f) &&
+            (Uint16)(plotYBase + ((m_R[1] & 0xff) >> 3)) == m_PixOffset[0] &&
+#else
+        if (!(m_POR & 0x03) && (m_Color & 0x0f) &&
+            (Uint16)(((Uint16)(m_R[2] & 0xff) << 5) + ((m_R[1] & 0xff) >> 3)) == m_PixOffset[0] &&
+#endif
+            (m_PixFlags[0] | (Uint8)(1 << (m_R[1] & 7))) != 0xff)
+        {
+            m_PixColor[0][m_R[1] & 7] = m_Color;
+            m_PixFlags[0] |= (Uint8)(1 << (m_R[1] & 7));
+            m_R[1]++;
+        }
+        else Plot();
+    };
+    // Entry phases 1/2 start at MERGE with the delay PLOT already
+    // executed in Step (phase 1) or not yet fetched (phase 2, slice
+    // entry with MERGE in the pipeline). The first partial iteration
+    // debits iterClocks-(phase==1?2:1)*clock and retires one opcode
+    // fewer in phase 1, where Step already counted the MERGE fetch.
+    Uint32 firstPhase = phase;
+    for (;;)
+    {
+#if SNDBG_LOG
+        if (m_Runaway <= 2000000u && 2000000u - m_Runaway < retired + 11)
+        { if (firstPhase) return remaining; break; }
+        if (0xffffffffu - m_Runaway < retired + 11)
+        { if (firstPhase) return remaining; break; }
+#endif
+        if (firstPhase)
+        {
+            // Refuse without touching state: the canonical exit below
+            // publishes the delay-PLOT boundary, which is not where a
+            // MERGE entry stands. Callers pre-check the budget, so
+            // this only fires on the watchdog boundary.
+            if (remaining < iterClocks - (Int32)((firstPhase == 1 ? 2 : 1) * clock)
+                            + (Int32)clock + romWaitMax)
+                return remaining;
+            if (firstPhase == 2) AdvanceFetchEvents((Int32)clock);
+        }
+        else
+        {
+        if (remaining < iterClocks + (Int32)clock + romWaitMax) break;
+        // Delay-slot PLOT: fetch advance, then plot with the color the
+        // previous GETC latched.
+        AdvanceFetchEvents((Int32)clock);
+        m_LastStepClocks = (Int32)clock;
+        plot();
+        remaining -= m_LastStepClocks;
+        ++retired;
+        if (remaining < iterClocks - (Int32)clock + romWaitMax)
+        {
+            // Budget spent inside PLOT flush waits: publish the exact
+            // next prefetched MERGE and let Step continue.
+            m_R[0] = r0; m_R[8] = r8; m_R[14] = r14;
+            m_ZS = zs; m_bCY = cy; m_bOV = ov;
+            ResetPrefix();
+            m_Pipeline = 0x70;
+            m_PipelineFetchClocks = (Int32)clock;
+            m_R[15] = (Uint16)(base + 1);
+#if SNDBG_LOG
+            m_Runaway += retired; m_IslandRetired += retired; ++m_IslandRuns;
+            m_BlockInstructions += retired; ++m_BlockRuns;
+#endif
+            return remaining;
+        }
+        }
+        // MERGE, TO R14, ADD Rn fetches. No ROM event is pending here
+        // (GETC synced it); a RAM pixel write may still be draining.
+        // Entry phases already advanced the MERGE fetch.
+        if (!fastEvents || m_RamDelay)
+            AdvanceFetchEvents((Int32)((firstPhase ? 2 : 3) * clock));
+        r0 = (Uint16)(mergeHi | ((r8 >> 8) & 0xff));
+        {
+            const Uint32 sum = (Uint32)r0 + addReg;
+            r14 = (Uint16)sum;
+            cy = sum > 0xffffu;
+            ov = ((~(r0 ^ addReg)) & (r0 ^ sum) & 0x8000) != 0;
+            zs = (Int16)r14;
+        }
+        m_R[14] = r14;
+        if (fastEvents && !m_RamDelay)
+        {
+            m_RomPendingBank = m_ROMBR;
+            m_RomPendingAddr = r14;
+            m_RomDelay = 5;
+            m_bRomRead = TRUE;
+            // WITH/SUB/GETC fetches drain 3 (main) or 5 (variant).
+            m_RomDelay = variant ? 0 : 2;
+            if (variant)
+            {
+                m_RomBuffer = romMap.base[r14 & romMap.mask];
+                m_RomBufValid = TRUE;
+                m_bRomRead = FALSE;
+            }
+        }
+        else
+        {
+            UpdateRomBuffer();
+            AdvanceFetchEvents((Int32)((variant ? 5 : 3) * clock));
+        }
+        if (!variant)
+        {
+            const Uint32 a = r8, b = subReg;
+            const Uint32 r = a + ((~b) & 0xffff) + 1;
+            r8 = (Uint16)r;
+            cy = r > 0xffffu;
+            ov = ((a ^ b) & (a ^ r) & 0x8000) != 0;
+            zs = (Int16)r8;
+        }
+        else
+        {
+            // ADD Rn flags are overwritten by SUB below; only R8 matters.
+            r8 = (Uint16)(r8 + varAdd);
+            // FROM Rn is a prefix here (ADD cleared B): SUB R8 computes
+            // R0 = Rn - R8 and owns the flags BPL tests.
+            const Uint32 a = varFrom, b = r8;
+            const Uint32 r = a + ((~b) & 0xffff) + 1;
+            r0 = (Uint16)r;
+            cy = r > 0xffffu;
+            ov = ((a ^ b) & (a ^ r) & 0x8000) != 0;
+            zs = (Int16)r0;
+        }
+        if (m_RomDelay > 0)
+        {
+            remaining -= m_RomDelay;
+            if (fastEvents && !m_RamDelay)
+            {
+                m_RomDelay = 0;
+                m_RomBuffer = romMap.base[r14 & romMap.mask];
+                m_RomBufValid = TRUE;
+                m_bRomRead = FALSE;
+            }
+            else AdvanceFetchEvents(m_RomDelay);
+        }
+#if SNGSU_PLOT_HOIST
+        if (!(m_POR & 0x0c)) m_Color = m_RomBuffer;
+        else ColorWrite(m_RomBuffer);
+#else
+        ColorWrite(m_RomBuffer);
+#endif
+        // BPL fetch + displacement fetch.
+        if (!fastEvents || m_RamDelay)
+            AdvanceFetchEvents((Int32)(2 * clock));
+        remaining -= iterClocks - (Int32)clock
+                     - (Int32)(firstPhase == 1 ? clock : 0);
+        retired += (variant ? 9 : 7) - (firstPhase == 1 ? 1 : 0);
+        firstPhase = 0;
+        if (zs < 0)
+        {
+            // Not taken: the delay PLOT still executes (budget proved
+            // above), then Step owns the fall-through byte.
+            AdvanceFetchEvents((Int32)clock);
+            m_Pipeline = CodeRead((Uint16)(base + (variant ? 11 : 9)),
+                                  m_PipelineFetchClocks, (Int32)clock);
+            m_LastStepClocks = (Int32)clock;
+            plot();
+            remaining -= m_LastStepClocks;
+            ++retired;
+            m_R[0] = r0; m_R[8] = r8; m_R[14] = r14;
+            m_ZS = zs; m_bCY = cy; m_bOV = ov;
+            ResetPrefix();
+            m_R[15] = (Uint16)(base + (variant ? 12 : 10));
+#if SNDBG_LOG
+            m_Runaway += retired; m_IslandRetired += retired; ++m_IslandRuns;
+            m_BlockInstructions += retired; ++m_BlockRuns;
+#endif
+            return remaining;
+        }
+    }
+    // Budget (or watchdog) exit before the delay PLOT: pipeline and R15
+    // are exactly where the taken BPL left them.
+    m_R[0] = r0; m_R[8] = r8; m_R[14] = r14;
+    m_ZS = zs; m_bCY = cy; m_bOV = ov;
+    ResetPrefix();
+    m_Pipeline = 0x4c;
+    m_PipelineFetchClocks = (Int32)clock;
+    m_R[15] = base;
+    m_LastStepClocks = (Int32)(2 * clock);
+#if SNDBG_LOG
+    if (retired) {
+        m_Runaway += retired; m_IslandRetired += retired; ++m_IslandRuns;
+        m_BlockInstructions += retired; ++m_BlockRuns;
+    }
+#endif
+    return remaining;
+}
+#endif
+
+
+
+#if SNGSU_LDW_KERNEL && !SNDBG_DEEP
+// Exact kernel for the Yoshi's Island title word-copy loop:
+//   LDW (R1)  STW (R10)  INC R1  INC R1  INC R10  LOOP  INC R10 (delay)
+// (audit PCs $C732-$C737 + delay $C738, R13=$C732, ~1,673 iterations/f
+// in the heavy title window). Each taken unit below is the delay slot
+// plus the six body opcodes; with SNGSU_LDW_FINAL the final not-taken
+// unit (R12==1) and its trailing delay slot also run here. Admission requires the proven cache
+// bytes, fast RAM mapped and no ROM event pending (a ROM prefetch would
+// drain inside the LDW/STW waits; refusing keeps every exit boundary
+// identical to Step). A pending RAM write is drained exactly where
+// Step drains it: during the delay/LDW fetches, or as the LDW wait.
+// Clocks per taken unit: 7 fetches + LDW latency 2*(clock+4) + STW
+// latency (clock+4) = 10*clock+12, plus any initial RAM-write wait.
+// CY/OV are untouched by every opcode in the loop; Z/S end as LOOP's.
+Bool SNGSU::IsLdwLoop(Uint32 off) const
+{
+    if (off > 505 || !(m_CacheValid & (1u << (off >> 4))) ||
+        !(m_CacheValid & (1u << ((off + 6) >> 4)))) return FALSE;
+    const Uint8 *c = m_Cache + off;
+    return c[0] == 0x41 && c[1] == 0x3a && c[2] == 0xd1 && c[3] == 0xd1 &&
+           c[4] == 0xda && c[5] == 0x3c && c[6] == 0xda;
+}
+
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunLdwLoop(Int32 remaining, Uint32 clock,
+                                             Uint32 phase)
+{
+    if (m_RomDelay || !m_pRamFast || m_R[12] < 2 ||
+        m_PipelineFetchClocks != (Int32)clock)
+    {
+#if SNDBG_LOG && SNESTICLE_ROMLAB
+        ++m_Audit[m_RomDelay ? 37 : 39];
+#endif
+        return remaining;
+    }
+    if (phase ? (m_Pipeline != 0x41 || m_Sreg || m_Dreg || m_bAlt1 ||
+                 m_bAlt2 || m_bB || m_R[15] != (Uint16)(m_R[13] + 1))
+              : (m_Pipeline != 0xda || m_R[15] != m_R[13]))
+        return remaining;
+    const Int32 unit = 10 * (Int32)clock + 12;
+    // First unit may wait for a pending RAM write at the LDW: the
+    // delay+LDW fetches (phase 0) or the LDW fetch alone (phase 1)
+    // drain part of it first. Later units never wait: the STW high
+    // byte (latency clock+4) drains during the five following fetches.
+    const Int32 firstWait = m_RamDelay > (Int32)((2 - phase) * clock)
+        ? m_RamDelay - (Int32)((2 - phase) * clock) : 0;
+    const Int32 firstCost = unit - (Int32)(phase * clock) + firstWait;
+    if (remaining < firstCost)
+    {
+#if SNDBG_LOG && SNESTICLE_ROMLAB
+        ++m_Audit[38];
+#endif
+        return remaining;
+    }
+    Uint32 units = 1 + (Uint32)(remaining - firstCost) / (Uint32)unit;
+    const Uint32 taken = (Uint32)(m_R[12] - 1);
+    if (units > taken) units = taken;
+#if SNDBG_LOG
+    if (m_Runaway <= 2000000u && units > (2000000u - m_Runaway) / 7)
+        units = (2000000u - m_Runaway) / 7;
+    if (units > (0xffffffffu - m_Runaway) / 7)
+        units = (0xffffffffu - m_Runaway) / 7;
+    if (!units) return remaining;
+#endif
+#if SNGSU_LDW_FINAL
+    // Final not-taken unit (R12==1 after the taken units) plus its
+    // delay-slot INC R10, executed here instead of seven Step
+    // dispatches when the budget proves Step would run it too. Cost
+    // is one more unit plus the delay fetch; the pending high byte
+    // drains during the delay+LDW fetches, so no extra wait. Exit
+    // state mirrors Step after the delay slot: fall-through byte
+    // prefetched, R15 past it, write buffer drained (five fetches
+    // since the STW), Z/S owned by the delay INC R10.
+    const Int32 takenCost = firstCost + (Int32)(units - 1) * unit;
+    Bool doFinal = units == taken &&
+        remaining >= takenCost + unit + (Int32)clock;
+#if SNDBG_LOG
+    if (doFinal && m_Runaway <= 2000000u &&
+        units * 7 - phase + 8 > 2000000u - m_Runaway)
+        doFinal = FALSE;
+    if (doFinal && units * 7 - phase + 8 > 0xffffffffu - m_Runaway)
+        doFinal = FALSE;
+#endif
+#else
+    const Bool doFinal = FALSE;
+#endif
+    Uint8 *const ram = m_pRamFast;
+    const Uint32 mask = m_uRamMask;
+    const Uint32 bank = (Uint32)(m_RAMBR & 1) << 16;
+    Uint16 r0 = m_R[0], r1 = m_R[1], r10 = m_R[10];
+    Uint16 lastRam = m_LastRamAddr;
+    // Drain the incoming pending write before the first load, exactly
+    // where Step's fetch advances / LDW wait would commit it.
+    if (m_RamDelay > 0 && m_RamBufValid)
+        ram[m_RamPendingAddr & mask] = m_RamPendingData;
+    Uint32 pendingAddr = 0;
+    Uint8 pendingData = 0;
+    Bool pending = FALSE;
+    // Block copy when byte order is preserved (same R1/store parity),
+    // both spans are single physical runs and disjoint (sequential
+    // load/store would observe its own writes on overlap). All but the
+    // final high byte commit; it stays buffered exactly as scalar.
+    if (units >= 8 && mask)
+    {
+        const Uint16 firstStore = (Uint16)(r10 + (phase ? 0 : 1));
+        if (((r1 ^ firstStore) & 1) == 0)
+        {
+            const Uint32 src0 = (bank | (r1 & 0xfffeu)) & mask;
+            const Uint32 dst0 = (bank | (firstStore & 0xfffeu)) & mask;
+            const Uint32 bytes = units * 2;
+            if (src0 + bytes <= mask + 1 && dst0 + bytes <= mask + 1 &&
+                (Uint32)(r1 & 0xfffeu) + bytes <= 0x10000u &&
+                (Uint32)(firstStore & 0xfffeu) + bytes <= 0x10000u &&
+                (src0 + bytes <= dst0 || dst0 + bytes <= src0))
+            {
+                memcpy(ram + dst0, ram + src0, bytes - 1);
+                const Uint16 lastSrc = (Uint16)(r1 + (units - 1) * 2);
+                const Uint16 lastStore = (Uint16)(firstStore + (units - 1) * 2);
+                const Uint8 b0 = ram[src0 + bytes - 2], b1 = ram[src0 + bytes - 1];
+                r0 = (lastSrc & 1) ? (Uint16)((b0 << 8) | b1)
+                                   : (Uint16)(b0 | (b1 << 8));
+                pendingAddr = (bank | (lastStore & 0xfffeu)) + 1;
+                pendingData = (lastSrc & 1) ? b0 : b1;
+                pending = TRUE;
+                lastRam = lastStore;
+                r1 = (Uint16)(r1 + units * 2);
+                r10 = (Uint16)(firstStore + (units - 1) * 2 + 1);
+                goto ldw_done;
+            }
+        }
+    }
+    for (Uint32 u = 0; u < units; ++u)
+    {
+        if (!phase || u) ++r10;              // delay-slot INC R10
+        // The previous STW high byte commits during the fetches
+        // before this LDW, so the load observes it.
+        if (pending) ram[pendingAddr & mask] = pendingData;
+        const Uint32 src = (bank | (r1 & 0xfffeu)) & mask;
+        Uint16 value;
+        if (mask)
+        {
+            const Uint8 b0 = ram[src], b1 = ram[src + 1];
+            value = (r1 & 1) ? (Uint16)((b0 << 8) | b1)
+                             : (Uint16)(b0 | (b1 << 8));
+        }
+        else value = (Uint16)(ram[0] | (ram[0] << 8));
+        r0 = value;
+        lastRam = r1;                        // LDW sets LastRamAddr
+        const Uint16 storeAddr = r10;
+        Uint16 stored = value;
+        if (storeAddr & 1) stored = (Uint16)((stored >> 8) | (stored << 8));
+        const Uint32 dst = bank | (storeAddr & 0xfffeu);
+        ram[dst & mask] = (Uint8)stored;     // STW low byte
+        pendingAddr = dst + 1;               // high byte stays buffered
+        pendingData = (Uint8)(stored >> 8);
+        pending = TRUE;
+        lastRam = storeAddr;                 // STW sets LastRamAddr
+        r1 = (Uint16)(r1 + 2);               // INC R1, INC R1
+        ++r10;                               // INC R10
+    }
+ldw_done:
+#if SNGSU_LDW_FINAL
+    if (doFinal)
+    {
+        ++r10;                               // delay-slot INC R10
+        if (pending) ram[pendingAddr & mask] = pendingData;
+        const Uint32 src = (bank | (r1 & 0xfffeu)) & mask;
+        Uint16 value;
+        if (mask)
+        {
+            const Uint8 b0 = ram[src], b1 = ram[src + 1];
+            value = (r1 & 1) ? (Uint16)((b0 << 8) | b1)
+                             : (Uint16)(b0 | (b1 << 8));
+        }
+        else value = (Uint16)(ram[0] | (ram[0] << 8));
+        r0 = value;
+        lastRam = r1;
+        const Uint16 storeAddr = r10;
+        Uint16 stored = value;
+        if (storeAddr & 1) stored = (Uint16)((stored >> 8) | (stored << 8));
+        const Uint32 dst = bank | (storeAddr & 0xfffeu);
+        ram[dst & mask] = (Uint8)stored;
+        ram[(dst + 1) & mask] = (Uint8)(stored >> 8); // drained by delay
+        // Step retains the drained latch address/data in state.
+        m_RamPendingAddr = dst + 1;
+        m_RamPendingData = (Uint8)(stored >> 8);
+        lastRam = storeAddr;
+        r1 = (Uint16)(r1 + 2);
+        r10 = (Uint16)(r10 + 2);             // INC R10 + delay INC R10
+        m_R[0] = r0; m_R[1] = r1; m_R[10] = r10;
+        m_R[12] = 0;
+        m_LastRamAddr = lastRam;
+        SetZSfromWord(r10);                  // delay INC owns Z/S
+        ResetPrefix();
+        m_Pipeline = CodeRead((Uint16)(m_R[13] + 7),
+                              m_PipelineFetchClocks, (Int32)clock);
+        m_R[15] = (Uint16)(m_R[13] + 8);
+        m_RamDelay = 0;
+        m_RamBufValid = FALSE;
+        m_LastStepClocks = (Int32)clock;     // delay fetch cost
+        const Uint32 retiredFinal = units * 7 - phase + 8;
+#if SNDBG_LOG
+        m_Runaway += retiredFinal;
+        m_LdwRetired += retiredFinal; ++m_LdwRuns;
+        m_BlockInstructions += retiredFinal; ++m_BlockRuns;
+#endif
+        return remaining - takenCost - unit - (Int32)clock;
+    }
+#endif
+    m_R[0] = r0; m_R[1] = r1; m_R[10] = r10;
+    m_R[12] = (Uint16)(m_R[12] - units);
+    m_LastRamAddr = lastRam;
+    SetZSfromWord(m_R[12]);                  // LOOP owns final Z/S
+    ResetPrefix();
+    // Canonical exit: delay slot prefetched, R15 at the loop target.
+    // The buffered high byte has drained by 4 fetches since the STW
+    // (INC/INC/INC/LOOP): delay clock+4-4*clock, i.e. 1 at clock=1
+    // and already committed at clock=2.
+    m_Pipeline = 0xda;
+    m_PipelineFetchClocks = (Int32)clock;
+    m_R[15] = m_R[13];
+    m_RamPendingAddr = pendingAddr;
+    m_RamPendingData = pendingData;
+    if (clock == 1)
+    {
+        m_RamDelay = 1;
+        m_RamBufValid = TRUE;
+    }
+    else
+    {
+        ram[pendingAddr & mask] = pendingData;
+        m_RamDelay = 0;
+        m_RamBufValid = FALSE;
+    }
+    m_LastStepClocks = (Int32)clock;         // LOOP fetch cost
+    const Uint32 retired = units * 7 - phase;
+#if SNDBG_LOG
+    m_Runaway += retired;
+    m_LdwRetired += retired; ++m_LdwRuns;
+    m_BlockInstructions += retired; ++m_BlockRuns;
+#endif
+    return remaining - firstCost - (Int32)(units - 1) * unit;
+}
+#endif
+
+#if SNGSU_FILL_EDGE_KERNEL && !SNDBG_DEEP
+// Generic polygon fill edge-step loop, measured hottest in Star Fox
+// Corneria (~694 iterations/f in the EE window, ~4.5k Step ops/f):
+//   ADD Rn / BCC +3 / NOP(delay) / PLOT / DEC R1 / DEC Rc /
+//   BNE -9 / INC R1(delay)
+// The accumulator add sets carry when the edge crosses a pixel; only
+// then PLOT runs (PLOT increments R1, DEC R1 undoes it, the delay
+// INC R1 steps x every iteration). Registers are decoded from the
+// proven cache bytes; no game-specific state. The first ADD uses the
+// incoming S/D prefix, later ADDs use R0/R0 because ADD retire clears
+// the prefix. CY/OV end as the last ADD, Z/S as the delay INC R1.
+// Whole iterations only: admission requires budget for the worst
+// iteration (10 fetches plus a PLOT flush), so exits are exactly at
+// the ADD boundary (pipeline=ADD, R15=base) or after the final delay
+// INC R1 (pipeline=fall-through byte). Refusal leaves Step untouched.
+Bool SNGSU::IsFillEdgeLoop(Uint32 off) const
+{
+    if (off > 501 || !(m_CacheValid & (1u << (off >> 4))) ||
+        !(m_CacheValid & (1u << ((off + 10) >> 4)))) return FALSE;
+    const Uint8 *c = m_Cache + off;
+    const Uint8 ctr = c[6] & 15;
+    return c[0] >= 0x50 && c[0] <= 0x5f && c[1] == 0x0c && c[2] == 0x03 &&
+        c[3] == 0x01 && c[4] == 0x4c && c[5] == 0xe1 &&
+        c[6] >= 0xe0 && c[6] <= 0xed && ctr != 1 && ctr != 2 &&
+        c[7] == 0x08 && c[8] == 0xf7 && c[9] == 0xd1;
+}
+
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunFillEdgeLoop(Int32 remaining, Uint32 clock,
+                                                 Uint16 base)
+{
+    const Uint32 off = (Uint16)(base - m_CBR);
+    if (off > 501 || m_Pipeline != 0x0c || m_R[15] != (Uint16)(base + 1) ||
+        m_bAlt1 || m_bAlt2 || remaining < (Int32)(10 * clock + 64))
+        return remaining;
+    const Uint8 *c = m_Cache + off;
+    const Uint8 n = c[0] & 15, ctr = c[6] & 15;
+    const Uint8 sreg = m_Sreg, dreg = m_Dreg;
+    if (n >= 14 || sreg >= 14 || dreg >= 14 || dreg == 1 || dreg == 2 ||
+        dreg == ctr || m_R[ctr] < 2)
+        return remaining;
+    Uint32 retired = 0;
+    Bool first = TRUE;
+    for (;;)
+    {
+#if SNDBG_LOG
+        if (m_Runaway <= 2000000u && 2000000u - m_Runaway < retired + 10) break;
+        if (0xffffffffu - m_Runaway < retired + 10) break;
+#endif
+        if (!first)
+        {
+            // Next ADD fetch (the first was charged by Step dispatch).
+            AdvanceFetchEvents((Int32)clock);
+            remaining -= (Int32)clock;
+            ++retired;
+        }
+        const Uint16 a = m_R[first ? sreg : 0];
+        const Uint16 b = m_R[n];
+        const Uint32 sum = (Uint32)a + b;
+        const Uint16 res = (Uint16)sum;
+        m_R[first ? dreg : 0] = res;
+        first = FALSE;
+        m_bCY = sum > 0xffffu;
+        m_bOV = ((~(a ^ b)) & (a ^ res) & 0x8000) != 0;
+        SetZSfromWord(res);
+        // BCC fetch + displacement + delay NOP fetches.
+        AdvanceFetchEvents((Int32)(3 * clock));
+        remaining -= (Int32)(3 * clock);
+        retired += 2; // BCC, NOP
+        if (m_bCY)
+        {
+            AdvanceFetchEvents((Int32)clock); // PLOT fetch
+            m_LastStepClocks = (Int32)clock;
+            Plot(); // owns row transfer, flush and buffer timing
+            remaining -= m_LastStepClocks;
+            AdvanceFetchEvents((Int32)clock); // DEC R1 fetch
+            remaining -= (Int32)clock;
+            --m_R[1];
+            SetZSfromWord(m_R[1]);
+            retired += 2; // PLOT, DEC R1
+        }
+        // DEC Rc, BNE + displacement, delay INC R1 fetches.
+        AdvanceFetchEvents((Int32)(4 * clock));
+        remaining -= (Int32)(4 * clock);
+        --m_R[ctr];
+        ++m_R[1];
+        SetZSfromWord(m_R[1]); // delay INC R1 owns final Z/S
+        retired += 3; // DEC Rc, BNE, INC R1
+        if (!m_R[ctr])
+        {
+            ResetPrefix();
+            m_Pipeline = c[10];
+            m_PipelineFetchClocks = (Int32)clock;
+            m_R[15] = (Uint16)(base + 11); // pipeline byte addr + 1
+            m_LastStepClocks = (Int32)clock;
+            break;
+        }
+        if (remaining < (Int32)(10 * clock + 64)
+#if SNDBG_LOG
+            || (m_Runaway <= 2000000u && 2000000u - m_Runaway < retired + 10)
+            || 0xffffffffu - m_Runaway < retired + 10
+#endif
+            )
+        {
+            ResetPrefix();
+            m_Pipeline = c[0];
+            m_PipelineFetchClocks = (Int32)clock;
+            m_R[15] = (Uint16)(base + 1); // pipeline byte addr + 1
+            m_LastStepClocks = (Int32)clock;
+            break;
+        }
+    }
+#if SNDBG_LOG
+    if (retired) {
+        m_Runaway += retired;
+        m_FillEdgeRetired += retired; ++m_FillEdgeRuns;
+        m_BlockInstructions += retired; ++m_BlockRuns;
+    }
+#endif
+    return remaining;
+}
+#endif
+
+#if SNGSU_DOOM_PLOT_KERNEL && !SNDBG_DEEP
+// Exact kernel for the Doom (Super FX 2) column plot loop, measured
+// hottest in the attract/gameplay window (~1,217 iterations/f, Step
+// ~100%): R13=$E357, cache bytes
+//   COLOR  PLOT  FROM R4  COLOR  LOOP  PLOT(delay)
+// Two pixels per taken unit: the delay PLOT uses the color set by
+// COLOR R4 at the end of the previous unit, then COLOR R0 / PLOT /
+// FROM R4 / COLOR R4 / LOOP. (The delay PLOT is pair-fused in Step
+// and invisible to the opcode audit; transitions 3C>4E plus the
+// fused count prove it.) R0/R4/R2 never change inside the loop;
+// PLOT is the only side effect besides m_Color, R1 (PLOT increments
+// it, also on a transparent skip) and R12/Z/S (LOOP). CY/OV are
+// untouched. With SNGSU_DOOM_FINAL the final not-taken unit (R12==1)
+// plus its delay PLOT also run here; otherwise it stays in Step.
+// Admission requires the proven cache bytes, the delay PLOT in the
+// pipeline with R15=R13 and a clean prefix (ALT1 would make it
+// RPIX), cache fetch clocks and budget for one full unit. A PLOT
+// flush wait can push a unit past the budget: then exit mid-unit at
+// COLOR (0x4E, R15=R13+1) or FROM R4 (0xB4, R15=R13+3) exactly
+// where Step would resume, never completing the unit on credit.
+Bool SNGSU::IsDoomPlotLoop(Uint32 off) const
+{
+    if (off > 506 || !(m_CacheValid & (1u << (off >> 4))) ||
+        !(m_CacheValid & (1u << ((off + 5) >> 4)))) return FALSE;
+    const Uint8 *c = m_Cache + off;
+    return c[0] == 0x4e && c[1] == 0x4c && c[2] == 0xb4 &&
+           c[3] == 0x4e && c[4] == 0x3c && c[5] == 0x4c;
+}
+
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunDoomPlotLoop(Int32 remaining, Uint32 clock)
+{
+    if (m_Pipeline != 0x4c || m_R[15] != m_R[13] ||
+        m_R[12] < (SNGSU_DOOM_FINAL ? 1 : 2) ||
+        m_PipelineFetchClocks != (Int32)clock ||
+        m_Sreg || m_Dreg || m_bAlt1 || m_bAlt2 || m_bB ||
+        remaining < (Int32)(6 * clock))
+        return remaining;
+    // One PLOT with the current m_Color; m_LastStepClocks returns
+    // clock plus any flush wait, exactly as Step charges PLOT.
+#if SNGSU_PLOT_HOIST
+    // POR/SCMR and R2 (Y) cannot change inside this kernel.
+    const Uint8 plotY = (Uint8)(m_R[2] & 0xFF);
+    const Uint16 plotYBase = (Uint16)((Uint16)plotY << 5);
+    const Uint32 plotSkipKind = (m_POR & 0x01) ? 0u :
+        (((m_SCMR & 0x03) == 3 && !(m_POR & 0x08)) ? 1u : 2u);
+    const Bool plotDither = (m_POR & 0x02) && (m_SCMR & 0x03) != 3;
+#endif
+    const auto plotOnce = [&]() {
+        m_LastStepClocks = (Int32)clock;
+        const Uint8 x = (Uint8)(m_R[1] & 0xFF);
+#if SNGSU_PLOT_HOIST
+        const Uint8 y = plotY;
+        const Bool skip = plotSkipKind &&
+            (plotSkipKind == 1 ? m_Color == 0 : (m_Color & 0x0F) == 0);
+#else
+        const Uint8 y = (Uint8)(m_R[2] & 0xFF);
+        const Bool skip = !(m_POR & 0x01) &&
+            (((m_SCMR & 0x03) == 3 && !(m_POR & 0x08))
+                 ? m_Color == 0 : (m_Color & 0x0F) == 0);
+#endif
+        if (skip)
+        {
+            ++m_R[1]; // transparent PLOT: no pixel-cache touch
+        }
+#if SNGSU_PLOT_HOIST
+        else if ((Uint16)(plotYBase + (x >> 3)) == m_PixOffset[0] &&
+#else
+        else if ((Uint16)(((Uint16)y << 5) + (x >> 3)) == m_PixOffset[0] &&
+#endif
+                 (m_PixFlags[0] | (Uint8)(1 << (x & 7))) != 0xFF)
+        {
+            // Plot() common case: same pixel row, row not completed.
+            Uint8 color = m_Color;
+#if SNGSU_PLOT_HOIST
+            if (plotDither)
+#else
+            if ((m_POR & 0x02) && (m_SCMR & 0x03) != 3)
+#endif
+            {
+                if (((x ^ y) & 1) != 0) color = (Uint8)(color >> 4);
+                color &= 0x0F;
+            }
+            m_PixColor[0][x & 7] = color;
+            m_PixFlags[0] |= (Uint8)(1 << (x & 7));
+            ++m_R[1];
+        }
+        else
+        {
+            Plot(); // owns row transfer, flush and buffer timing
+        }
+    };
+    Uint32 retired = 0;
+    while (m_R[12] >= (SNGSU_DOOM_FINAL ? 1 : 2) &&
+           remaining >= (Int32)(6 * clock))
+    {
+#if SNDBG_LOG
+        // Final unit retires 7 (unit + delay PLOT), taken units 6.
+        const Uint32 unitRetired = (SNGSU_DOOM_FINAL && m_R[12] == 1) ? 7 : 6;
+        if (m_Runaway <= 2000000u && 2000000u - m_Runaway < retired + unitRetired) break;
+        if (0xffffffffu - m_Runaway < retired + unitRetired) break;
+#endif
+        AdvanceFetchEvents((Int32)clock); // delay PLOT fetch
+        plotOnce();
+        ++retired;
+        remaining -= m_LastStepClocks;
+        if (remaining < (Int32)(5 * clock))
+        {
+            m_Pipeline = 0x4e; m_R[15] = (Uint16)(m_R[13] + 1);
+            goto publish;
+        }
+        // COLOR + PLOT fetches; pending events drain as in Step.
+        AdvanceFetchEvents((Int32)(2 * clock));
+        ColorWrite((Uint8)(m_R[0] & 0xFF));
+        plotOnce();
+        retired += 2;
+        remaining -= (Int32)(2 * clock) + (m_LastStepClocks - (Int32)clock);
+        if (remaining < (Int32)(3 * clock))
+        {
+            m_Pipeline = 0xb4; m_R[15] = (Uint16)(m_R[13] + 3);
+            goto publish;
+        }
+        // FROM R4, COLOR, LOOP fetches.
+        AdvanceFetchEvents((Int32)(3 * clock));
+        ColorWrite((Uint8)(m_R[4] & 0xFF));
+        --m_R[12];
+        SetZSfromWord(m_R[12]); // LOOP owns final Z/S
+        retired += 3;
+        remaining -= (Int32)(3 * clock);
+        m_LastStepClocks = (Int32)clock; // LOOP was the last retired op.
+#if SNGSU_DOOM_FINAL
+        if (!m_R[12])
+        {
+            // Final not-taken unit: delay PLOT still executes, then
+            // Step owns the fall-through byte. If the budget ends
+            // before the delay fetch, publish it prefetched exactly
+            // where Step would resume (R15 past the delay slot).
+            if (remaining < (Int32)clock)
+            {
+                m_Pipeline = 0x4c; m_R[15] = (Uint16)(m_R[13] + 6);
+                goto publish;
+            }
+            AdvanceFetchEvents((Int32)clock);
+            plotOnce();
+            ++retired;
+            remaining -= m_LastStepClocks;
+            m_Pipeline = CodeRead((Uint16)(m_R[13] + 6),
+                                  m_PipelineFetchClocks, (Int32)clock);
+            m_R[15] = (Uint16)(m_R[13] + 7);
+            ResetPrefix();
+#if SNDBG_LOG
+            m_Runaway += retired;
+            m_DoomPlotRetired += retired; ++m_DoomPlotRuns;
+            m_BlockInstructions += retired; ++m_BlockRuns;
+#endif
+            return remaining;
+        }
+#endif
+    }
+    if (!retired) return remaining;
+    // Canonical exit: delay PLOT prefetched, R15 at the loop target.
+    m_Pipeline = 0x4c;
+    m_R[15] = m_R[13];
+publish:
+    m_PipelineFetchClocks = (Int32)clock;
+    ResetPrefix(); // Retain the actual last op's clocks on mid-iteration exit.
+#if SNDBG_LOG
+    m_Runaway += retired;
+    m_DoomPlotRetired += retired; ++m_DoomPlotRuns;
+    m_BlockInstructions += retired; ++m_BlockRuns;
+#endif
+    return remaining;
+}
+#endif
+
 #if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
 // A cached streamed ROM -> word RAM copy. Each iteration reads two bytes
 // via R14 with either address direction, writes a word, advances R1 twice,
@@ -2880,7 +4288,7 @@ Bool SNGSU::IsRomCopyLoop(Uint32 off) const
         c[5]>=0x30 && c[5]<=0x3b && c[6]==0xd1 && c[7]==0x3c && c[8]==0xd1;
 }
 
-Int32 SNGSU::RunRomCopyLoop(Int32 remaining, Uint32 clock)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunRomCopyLoop(Int32 remaining, Uint32 clock)
 {
     if(m_Sreg || m_Dreg || m_bAlt1 || m_bAlt2 || m_bB ||
        m_Pipeline!=0xd1 || m_R[15]!=m_R[13] || m_R[12]<2 ||
@@ -2948,7 +4356,7 @@ Bool SNGSU::IsEdgeLoop(Uint32 off, Uint8 slot) const
         c[9]==slot && slot>=0xd0 && slot<=0xdb;
 }
 
-Int32 SNGSU::RunEdgeLoop(Int32 remaining, Uint32 clock)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunEdgeLoop(Int32 remaining, Uint32 clock)
 {
     if(m_Sreg || m_Dreg || m_bAlt1 || m_bAlt2 || m_bB ||
        m_R[15]!=m_R[13] || m_R[12]<2 || (m_RomDelay|m_RamDelay))return remaining;
@@ -3005,7 +4413,151 @@ Int32 SNGSU::RunEdgeLoop(Int32 remaining, Uint32 clock)
 }
 #endif
 
-Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
+
+#if SNGSU_PLOT_SPAN_KERNEL && !SNDBG_DEEP
+// Generic constant-color fill loop, proven from live cache bytes:
+//   PLOT x k, LOOP, PLOT(delay)        k = 1..6
+// COLOR/POR/R2 never change inside, X advances one per PLOT, R12 once
+// per iteration. Collapse whole taken iterations into one scanline
+// span: PlotInterior batches inside each 8-pixel tile row, the scalar
+// Plot() owns every row completion/transfer/flush exactly as Step
+// would, and fetch clocks plus flush waits are charged in aggregate
+// at the same totals. No per-title pattern: any cached loop of this
+// shape qualifies. Entry: delay PLOT in the pipeline, R15=R13 (the
+// body target), R12>=2; exit publishes the same boundary (delay PLOT
+// prefetched, R15=R13) with the final non-taken iteration left to
+// Step, mirroring RunExactPlotKernel's contract.
+Uint32 SNGSU::PlotSpanLoopWidth(Uint32 off) const
+{
+    if (off > 504) return 0;
+    const Uint8 *code = m_Cache + off;
+    Uint32 k = 0;
+    while (k < 6 && code[k] == 0x4c) ++k;
+    if (!k || code[k] != 0x3c || code[k + 1] != 0x4c) return 0;
+    const Uint32 first = off >> 4, last = (off + k + 1) >> 4;
+    const Uint32 mask = (1u << first) | (1u << last);
+    if ((m_CacheValid & mask) != mask) return 0;
+    return k;
+}
+
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunPlotSpanKernel(Int32 remaining,
+                                                   Uint32 clock,
+                                                   Uint32 bodyPlots)
+{
+    const Uint32 plotsPerIter = bodyPlots + 1;      // + delay PLOT
+    const Uint32 instrPerIter = plotsPerIter + 1;   // + LOOP
+    const Uint32 iterCost = instrPerIter * clock;
+    Uint32 iterations = (Uint32)remaining / iterCost;
+    const Uint32 taken = (Uint16)(m_R[12] - 1);
+    if (iterations > taken) iterations = taken;
+#if SNDBG_LOG
+    if (m_Runaway <= 2000000u && iterations > (2000000u - m_Runaway) / instrPerIter)
+        iterations = (2000000u - m_Runaway) / instrPerIter;
+    if (iterations > (0xffffffffu - m_Runaway) / instrPerIter)
+        iterations = (0xffffffffu - m_Runaway) / instrPerIter;
+#endif
+    if (iterations < 2) return remaining;
+    GSU_PROFILE(GSU_PROF_BLOCK);
+    ResetPrefix();
+    const Uint32 totalPlots = iterations * plotsPerIter;
+    const Uint32 fetchClocks = iterations * iterCost;
+    const Bool transparent = !(m_POR & 1) &&
+        (((m_SCMR & 3) == 3 && !(m_POR & 8)) ? m_Color == 0
+                                             : (m_Color & 15) == 0);
+    Int32 wait = 0;
+    Uint32 donePlots = totalPlots;
+    if (transparent)
+    {
+        // Transparent PLOT only advances X; pixel cache untouched.
+        if (m_RamDelay || m_RomDelay)
+            AdvanceFetchEvents((Int32)fetchClocks);
+        m_R[1] = (Uint16)(m_R[1] + totalPlots);
+    }
+    else
+    {
+        Uint32 done = 0, advanced = 0;
+        // A row transfer can flush the old secondary, at most twice
+        // for a <=7-pixel iteration. Reserve the complete iteration's
+        // possible bus waits before touching pixels: otherwise an
+        // iteration could cross a trap/slice boundary after a PLOT.
+        const Int32 flushBound = (Int32)(2 * (ScreenBpp()+2) * (clock+4));
+        while (done < totalPlots)
+        {
+            // Stop at an iteration boundary once fetch clocks plus
+            // measured flush waits leave no room for another whole
+            // iteration: Step would end the slice there, and running
+            // on would move STOP/IRQ/trap timing by whole iterations.
+            if (!(done % plotsPerIter))
+            {
+                const Uint32 share = (done / plotsPerIter) * iterCost;
+                if ((Int32)share + wait + (Int32)iterCost + flushBound > remaining)
+                    break;
+            }
+            Uint32 n = 0;
+            // Never let a span chunk cross an iteration boundary:
+            // the boundary check above and the R12 accounting both
+            // assume done is a whole number of iterations there.
+            const Uint32 toBoundary = plotsPerIter - (done % plotsPerIter);
+            if (!m_RomDelay && totalPlots - done >= 2 && toBoundary >= 2)
+                n = PlotInterior(toBoundary < totalPlots - done
+                                     ? toBoundary : totalPlots - done,
+                                 FALSE);
+            if (!n)
+            {
+                // Scalar pixel: row completion/transfer/flush owner.
+                // Advance this pixel's share of fetch clocks first so
+                // pending ROM/RAM events drain in guest order; the
+                // flush wait itself is measured and charged below.
+                // Exact fetch clocks charged through this PLOT:
+                // its own fetch plus every earlier PLOT/LOOP fetch.
+                // Approximating this share would drain a pending RAM
+                // byte early and shrink the flush wait below.
+                const Uint32 target = (done + 1 + done / plotsPerIter)
+                    * clock;
+                if (target > advanced)
+                {
+                    AdvanceFetchEvents((Int32)(target - advanced));
+                    advanced = target;
+                }
+                m_LastStepClocks = (Int32)clock;
+                Plot();
+                wait += m_LastStepClocks - (Int32)clock;
+                ++done;
+                continue;
+            }
+            done += n;
+            const Uint32 target = (done + (done - 1) / plotsPerIter)
+                * clock;
+            if (target > advanced)
+            {
+                if (m_RamDelay || m_RomDelay)
+                    AdvanceFetchEvents((Int32)(target - advanced));
+                advanced = target;
+            }
+        }
+        if (!done) return remaining;
+        donePlots = done;
+        iterations = done / plotsPerIter;
+        const Uint32 doneFetch = iterations * iterCost;
+        if (doneFetch > advanced && (m_RamDelay || m_RomDelay))
+            AdvanceFetchEvents((Int32)(doneFetch - advanced));
+    }
+    (void)donePlots;
+    m_R[12] = (Uint16)(m_R[12] - iterations);
+    SetZSfromWord(m_R[12]);
+    m_LastStepClocks = (Int32)clock;
+    const Uint32 retired = iterations * instrPerIter;
+#if SNDBG_LOG
+    m_Runaway += retired;
+    m_PlotSpanRetired += retired; ++m_PlotSpanRuns;
+    m_BlockInstructions += retired; ++m_BlockRuns;
+    m_WideBlockInstructions += retired; ++m_WideBlockRuns;
+#endif
+    return remaining - (Int32)(iterations * iterCost) - wait;
+}
+#endif
+
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
 {
     // LOOP itself resets ALT and S/D, so its delay slot is PLOT, not RPIX.
     // Do not move the final non-taken branch or reorder pixel-cache flushes.
@@ -3115,7 +4667,7 @@ Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst)
 // cached target through the delay slot. The anchor can be in the middle
 // of the loop. Pure INC/DEC/NOP iterations can be reduced arithmetically.
 // Memory-bearing traces use the same byte-buffer semantics as Step.
-Int32 SNGSU::RunCachedWideLoop(Int32 remaining)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunCachedWideLoop(Int32 remaining)
 {
 #if SNGSU_CACHED_BLOCKS
     const Uint32 clock = 2u - (m_CLSR & 1u);
@@ -3148,12 +4700,33 @@ Int32 SNGSU::RunCachedWideLoop(Int32 remaining)
     const Uint32 mask = (1u << firstLine) | (1u << lastLine);
     if ((m_CacheValid & mask) != mask) return remaining;
     if (code[anchor] != m_Pipeline || code[branch] != 0x3c) return remaining;
+    // Iteration floor before paying scan/decode: a slice that cannot
+    // retire at least three iterations is cheaper in Step. Store loops
+    // cost more than width*clock per iteration, so this estimate only
+    // over-admits, never refuses a profitable long run.
+    {
+        Uint32 estIter = (Uint32)remaining / (width * clock);
+        const Uint32 takenEst = (Uint16)(m_R[12] - 1);
+        if (estIter > takenEst) estIter = takenEst;
+        if (estIter < 3) return remaining;
+    }
     // Revalidate code bytes even on a metadata hit: cache MMIO writes,
     // CACHE/LJMP, bank changes and self-modifying programs cannot reuse
-    // stale decode. At the end of cache use only the bounded width.
+    // stale decode. One aligned 64-bit load (m_Cache is 16-aligned)
+    // instead of a memcpy call that spills on EE; masking to width also
+    // stops neighbour bytes from false-missing the decode cache.
     Uint64 key = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    {
+        typedef Uint64 __attribute__((may_alias)) U64a;
+        key = *(const U64a *)(m_Cache + (off & ~7u)) >> ((off & 7u) * 8);
+        if (width < 8) key &= (1ull << (width * 8)) - 1;
+    }
+#else
     if (off <= 504) memcpy(&key, code, 8);
     else memcpy(&key, code, width);
+    if (width < 8) key &= (1ull << (width * 8)) - 1;
+#endif
     CachedTrace &trace = m_TraceDecode[(off ^ (anchor << 2)) & 15u];
     if (trace.width != width || trace.anchor != anchor || trace.bytes != key)
     {
@@ -3263,7 +4836,7 @@ Int32 SNGSU::RunCachedWideLoop(Int32 remaining)
 // Exact single-store trace. No ROM callbacks, no uncached fetches and no
 // PC-as-source. Keep the write latch in local integer values for the
 // duration of this slice; never cross the final non-taken LOOP.
-Int32 SNGSU::RunCachedStoreLoop(Int32 remaining, const Uint8 *code,
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunCachedStoreLoop(Int32 remaining, const Uint8 *code,
                                   Uint32 width, Uint32 clock)
 {
     const Int32 latency = clock == 1 ? 5 : 6;
@@ -3426,7 +4999,7 @@ Int32 SNGSU::RunCachedStoreLoop(Int32 remaining, const Uint8 *code,
 // Check verified cached loops at the entry phase, including non-LOOP
 // prefixes and delay slots. Scan only once per slice: real-cartridge
 // replays showed the speculative retry costs more than it saves.
-Int32 SNGSU::TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op)
+SNGSU_HOT_TEXT_N(2) Int32 SNGSU::TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op)
 {
 #if SNGSU_CACHED_BLOCKS
     const Int32 before = remaining;
@@ -3638,29 +5211,53 @@ Int32 SNGSU::RunRegisterSpan(Int32 remaining)
 #if SNGSU_JIT_ACTIVE
 namespace {
 using namespace GsuJit;
-enum { JitSets=1024, JitWays=4, JitArenaWords=192*1024, JitWarm=4 };
+// Measured working set is tens of leaves / ~1-2K emitted words per
+// 120-frame window; the original arenas/cache were an order of
+// magnitude larger and only displaced hot data. Generational reset
+// already bounds a full arena, and it now memsets far less.
+#ifndef SNGSU_JIT_ARENA_WORDS
+#define SNGSU_JIT_ARENA_WORDS (SNGSU_JIT_SMALL_TABLES ? (32*1024) : (192*1024))
+#endif
+#ifndef SNGSU_JIT_CHAIN_WORDS
+#define SNGSU_JIT_CHAIN_WORDS (32*1024) // chain arena fills in long sessions; shrinking it parks linking (measured in jit_test)
+#endif
+enum { JitSets=(SNGSU_JIT_SMALL_TABLES?256:1024), JitWays=4,
+       JitArenaWords=SNGSU_JIT_ARENA_WORDS, JitWarm=4 };
 struct JitKey {
-    Uint32 prefix, sig;
-    Uint16 pc, budget, initial;
-    Uint8 op, fetch, fast, available, ready, delay;
+    // Hot-entry fields first; sig/budget/available/ready are cold-path only.
+    Uint32 prefix;
+    Uint16 pc, initial;
+    Uint8 op, fetch, fast, delay;
+    Uint32 sig;
+    Uint16 budget;
+    Uint8 available, ready;
 };
+// Hot fields first: everything the proven-hint entry path and the leaf
+// executor touch fits the first 64-byte EE cache line, including
+// status/guardPark/terminal/chainProbe (previously in the third line,
+// costing an extra D-cache line load per entry). Guest bytes (cold
+// validation), chain metadata, repeat reciprocal and admission
+// bookkeeping live past the first line. Optional fused pair code lives
+// in a separate bounded arena so linking cannot starve ordinary leaves.
 struct alignas(64) JitEntry {
     JitKey key;
     alignas(4) Prefix end;
-    Uint16 cost,last,words;
-    Uint8 status,count,bytes,next,seen,requirements,repeat;
-    Uint16 cacheOff;
-    Uint32 lineMask,hotPrefix,validationEpoch;
-    Uint32 codeOffset, repeatReciprocal;
+    Uint16 cost,last;
+    Uint8 count,bytes,next,requirements,repeat,staticExit,status,guardPark;
+    Uint8 terminal,terminalArg,chainProbe,chainScore;
+    Uint16 cacheOff,chainSlot,chainCost;
+    Uint32 lineMask,hotPrefix,validationEpoch,codeOffset;
     alignas(4) Uint8 guest[MaxBytes];
-    // Optional fused pair of already admitted cached leaves. Keep the
-    // normal translation entry at 128 bytes; the code lives in a separate
-    // bounded arena so linking cannot starve ordinary leaves.
-    Uint32 chainOffset,chainTargetOffset;
-    Uint16 chainSlot,chainWords,chainCost,staticNextPc,otherNextPc;
-    Uint8 chainProbe,staticExit,pendingEnd;
+    Uint32 chainOffset,chainTargetOffset,repeatReciprocal;
+    Uint16 words,chainWords,staticNextPc,otherNextPc;
+    Uint8 seen,pendingEnd,plotCount;
 };
-static_assert(sizeof(JitEntry)==128, "JIT cache entry footprint");
+static_assert(sizeof(JitEntry)==(SNGSU_JIT_AGG?192:(SNGSU_JIT_FULL?192:128)), "JIT cache entry footprint");
+static_assert(offsetof(JitEntry,guest)>=64 && offsetof(JitEntry,codeOffset)<64 &&
+              offsetof(JitEntry,status)<64 && offsetof(JitEntry,guardPark)<64 &&
+              offsetof(JitEntry,terminal)<64 && offsetof(JitEntry,chainProbe)<64 &&
+              offsetof(JitEntry,validationEpoch)<64 && offsetof(JitEntry,chainSlot)<64,
+              "JIT hot entry layout");
 // Shared, bounded, pointer-free translation cache. Generated code is
 // relocatable between SNGSU instances; validity is tied to live guest bytes,
 // not ROM address or lifetime. Never serialised and no heap allocation.
@@ -3668,10 +5265,50 @@ static JitEntry jitCache[JitSets][JitWays];
 static Uint8 jitVictim[JitSets];
 alignas(64) static Uint32 jitArena[JitArenaWords];
 static Uint32 jitUsed;
-enum { JitChainWords=32*1024 };
+enum { JitChainWords=SNGSU_JIT_CHAIN_WORDS };
 alignas(64) static Uint32 jitChainArena[JitChainWords];
 static Uint32 jitChainUsed;
 static_assert((JitArenaWords & 15)==0,"cache alignment");
+// Generational arena reset with hysteresis: a full arena does not condemn
+// new PCs forever, but resetting hot code for one stray PC would thrash
+// the EE I-cache. Reset only after sustained demand from many distinct
+// PCs and a minimum number of compiles in the current generation.
+static Uint32 jitArenaFullRejects, jitCompilesSinceReset, jitChainFullRejects;
+static Uint32 jitArenaBloom[8];
+SNGSU_COLD_TEXT static void ResetJitGeneration()
+{
+    memset(jitCache,0,sizeof(jitCache));
+    memset(jitVictim,0,sizeof(jitVictim));
+    memset(jitHint,0,sizeof(jitHint));
+#if SNGSU_JIT_WIDE
+    memset(jitAlternate,0,sizeof(jitAlternate));
+#endif
+    memset(jitCooldown,0,sizeof(jitCooldown));
+    memset(jitArenaBloom,0,sizeof(jitArenaBloom));
+    jitUsed=0;jitChainUsed=0;
+    jitArenaFullRejects=0;jitCompilesSinceReset=0;jitChainFullRejects=0;
+    jitPendingToken=0;
+    AdvanceJitValidationEpoch();
+}
+static bool ArenaResetDue(Uint16 pc)
+{
+    const unsigned bit=(pc*2654435761u>>24)&255;
+    jitArenaBloom[bit>>5]|=1u<<(bit&31);
+    unsigned distinct=0;
+    for(unsigned w:jitArenaBloom)distinct+=__builtin_popcount(w);
+    return ++jitArenaFullRejects>=64 && distinct>=24 && jitCompilesSinceReset>=16;
+}
+SNGSU_COLD_TEXT static void ResetJitChainGeneration()
+{
+    for(auto &set:jitCache)for(auto &e:set) {
+        e.chainOffset=e.chainTargetOffset=0;
+        e.chainSlot=e.chainWords=e.chainCost=0;
+        e.chainProbe=0;e.chainScore=0;e.guardPark=0;
+        if(e.staticExit==3)e.staticExit=2;
+    }
+    jitChainUsed=0;jitChainFullRejects=0;
+}
+static bool ChainResetDue() { return ++jitChainFullRejects>=16; }
 static inline bool EqualBase(const JitKey &a,const JitKey &b) {
     return a.prefix==b.prefix && a.sig==b.sig && a.pc==b.pc &&
         a.initial==b.initial && a.op==b.op && a.fetch==b.fetch && a.fast==b.fast && a.delay==b.delay && ((a.ready^b.ready)&8)==0;
@@ -3706,12 +5343,13 @@ static unsigned Repeatable(const Plan &p,const JitKey &key,unsigned clock)
     // A repeating trace must return to the same prefetch/prefix state.
     // A buffered write may remain pending provided its latency is the
     // same at both boundaries: its address/data are runtime guest state.
-    if((p.flow!=0x3c && p.flow!=5) || p.next!=key.op ||
+    if((p.flow!=0x3c && p.flow!=5 && !(SNGSU_JIT_LINK && p.flow>=6 && p.flow<=0x0f)) || p.next!=key.op ||
         p.pendingEnd!=key.delay || p.romManaged || p.usesRom || p.usesPlot || p.writesR14 ||
         key.initial!=key.fetch || key.fetch!=clock)return 0;
     const Uint32 end=p.end.s|(p.end.d<<4)|(p.end.a1<<8)|(p.end.a2<<9)|(p.end.b<<10);
     if(end!=key.prefix)return 0;
     if(p.flow==5)return p.target==key.pc?2:0;
+    if(p.flow>=6 && p.flow<=0x0f)return p.target==key.pc?3:0;
     // Only actual writes to R12/R13 matter, not TO/WITH prefixes.
     for(unsigned i=0;i+1<p.count;++i) {
         const Op &o=p.ops[i];
@@ -3733,7 +5371,7 @@ static unsigned Repeatable(const Plan &p,const JitKey &key,unsigned clock)
 }
 // Runtime smoke test for native executable memory, cache coherence and
 // the EE leaf ABI. No guest state or user memory is touched.
-static __attribute__((noinline)) bool NativeSelfTest()
+static __attribute__((noinline)) SNGSU_COLD_TEXT bool NativeSelfTest()
 {
     struct State {
         Uint16 reg[16]; Int32 zs; Uint8 cy,ov;
@@ -3762,10 +5400,10 @@ static __attribute__((noinline)) bool NativeSelfTest()
         state.reg[12]=3;state.reg[13]=0x100;
         if(test==4){state.color=0xab;state.por=3;state.scmr=1;}
         if(test==5)state.reg[0]=0x1234;
-        Plan p;
+        static Plan p;
         if(!Decode(p,test==4?0x4c:test==3 || test==5?1:test==1?0x41:0xf0,bytes,len,0x100,{0,0,0,0,0},
                    2,2,64,2,false,true,true,true,MaxOps))return false;
-        Compiler a(layout);
+        static Compiler a(layout);a=Compiler(layout);
         if(!a.finish(p,6,test==3))return false;
         memcpy(selfCode,a.code,a.size*4);
 #if SNGSU_JIT_TEST
@@ -3800,37 +5438,49 @@ static __attribute__((noinline)) bool NativeSelfTest()
 // the case where the successor has never been separately admitted.
 // chainSlot==0xffff denotes an embedded trace; chainTargetOffset is
 // packed successor metadata (next, prefix, count, last), not a pointer.
-static __attribute__((noinline)) bool CompileDirectTrace(JitEntry &e,const Plan &a,
+static __attribute__((noinline)) SNGSU_COLD_TEXT bool CompileDirectTrace(JitEntry &e,const Plan &a,
         const Uint8 *bytes,unsigned clock,Layout layout)
 {
     const JitKey &k=e.key;
     if(!SNGSU_JIT_DIRECT_TRACE || a.flow<6 || a.flow>15 || a.usesRom || a.usesPlot ||
-       a.romManaged || a.writesR14 || k.fetch!=clock || a.count+3>MaxOps || k.budget<=a.cost ||
-       jitChainUsed+MaxWords>JitChainWords)return false;
-    Plan best={};unsigned bestOffset=0;
+       a.romManaged || a.writesR14 || a.terminal || k.fetch!=clock || a.count+3>MaxOps || a.count>(SNGSU_JIT_AGG?(unsigned)(MaxOps>48?MaxOps-24:40):28u) || (!SNGSU_JIT_AGG && k.budget<=a.cost))
+        return false;
+    if(jitChainUsed+MaxWords>JitChainWords) {
+        if(SNGSU_JIT_AGG || !ChainResetDue())return false;
+        ResetJitChainGeneration();
+    }
+    static Plan best;best=Plan();unsigned bestOffset=0;
+    // Fallthrough trace: always continue through the not-taken path of
+    // the terminal Bcc (taken path side-exits to the dispatcher, where
+    // the lazy link can still join it). Without the flag, keep the
+    // longer of fallthrough/target as before.
     const unsigned targets[]={a.pc,a.target};
-    for(unsigned target:targets) {
+    const unsigned targetCount=SNGSU_JIT_FALLTHROUGH?1:2;
+    for(unsigned ti=0;ti<targetCount;++ti) { const unsigned target=targets[ti];
         const unsigned off=(Uint16)(target-k.pc);
         if(off>=k.available)continue;
-        Plan b;
+        static Plan b;
         if(!Decode(b,a.next,bytes+off,k.available-off,(Uint16)target,a.end,
             k.fetch,k.fetch,k.budget-a.cost,clock,k.fast,k.ready&1,false,k.ready&4,
-            MaxOps-a.count,a.pendingEnd,false) || b.usesRom || b.usesPlot || b.writesR14 ||
-            b.last>255 || b.count<5)continue;
+            (31u<MaxOps-a.count?31u:MaxOps-a.count),a.pendingEnd,false) || b.usesRom || b.usesPlot || b.writesR14 || b.terminal ||
+            b.last>255 || b.count<(SNGSU_JIT_FALLTHROUGH?3u:5u))continue;
         if(b.count>best.count){best=b;bestOffset=off;}
     }
     if(!best.count)return false;
-    Plan joined=a;
+    static Plan joined;joined=a;
     memcpy(joined.ops+joined.count,best.ops,best.count*sizeof(Op));
     joined.count+=best.count;joined.cost+=best.cost;joined.last=best.last;
     joined.end=best.end;joined.next=best.next;joined.pc=best.pc;
     joined.flow=best.flow;joined.target=best.target;
     joined.usesRam|=best.usesRam;joined.writesRam|=best.writesRam;
     joined.pendingEnd=best.pendingEnd;
-    Compiler assembler(layout);
+    static Compiler assembler(layout);assembler=Compiler(layout);
     if(!assembler.finish(joined,clock+4,false,&a,(Uint16)(k.pc+bestOffset)))return false;
-    const unsigned aligned=(assembler.size+15u)&~15u;
-    if(jitChainUsed+aligned>JitChainWords)return false;
+    const unsigned aligned=(assembler.size+3u)&~3u; // 16B leaf alignment: 64B wasted I-cache
+    if(jitChainUsed+aligned>JitChainWords) {
+        if(SNGSU_JIT_AGG || !ChainResetDue() || aligned>JitChainWords)return false;
+        ResetJitChainGeneration();
+    }
     Uint32 *code=jitChainArena+jitChainUsed;
     memcpy(code,assembler.code,assembler.size*4);
 #if !SNGSU_JIT_TEST
@@ -3850,68 +5500,137 @@ static __attribute__((noinline)) bool CompileDirectTrace(JitEntry &e,const Plan 
 }
 
 // Cold compiler: keep its IR and emitter stack out of the hot lookup.
-static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *bytes,
-    unsigned clock,Layout layout)
+// Why the last CompileEntry refused: 1 decode, 2 too short, 3 arena, 4 emit.
+static Uint8 jitCompileReject;
+static __attribute__((noinline)) SNGSU_COLD_TEXT bool CompileEntry(JitEntry *e,const Uint8 *bytes,
+    unsigned clock,Layout layout,unsigned minOverride=0)
 {
-        Plan plan;
+        static Plan plan;
         const JitKey &key=e->key;
         const Prefix pre={(Uint8)(key.prefix&15),(Uint8)((key.prefix>>4)&15),(Uint8)((key.prefix>>8)&1),(Uint8)((key.prefix>>9)&1),(Uint8)((key.prefix>>10)&1)};
         bool admitted=Decode(plan,key.op,bytes,key.available,key.pc,pre,key.initial,key.fetch,key.budget,clock,key.fast,key.ready&1,key.ready&2,key.ready&4,MaxOps,key.delay,key.ready&8);
         if(SNGSU_JIT_ROM_REGION && (key.ready&0x80)) {
-            Plan region;
+            static Plan region;
             if(Decode(region,key.op,bytes,key.available,key.pc,pre,key.initial,key.fetch,
                       key.budget,clock,key.fast,false,true,false,MaxOps,0,false,true,(key.ready>>4)&7) &&
                (region.usesRom || region.romStarted) && (!admitted || region.count>plan.count)
 #if !SNGSU_JIT_FORCE
-               && region.count>=10 // never replace an admissible short R14 leaf by a rejected region
+               && (SNGSU_JIT_FULL || region.count>=10) // never replace an admissible short R14 leaf by a rejected region
 #endif
                ) {
                 plan=region;admitted=true;
             }
         }
         if(!admitted) {
+            jitCompileReject=1;
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
-        Compiler assembler(layout);
+        static Compiler assembler(layout);assembler=Compiler(layout);
         const unsigned repeat=Repeatable(plan,key,clock);
-#if !SNGSU_JIT_FORCE
+#if SNGSU_JIT_AGG && SNGSU_JIT_AGG_KERNEL_FIRST
+        // Exact kernels own their signatures: a short repeatable leaf
+        // covering the LDW/island/Doom-PLOT loop preempts kernel
+        // admission in Step and measured slower than the kernel
+        // (title LDW retired 11.0k->1.6k/f, core +0.1). Refuse to
+        // compile it; Step reaches the kernel instead.
+        if(repeat && plan.count<=12) {
+            static const Uint8 ldwSig[6]={0x41,0x3a,0xd1,0xd1,0xda,0x3c};
+            static const Uint8 doomSig[6]={0x4e,0x4c,0xb4,0x4e,0x3c,0x4c};
+            bool kernelSig=false;
+            for(unsigned i=0;i+6<=plan.count && !kernelSig;++i) {
+                bool l=true,d=true;
+                for(unsigned j=0;j<6;++j) {
+                    l&=plan.ops[i+j].op==ldwSig[j];
+                    d&=plan.ops[i+j].op==doomSig[j];
+                }
+                kernelSig=l||d;
+            }
+            for(unsigned i=0;i+4<=plan.count && !kernelSig;++i)
+                kernelSig=plan.ops[i].op==0x70 && plan.ops[i+1].op==0x1e &&
+                    plan.ops[i+2].op>=0x50 && plan.ops[i+2].op<=0x5d &&
+                    plan.ops[i+3].op==0x28;
+            if(kernelSig) {
+                jitCompileReject=2;
+                e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
+                return false;
+            }
+        }
+#endif
+#if !SNGSU_JIT_FORCE && !SNGSU_JIT_FULL
         // Short leaves spend too much of their time in validation and
         // dispatch. RAM/PLOT leaves cover costlier instructions, and
         // repeatable leaves can amortize one dispatch over several loops.
-        const unsigned minInstructions = plan.usesRam || plan.usesPlot || (SNGSU_JIT_WIDE && plan.writesR14) ? 7u : 10u;
+        // Smaller minimum only for a PC proven hot at branch boundaries;
+        // short cold leaves measured worse than the interpreter.
+        const unsigned hotness = jitBranchHot[JitPcSlot(key.pc)];
+        // Break-even on EE: dispatch+guards+commit cost roughly as much
+        // as interpreting ~13-25 plain ALU ops, and plan.count includes
+        // prefixes/NOPs. Only compile leaves long enough to profit;
+        // RAM/PLOT/R14 leaves cover costlier guest work per op.
+        const unsigned minInstructions = minOverride ? minOverride :
+            (plan.usesRam || plan.usesPlot || (SNGSU_JIT_WIDE && plan.writesR14)
+            ? 7u
+            : (hotness>=128?10u:12u));
         if (!repeat && plan.count < minInstructions) {
+            jitCompileReject=2;
+            e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
+            return false;
+        }
+#endif
+#if SNGSU_JIT_FULL
+        // Bank/RPIX terminals sync the buffered write in Step; a leaf
+        // that also stores would charge that latency twice (Decode
+        // writing extra + terminal sync), skewing slice timing.
+        if(plan.terminal>=4 && plan.terminal<=6 && plan.writesRam) {
+            jitCompileReject=2;
+            e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
+            return false;
+        }
+        if(!repeat && plan.count<(SNGSU_JIT_AGG?(unsigned)SNGSU_JIT_AGG_MIN_COMPILE:(unsigned)SNGSU_JIT_FULL_MIN_COUNT) &&
+           !(SNGSU_JIT_AGG && SNGSU_JIT_AGG_EXPENSIVE_SHORT &&
+             plan.count>=5 && plan.usesRam)) {
+            jitCompileReject=2;
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
 #endif
         if(!assembler.finish(plan,clock+4,repeat)) {
+            jitCompileReject=4;
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
-        const unsigned aligned=(assembler.size+15u)&~15u;
+        const unsigned aligned=(assembler.size+3u)&~3u; // 16B leaf alignment: 64B wasted I-cache
         if(jitUsed+aligned>JitArenaWords) {
-            // Never thrash the EE I-cache recompiling an evicted block.
-            // Once full, keep admitted code and use the interpreter on misses.
+            if(!SNGSU_JIT_AGG && ArenaResetDue(key.pc)) {
+                // New generation: caller re-probes with no cooldown.
+                // (e points into the cleared cache; do not touch it.)
+                ResetJitGeneration();
+                jitCompileReject=5;
+                return false;
+            }
+            jitCompileReject=3;
             e->status=3;e->bytes=key.available;memcpy(e->guest,bytes,key.available);
             return false;
         }
         e->validationEpoch=0;
         e->chainSlot=e->chainWords=e->chainCost=0;
         e->chainOffset=e->chainTargetOffset=0;
-        e->chainProbe=0;e->pendingEnd=plan.pendingEnd;
+        e->chainProbe=0;e->chainScore=0;e->guardPark=0;e->pendingEnd=plan.pendingEnd;
         e->staticExit=!plan.romManaged && !plan.writesR14 && (plan.flow==0 || plan.flow==5);
-        e->staticNextPc=plan.flow==5?plan.target:plan.pc;
+        e->terminal=plan.terminal;e->terminalArg=plan.terminalArg;
+        e->staticNextPc=plan.terminal?plan.ops[plan.count-1].pc:(plan.flow==5?plan.target:plan.pc);
         e->otherNextPc=plan.target;
-        if(SNGSU_JIT_CONDITIONAL_CHAIN && !plan.romManaged && plan.flow>=6 && plan.flow<=0x0f)
+        if(SNGSU_JIT_CONDITIONAL_CHAIN && !plan.romManaged && repeat!=3 && plan.flow>=6 && plan.flow<=0x0f)
             e->staticExit=2;
-        e->codeOffset=jitUsed;jitUsed+=aligned;
+        e->codeOffset=jitUsed;jitUsed+=aligned;++jitCompilesSinceReset;
         Uint32 *const code=jitArena+e->codeOffset;
         e->repeat=repeat;
         e->repeatReciprocal=repeat?RepeatReciprocal(plan.cost):0;
         e->hotPrefix=(key.prefix&15)|(((key.prefix>>4)&15)<<8)|
             (((key.prefix>>8)&1)<<16)|(((key.prefix>>9)&1)<<24);
         e->end=plan.end;e->cost=plan.cost;e->last=plan.last;
+        e->plotCount=plan.plotCount;
         e->requirements=(plan.usesRam?1:0)|(plan.usesRom && !plan.romManaged?2:0)|(plan.writesRam?4:0)|(plan.usesPlot?8:0)|(plan.writesR14?16:0)|(plan.romManaged?32:0);e->count=plan.count;e->bytes=plan.bytes;e->next=plan.next;e->words=assembler.size;
         if(SNGSU_JIT_DIRECT_TRACE && !repeat)CompileDirectTrace(*e,plan,bytes,clock,layout);
         memcpy(e->guest,bytes,e->bytes);
@@ -3930,7 +5649,7 @@ static __attribute__((noinline)) bool CompileEntry(JitEntry *e,const Uint8 *byte
 // byte window. A static join can then use one register allocator, one flag
 // liveness walk and one native prologue/epilogue; it is not two leaf calls
 // hidden behind a C++ wrapper.
-static bool ReconstructPlan(Plan &p,const JitEntry &e)
+SNGSU_COLD_TEXT static bool ReconstructPlan(Plan &p,const JitEntry &e)
 {
     const JitKey &k=e.key;
     const Prefix pre={(Uint8)(k.prefix&15),(Uint8)((k.prefix>>4)&15),
@@ -3944,16 +5663,20 @@ static bool ReconstructPlan(Plan &p,const JitEntry &e)
         (!e.staticExit || (p.flow==5?p.target:p.pc)==e.staticNextPc);
 }
 
-static __attribute__((noinline)) bool CompileChain(JitEntry &a,const JitEntry &b,
+static __attribute__((noinline)) SNGSU_COLD_TEXT bool CompileChain(JitEntry &a,const JitEntry &b,
                                                    unsigned slot,Layout layout)
 {
-    if(((a.requirements|b.requirements)&32) || a.count+b.count>MaxOps || jitChainUsed+MaxWords>JitChainWords)return false;
-    Plan p,q;
+    if(((a.requirements|b.requirements)&32) || a.count+b.count>MaxOps)return false;
+    if(jitChainUsed+MaxWords>JitChainWords) {
+        if(SNGSU_JIT_AGG || !ChainResetDue())return false;
+        ResetJitChainGeneration();
+    }
+    static Plan p,q;
     if(!ReconstructPlan(p,a) || !ReconstructPlan(q,b))return false;
     // A's static or guarded conditional successor, prefixes and latched
     // opcode have already been matched to B's key. Every subsequent
     // PC operand is known on the joined path.
-    const Plan sideExit=p;
+    static Plan sideExit;sideExit=p;
     memcpy(p.ops+p.count,q.ops,q.count*sizeof(Op));
     p.count+=q.count;p.cost+=q.cost;p.last=q.last;
     p.end=q.end;p.next=q.next;p.pc=q.pc;p.flow=q.flow;p.target=q.target;
@@ -3967,10 +5690,13 @@ static __attribute__((noinline)) bool CompileChain(JitEntry &a,const JitEntry &b
             Op &o=p.ops[i];o.live=o.flags&live;live=(live&~o.flags)|o.reads;
         }
     }
-    Compiler assembler(layout);
+    static Compiler assembler(layout);assembler=Compiler(layout);
     if(!assembler.finish(p,a.key.fetch+4,false,a.staticExit==2?&sideExit:nullptr,b.key.pc))return false;
-    const unsigned aligned=(assembler.size+15u)&~15u;
-    if(jitChainUsed+aligned>JitChainWords)return false;
+    const unsigned aligned=(assembler.size+3u)&~3u; // 16B leaf alignment: 64B wasted I-cache
+    if(jitChainUsed+aligned>JitChainWords) {
+        if(SNGSU_JIT_AGG || !ChainResetDue() || aligned>JitChainWords)return false;
+        ResetJitChainGeneration();
+    }
     Uint32 *code=jitChainArena+jitChainUsed;
     memcpy(code,assembler.code,assembler.size*4);
 #if !SNGSU_JIT_TEST
@@ -3995,21 +5721,106 @@ static void AdvanceJitValidationEpoch()
 #if !SNGSU_JIT_TEST
 static void ResetNativeCache()
 {
-    memset(jitCache,0,sizeof(jitCache));
-    memset(jitVictim,0,sizeof(jitVictim));
-    memset(jitHint,0,sizeof(jitHint));
-#if SNGSU_JIT_WIDE
-    memset(jitAlternate,0,sizeof(jitAlternate));
-#endif
-    memset(jitCooldown,0,sizeof(jitCooldown));
-    jitUsed=0;jitChainUsed=0;
+    ResetJitGeneration();
+    memset(jitBranchHot,0,sizeof(jitBranchHot));
 }
 #endif
 // Only cached, non-repeating leaves with static or guarded conditional
 // successors can form the first half.
 // No PLOT or ROM bus events: both halves' buffered RAM timing is handled
 // by the same emitted IR, with the exact pending delay at the join.
-__attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remaining,Uint32 &retired)
+SNGSU_ALWAYS_INLINE void SNGSU::PublishJitPrefix(Uint32 packed, Uint8 withBit)
+{
+    typedef Uint32 __attribute__((may_alias)) PrefixWord;
+    PrefixWord *const word=reinterpret_cast<PrefixWord *>(&m_Sreg);
+    if(*word!=packed)*word=packed;
+    if(m_bB!=withBit)m_bB=withBit;
+}
+
+// Lazy link: when a proven leaf repeatedly exits to a successor that
+// was never admitted on its own (too short for the standalone profit
+// gate, or never observed at a slice boundary), compile that successor
+// on demand from the already-validated cache window and link it. The
+// joined A+B code then runs without returning to the dispatcher. The
+// successor keeps the full entry contract (key, byte proof, epoch,
+// line mask) so every existing guard still applies, and it is also
+// hinted for standalone entry. Returns the successor slot+1, or 0.
+__attribute__((noinline)) SNGSU_COLD_TEXT unsigned SNGSU::CompileLazySuccessor(void *entry,Int32 remaining,unsigned clock)
+{
+    JitEntry &a=*static_cast<JitEntry *>(entry);
+    const Uint16 pc=a.staticNextPc;
+    const Uint16 off=(Uint16)(pc-m_CBR);
+    if(off>=512 || a.count+5>MaxOps || !Eligible(a.next) || a.next==0 || a.next==2)
+        return 0;
+    if(!(m_CacheValid&(1u<<(off>>4))))return 0;
+    unsigned available=16-(off&15);
+    while(available<MaxBytes && off+available<512 &&
+          (m_CacheValid&(1u<<((off+available)>>4))))available+=16;
+    if(available>MaxBytes)available=MaxBytes;
+    if(available<3)return 0;
+    const Uint8 *bytes=m_Cache+off;
+    const Int32 budgetLeft=remaining-a.cost;
+    if(budgetLeft<16 && !SNGSU_JIT_AGG)return 0;
+    unsigned budget=SNGSU_JIT_AGG?240:(budgetLeft>=128?128:budgetLeft>=64?64:budgetLeft>=32?32:
+        budgetLeft>=24?24:16);
+    // Keep the joined trace inside MaxOps: each op costs at least one
+    // cached fetch, so capping the budget caps the successor length.
+    const unsigned opCap=(MaxOps-a.count)*clock;
+    if(budget>opCap)budget=opCap;
+    if(budget<8)return 0;
+    const bool readyRam=m_pRamFast && m_uRamMask &&
+        !(reinterpret_cast<uintptr_t>(m_pRamFast)&1);
+    Uint8 ready=(readyRam && (!a.pendingEnd || m_RamBufValid)?1:0) |
+        (!m_RomDelay && m_RomBufValid ? 2:0);
+    if((ready&1) && !m_RomDelay)ready|=4;
+    const Uint32 prefix=a.end.s|(a.end.d<<4)|(a.end.a1<<8)|(a.end.a2<<9)|(a.end.b<<10);
+    Uint32 sig=(Uint32)bytes[0]|((Uint32)bytes[1]<<8)|((Uint32)bytes[2]<<16);
+    if(available>=4)sig|=(Uint32)bytes[3]<<24;
+    JitKey key={prefix,pc,(Uint16)clock,
+        a.next,(Uint8)clock,a.key.fast,a.pendingEnd,sig,(Uint16)budget,(Uint8)available,ready};
+    Uint32 hash=sig^(sig>>16)^((Uint32)pc*0x9e3779b1u)^
+        (prefix*0x85ebca6bu)^(a.next*17u)^(clock*97u)^key.initial^(a.pendingEnd*193u);
+    unsigned set=(hash^(hash>>13))&(JitSets-1);
+    JitEntry *e=nullptr;
+    for(unsigned i=0;i<JitWays;++i) {
+        JitEntry &c=jitCache[set][i];
+        if(Usable(c,key,bytes,SNGSU_JIT_AGG?1<<20:budgetLeft)) { e=&c; break; }
+        if(c.status==3 && EqualKey(c.key,key) && memcmp(c.guest,bytes,c.bytes)==0)
+            return 0; // known rejected variant: respect it
+    }
+    if(!e) {
+        for(unsigned i=0;i<JitWays;++i)
+            if(SNGSU_JIT_AGG_FULL_PROTECT==1 ? jitCache[set][i].status<=1
+                                          : jitCache[set][i].status!=2){e=&jitCache[set][i];break;}
+        if(!e)return 0; // never evict a compiled leaf for a lazy link
+        e->key=key;e->status=1;e->seen=JitWarm;
+        // Chained entry avoids the dispatcher, so a shorter successor
+        // still profits; standalone admission keeps its stricter gate.
+        if(!CompileEntry(e,bytes,clock,{offsetof(SNGSU,m_R),offsetof(SNGSU,m_ZS),
+            offsetof(SNGSU,m_bCY),offsetof(SNGSU,m_bOV),offsetof(SNGSU,m_uRamMask),
+            offsetof(SNGSU,m_RAMBR),offsetof(SNGSU,m_LastRamAddr),offsetof(SNGSU,m_RomBuffer),
+            offsetof(SNGSU,m_Color),offsetof(SNGSU,m_POR),offsetof(SNGSU,m_RamDelay),
+            offsetof(SNGSU,m_RamBufValid),offsetof(SNGSU,m_RamPendingAddr),offsetof(SNGSU,m_RamPendingData),
+            offsetof(SNGSU,m_SCMR),offsetof(SNGSU,m_PixColor),offsetof(SNGSU,m_PixFlags),
+            offsetof(SNGSU,m_RomDelay),offsetof(SNGSU,m_RomBufValid),offsetof(SNGSU,m_bRomRead),
+            offsetof(SNGSU,m_RomPendingAddr),offsetof(SNGSU,m_RomPendingBank),offsetof(SNGSU,m_ROMBR)},5))
+            return 0;
+#if SNDBG_LOG
+        ++m_JitCompiles;m_JitWords+=e->words;
+#endif
+    }
+    e->cacheOff=off;
+    e->validationEpoch=jitValidationActive?jitValidationEpoch:0;
+    const unsigned first=off>>4,last=(off+e->bytes-1)>>4;
+    e->lineMask=((~0u>>(31-last)) & (~0u<<first));
+    const unsigned slot=(unsigned)(e-&jitCache[0][0]+1);
+    if(e->cost<=255)
+        RememberJitHint(pc,slot|((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|
+            ((Uint32)(e->requirements&7)<<29));
+    return slot;
+}
+
+__attribute__((noinline)) SNGSU_HOT_TEXT_N(1) Int32 SNGSU::TryNativeChain(void *entry,Int32 remaining,Uint32 &retired)
 {
     JitEntry &a=*static_cast<JitEntry *>(entry);
     const unsigned clock=2-(m_CLSR&1);
@@ -4023,24 +5834,76 @@ __attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remainin
         Uint32 hint=LookupJitHint(a.staticNextPc,a.next,remaining-a.cost);
         if(!hint && a.staticExit==2)
             hint=LookupJitHint(a.otherNextPc,a.next,remaining-a.cost);
-        if(!hint)return remaining;
-        slot=hint&8191u;
+        if(!hint && SNGSU_JIT_LINK) {
+            slot=CompileLazySuccessor(&a,remaining,clock);
+            if(!slot)return remaining;
+        } else {
+            if(!hint)return remaining;
+            slot=hint&8191u;
+        }
     }
+    bool relinked=false;
+  retryLink:
     if(!slot || slot>JitSets*JitWays)return remaining;
     JitEntry &b=jitCache[(slot-1)/JitWays][(slot-1)&(JitWays-1)];
     if(&a==&b || b.status!=2 || (a.chainSlot && b.codeOffset!=a.chainTargetOffset)) {
         a.chainSlot=0;a.chainProbe=63;return remaining;
     }
+    // A link must survive validation-epoch advances (cache mutation,
+    // CBR move, another chip instance): re-prove the successor's bytes
+    // once per epoch instead of silently dropping the chain until B
+    // happens to be entered standalone.
+    if(b.validationEpoch!=jitValidationEpoch) {
+        const Uint16 boff=(Uint16)(b.key.pc-m_CBR);
+        if(boff<512 && b.bytes<=512-boff) {
+            const unsigned first=boff>>4,last=(boff+b.bytes-1)>>4;
+            const Uint32 mask=((~0u>>(31-last)) & (~0u<<first));
+            if((m_CacheValid&mask)==mask && SameBytes(b.guest,m_Cache+boff,b.bytes)) {
+                b.cacheOff=boff;b.lineMask=mask;
+                b.validationEpoch=jitValidationEpoch;
+            }
+        }
+    }
     const unsigned prefix=a.end.s|(a.end.d<<4)|(a.end.a1<<8)|(a.end.a2<<9)|(a.end.b<<10);
-    if(b.repeat || (b.requirements&58) || (b.key.pc!=a.staticNextPc && (a.staticExit!=2 || b.key.pc!=a.otherNextPc)) ||
+    if(b.repeat || b.terminal || (b.requirements&48) || (b.key.pc!=a.staticNextPc && (a.staticExit!=2 || b.key.pc!=a.otherNextPc)) ||
        b.key.op!=a.next || b.key.initial!=a.key.fetch || b.key.fetch!=clock ||
        b.key.fast!=a.key.fast || b.key.prefix!=prefix || b.key.delay!=a.pendingEnd ||
-       b.cost>remaining-a.cost || b.cacheOff==0xffff ||
+       (!SNGSU_JIT_AGG && b.cost>remaining-a.cost) || b.cacheOff==0xffff ||
        b.cacheOff!=(Uint16)(b.key.pc-m_CBR) ||
        b.validationEpoch!=jitValidationEpoch || (m_CacheValid&b.lineMask)!=b.lineMask ||
        ((a.requirements|b.requirements)&1 && (!m_pRamFast || !m_uRamMask ||
-         (reinterpret_cast<uintptr_t>(m_pRamFast)&1))))
+         (reinterpret_cast<uintptr_t>(m_pRamFast)&1)))) {
+        // Linked successor too long for this slice: lazily compile a
+        // budget-capped variant and relink instead of dropping to
+        // A-alone + interpreted B.
+        if(SNGSU_JIT_LINK && !relinked && a.chainSlot &&
+           b.cost>remaining-a.cost && remaining-a.cost>=16) {
+            relinked=true;
+            a.chainSlot=0;a.chainWords=0;a.chainCost=0;a.chainTargetOffset=0;
+            slot=CompileLazySuccessor(&a,remaining,clock);
+            if(slot)goto retryLink;
+        }
         return remaining;
+    }
+    // ROM-read leaves may chain: no R14 write is admitted (req 16 stays
+    // excluded), m_RomDelay==0 above, and the latch must be valid.
+    if(((a.requirements|b.requirements)&2) && !m_RomBufValid)
+        return remaining;
+    // PLOT leaves may chain under one combined geometry guard: R1/R2 are
+    // untouched by non-PLOT ops in each leaf (Decode xyDirty), so the
+    // joined run plots a.plotCount+b.plotCount consecutive pixels and may
+    // complete the 8-pixel line only on the very last one.
+    if((a.requirements|b.requirements)&8) {
+        const unsigned x=m_R[1]&255,y=m_R[2]&255;
+        const unsigned plots=(a.requirements&8?(a.plotCount?a.plotCount:1):0)+
+                             (b.requirements&8?(b.plotCount?b.plotCount:1):0);
+        const unsigned mask=plots>=8?0xffu:(((1u<<plots)-1)<<(x&7));
+        if(plots>8 || (x&7)+plots>8 || m_PixOffset[0]!=(y*32+(x>>3)) ||
+           ((m_PixFlags[0]|mask)==255 &&
+            ((m_PixFlags[0]|(mask&~(1u<<((x&7)+plots-1))))==255 ||
+             m_PixFlags[1])))
+            return remaining;
+    }
     const unsigned count=a.count+b.count;
 #if SNDBG_LOG
     if((retired<=2000000u && count>2000000u-retired) ||
@@ -4067,13 +5930,25 @@ __attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remainin
     // No ROM event is pending and any RAM event is emitted in the joined
     // plan. A's intermediate pipeline and flags have no external observer.
     const bool completed=a.staticExit!=2 || result!=0;
+    if(a.staticExit==2) {
+        // Wrong-path backoff: a conditional link that usually side-exits
+        // pays guard+commit for nothing. After 8 net wrong outcomes,
+        // disable chaining for this leaf (staticExit=3) until recompile.
+        if(completed) { if(a.chainScore>=2)a.chainScore-=2; }
+        else if((a.chainScore+=8)>=16) a.staticExit=3; // wrong-path link pays guard+commit: park it fast
+    }
     const JitEntry &end=completed?b:a;
     const unsigned actualCount=completed?count:a.count;
+    // A completing PLOT (joined last plot, or A's last on a side exit)
+    // moves primary->secondary exactly as the standalone leaf path does.
+    if(SNGSU_JIT_FULL && ((a.requirements|(completed?b.requirements:0))&8) &&
+       m_PixFlags[0]==0xff)
+        PixMovePrimaryToSecondary();
     m_Pipeline=end.next;m_PipelineFetchClocks=end.key.fetch;m_LastStepClocks=end.last;
-    memcpy((Uint8 *)this+offsetof(SNGSU,m_Sreg),&end.end,sizeof(Uint32));
-    m_bB=end.end.b;
+    { typedef Uint32 __attribute__((may_alias)) PrefixWord; PublishJitPrefix(*reinterpret_cast<const PrefixWord *>(&end.end),end.end.b); }
 #if SNDBG_LOG
     retired+=actualCount;m_JitRetired+=actualCount;++m_JitRuns;
+    ++m_JitRunBuckets[actualCount<8?0:actualCount<12?1:actualCount<20?2:actualCount<32?3:4];
     if(completed){++m_JitChainRuns;m_JitChainRetired+=actualCount;}
     else ++m_JitChainSideExits;
     if((a.requirements|(completed?b.requirements:0))&1)++m_JitRamRuns;
@@ -4087,7 +5962,7 @@ __attribute__((noinline)) Int32 SNGSU::TryNativeChain(void *entry,Int32 remainin
 SNGSU_ALWAYS_INLINE Int32 SNGSU::TryDirectTrace(void *entry,Int32 remaining,Uint32 &retired)
 {
     JitEntry &e=*static_cast<JitEntry *>(entry);
-    if(remaining<e.chainCost || e.cacheOff==0xffff || m_RomDelay ||
+    if((!SNGSU_JIT_AGG && remaining<e.chainCost) || e.cacheOff==0xffff || m_RomDelay ||
        m_RamDelay!=e.key.delay || (e.key.delay && !m_RamBufValid) ||
        (e.chainProbe&0x80) || ((e.chainProbe&1) && (!m_pRamFast || !m_uRamMask ||
        (reinterpret_cast<uintptr_t>(m_pRamFast)&1))))return remaining;
@@ -4105,22 +5980,24 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryDirectTrace(void *entry,Int32 remaining,Uint
     const bool completed=result!=0;
     if(completed) {
         m_Pipeline=(Uint8)meta;m_LastStepClocks=meta>>24;
-        m_Sreg=(meta>>8)&15;m_Dreg=(meta>>12)&15;
-        m_bAlt1=(meta>>16)&1;m_bAlt2=(meta>>17)&1;m_bB=(meta>>18)&1;
+        { const Uint32 packed=((meta>>8)&15)|(((meta>>12)&15)<<8)|
+              (((meta>>16)&1)<<16)|(((meta>>17)&1)<<24);
+          PublishJitPrefix(packed,(meta>>18)&1); }
         // Gradually forgive incorrect path predictions.
         if(e.chainProbe>=2)e.chainProbe-=2;
     } else {
         m_Pipeline=e.next;m_LastStepClocks=e.last;
-        memcpy((Uint8 *)this+offsetof(SNGSU,m_Sreg),&e.end,sizeof(Uint32));m_bB=e.end.b;
+        { typedef Uint32 __attribute__((may_alias)) PrefixWord; PublishJitPrefix(*reinterpret_cast<const PrefixWord *>(&e.end),e.end.b); }
         // After 32 net wrong-path outcomes, keep the original leaf rather
         // than repeatedly paying for an unprofitable guard. Cache reset
         // clears this host-only preference.
-        e.chainProbe+=4;
+        e.chainProbe+=16; // park wrong-path direct traces after ~8 misses
     }
     m_PipelineFetchClocks=e.key.fetch;
 #if SNDBG_LOG
     const unsigned count=completed?both:e.count;
     retired+=count;m_JitRetired+=count;++m_JitRuns;
+    ++m_JitRunBuckets[count<8?0:count<12?1:count<20?2:count<32?3:4];
     if(completed){++m_JitChainRuns;m_JitChainRetired+=count;++m_JitDirectRuns;}
     else {++m_JitChainSideExits;++m_JitDirectSideExits;}
     if(e.chainProbe&1)++m_JitRamRuns;
@@ -4129,14 +6006,59 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::TryDirectTrace(void *entry,Int32 remaining,Uint
     return remaining-(completed?e.chainCost:e.cost);
 }
 
-SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired)
+#if SNGSU_JIT_AGG_INLINE_EXEC
+SNGSU_ALWAYS_INLINE
+#else
+__attribute__((noinline))
+#endif
+SNGSU_HOT_TEXT_N(1) Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired)
 {
     JitEntry &e=*static_cast<JitEntry *>(entry);
+    // Profit gate for already-compiled short leaves: without repeat or a
+    // linked successor, dispatch costs more than interpreting them.
+    if((!SNGSU_JIT_FORCE && !SNGSU_JIT_FULL && e.count<10 && !e.repeat && !e.chainSlot && !(e.requirements&25)) ||
+       (SNGSU_JIT_AGG && e.count<SNGSU_JIT_AGG_MIN_EXEC && !e.repeat && !e.chainSlot &&
+        !(SNGSU_JIT_AGG_EXPENSIVE_SHORT && e.count>=4 &&
+          (e.requirements&5)))) {
+        e.guardPark=SNGSU_JIT_AGG?255:31; // recheck when a chain/repeat successor exists
+#if SNDBG_LOG
+        ++m_JitShortParks;
+#endif
+#if SNGSU_JIT_AGG && SNGSU_JIT_AGG_UNHINT_SHORT
+        // A parked short leaf otherwise burns one dispatcher entry per
+        // flow boundary for 255 visits (measured 227-743 guard-parks/f).
+        // Drop its hint and cool the PC down; the periodic cold re-probe
+        // still rechecks for a chain/repeat successor.
+        {
+            const unsigned slot=(unsigned)(&e-&jitCache[0][0]+1);
+            if((jitHint[JitPcSlot(e.key.pc)]&8191u)==slot)
+                jitHint[JitPcSlot(e.key.pc)]=0;
+            jitCooldown[JitPcSlot(e.key.pc)]=255;
+        }
+#endif
+        return remaining;
+    }
+    // FULL terminal instructions may incur live bus latency not known
+    // when decoding a leaf. Admit them only if the complete leaf fits.
+    // RPIX drains both pixel rows and the buffered RAM write before its
+    // read; use a safe upper bound (PLOT can dirty a row inside the leaf).
+    if (e.terminal == 5 || e.terminal == 6) {
+        const Int32 latency = 6 - (m_CLSR & 1);
+        Int32 extra = latency; // ROMB may wait for a new R14 request.
+        if (e.terminal == 6) {
+            const Int32 rows = (e.requirements & 8) ? 2 :
+                (m_PixFlags[0] != 0) + (m_PixFlags[1] != 0);
+            const Int32 bpp = ScreenBpp();
+            extra = (m_RamDelay > 0 ? m_RamDelay : 0) +
+                    latency * (bpp + rows * (bpp + 1));
+        }
+        if (remaining < (Int32)e.cost + extra) return remaining;
+    }
     if(SNGSU_JIT_DIRECT_TRACE && e.chainSlot==0xffff) {
         const Int32 next=TryDirectTrace(&e,remaining,retired);
         if(next!=remaining)return next;
-    } else if(e.staticExit && !e.repeat && !(e.requirements&58) && e.cacheOff!=0xffff &&
-       jitValidationActive && remaining>=e.cost+(e.chainSlot?e.chainCost-e.cost:16)) {
+    } else if(e.staticExit && e.staticExit!=3 && !e.repeat && !(e.requirements&48) && e.cacheOff!=0xffff &&
+       jitValidationActive && (SNGSU_JIT_AGG || remaining>=e.cost+((e.chainSlot && e.chainCost<=(unsigned)remaining)?e.chainCost-e.cost:16))) {
         // A failed cold link is retried only once per 64 useful entries.
         // Existing compiled links need only live guards and one leaf call.
         if(e.chainSlot || !e.chainProbe) {
@@ -4147,21 +6069,34 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,
     }
     if(e.requirements&8) {
         const unsigned x=m_R[1]&255,y=m_R[2]&255;
-        if(m_PixOffset[0]!=(y*32+(x>>3)) ||
-           (m_PixFlags[0]|(1u<<(x&7)))==255) {
+        const unsigned plots=e.plotCount?e.plotCount:1;
+        const unsigned mask=((1u<<plots)-1)<<(x&7);
+        // FULL may complete the 8-pixel line only on the leaf's last PLOT
+        // (dispatcher moves primary->secondary after the leaf); completing
+        // earlier would start a fresh primary for the remaining PLOTs.
+        if((x&7)+plots>8 || m_PixOffset[0]!=(y*32+(x>>3)) ||
+           ((m_PixFlags[0]|mask)==255 &&
+            (!SNGSU_JIT_FULL || (m_PixFlags[0]|(mask&~(1u<<((x&7)+plots-1))))==255 ||
+             // Completing the line moves primary->secondary in Step,
+             // flushing the old secondary to RAM first. That flush
+             // charges bus clocks the leaf cost does not model and
+             // must not be deferred past the leaf's own accesses.
+             m_PixFlags[1]))) {
 #if SNDBG_LOG
             ++m_JitPlotRefused;
 #endif
+            e.guardPark=SNGSU_JIT_AGG?SNGSU_JIT_AGG_GUARD_PARK:3; // transient geometry: park, do not drop the hint
             return remaining;
         }
     }
     unsigned iterations=1;
     // The entry budget already covers one iteration. Avoid the repeat
     // checks entirely when a second iteration cannot fit.
-    if(e.repeat && (Uint32)remaining>=2u*e.cost &&
+    if(e.repeat && ((Uint32)remaining>=2u*e.cost || SNGSU_JIT_AGG) &&
        !m_RomDelay && m_RamDelay==e.key.delay &&
-       (e.repeat==2 || m_R[13]==e.key.pc)) {
-        iterations=RepeatQuotient((Uint32)remaining,e.cost,e.repeatReciprocal);
+       (e.repeat!=1 || m_R[13]==e.key.pc)) {
+        iterations=RepeatQuotient((Uint32)(remaining+(SNGSU_JIT_AGG?SNGSU_JIT_AGG_REPEAT_OVERSHOOT:0)),e.cost,e.repeatReciprocal);
+        if(!iterations)iterations=1;
         if(e.repeat==1) {
             const unsigned count=m_R[12]?m_R[12]:65536u;
             if(iterations>count)iterations=count;
@@ -4174,6 +6109,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,
         iterations=(0xffffffffu-retired)/e.count;
     if(!iterations)return remaining;
 #endif
+    const Uint16 terminalSource15=m_R[15];
     Uint8 *memory=m_pRamFast;
     unsigned argument=iterations;
 #if SNGSU_JIT_TEST
@@ -4187,22 +6123,80 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,
 #endif
     }
 #if SNGSU_JIT_TEST
-    ExecuteWords(jitArena+e.codeOffset,e.words,this,sizeof(*this),memory,memorySize,argument);
+    const Uint32 leafResult=ExecuteWords(jitArena+e.codeOffset,e.words,this,sizeof(*this),memory,memorySize,argument);
 #else
-    typedef void (*NativeLeaf)(SNGSU *,Uint8 *,unsigned);
-    reinterpret_cast<NativeLeaf>(jitArena+e.codeOffset)(this,memory,argument);
+    typedef Uint32 (*NativeLeaf)(SNGSU *,Uint8 *,unsigned);
+    const Uint32 leafResult=reinterpret_cast<NativeLeaf>(jitArena+e.codeOffset)(this,memory,argument);
 #endif
+    // Conditional self-loop leaves return the unused iteration budget;
+    // every other leaf's return value is ignored.
+    if(e.repeat==3)iterations=argument-(leafResult<=argument?leafResult:argument);
     const unsigned consumed=e.cost*iterations;
     if(!(e.requirements&(4|32)))AdvanceFetchEvents(consumed);
     if(e.requirements&16)UpdateRomBuffer();
-    m_Pipeline=e.next;m_PipelineFetchClocks=e.key.fetch;m_LastStepClocks=e.last;
+    if(m_Pipeline!=e.next)m_Pipeline=e.next;
+    if(m_PipelineFetchClocks!=e.key.fetch)m_PipelineFetchClocks=e.key.fetch;
+    if(m_LastStepClocks!=e.last)m_LastStepClocks=e.last;
     static_assert(offsetof(Prefix, b) == sizeof(Uint32), "packed JIT prefix");
     static_assert(offsetof(SNGSU, m_bB) - offsetof(SNGSU, m_Sreg) == sizeof(Uint32),
                   "packed GSU prefix");
-    memcpy((Uint8 *)this + offsetof(SNGSU, m_Sreg), &e.end, sizeof(Uint32));
-    m_bB=e.end.b;
+    { typedef Uint32 __attribute__((may_alias)) PrefixWord; PublishJitPrefix(*reinterpret_cast<const PrefixWord *>(&e.end),e.end.b); }
+    // A completing PLOT moves primary->secondary at its own retirement
+    // in Step, before any terminal op that follows it in the leaf.
+    if(SNGSU_JIT_FULL && (e.requirements&8) && m_PixFlags[0]==0xff)
+        PixMovePrimaryToSecondary();
+    Int32 terminalExtra=0;
+    if(e.terminal) {
+        // Step debits each instruction's own prefetched-byte fetch clocks
+        // (instructionClocks=pipelineClocks at fetch_normal), which is
+        // exactly the leaf cost model: initial + subsequent op fetches,
+        // e.last for the terminal op. Only bank/RPIX sync adds clocks.
+        m_LastStepClocks=e.last;
+        // The terminal op's own fetch drains pending events in Step;
+        // leaves with requirements&4 skip the whole-leaf advance above.
+        if((e.terminal==1) && m_RamDelay>0) {
+            m_LastStepClocks=(Int32)e.last+m_RamDelay;
+            m_RamDelay-=(Int32)e.last;
+            if(m_RamDelay<=0){m_RamDelay=0;if(m_RamBufValid && m_pRamFast)m_pRamFast[m_RamPendingAddr&m_uRamMask]=m_RamPendingData;m_RamBufValid=FALSE;}
+        }
+        const Uint16 src=e.terminalArg==15?terminalSource15:m_R[e.terminalArg];
+        switch(e.terminal) {
+        case 1: // STOP
+            m_bGo=FALSE; if(!(m_CFGR&0x80))m_bIrq=TRUE; m_POR=0; m_Pipeline=1;
+#if SNDBG_LOG
+            m_Diag.Stops++;
+#endif
+            break;
+        case 2: { // CACHE
+            const Uint16 next=(Uint16)(e.staticNextPc&0xfff0);
+            if(next!=m_CBR){m_CBR=next;FlushCodeCache();}
+            break; }
+        case 3: // LJMP: R15 already holds target, terminalArg reg holds bank
+            m_PBR=(Uint8)(src&0x7f); BindProgramBank();
+            m_CBR=(Uint16)(m_R[15]&0xfff0); FlushCodeCache();
+            break;
+        case 4: // RAMB: the leaf cost already charged the buffered
+            // write latency (Decode writing extra), so committing the
+            // residual pending write here must not charge it again.
+            m_RamDelay=e.pendingEnd; if(e.pendingEnd)m_RamBufValid=TRUE;
+            SyncRamBuffer(); terminalExtra=0;
+            m_RAMBR=(Uint8)(src&1); break;
+        case 5: // ROMB
+            m_LastStepClocks=0; SyncRomBuffer(); terminalExtra=m_LastStepClocks;
+            m_ROMBR=(Uint8)(src&0x7f); break;
+        case 6: { // RPIX
+            m_LastStepClocks=0; const Uint16 px=Rpix(); terminalExtra=m_LastStepClocks;
+            if(e.terminalArg==15)m_R[15]=px;
+            else { m_R[e.terminalArg]=px; if(e.terminalArg==14)UpdateRomBuffer(); }
+            SetZSfromWord(px); break; }
+        default: break; // 7: R15 already published by leaf exit
+        }
+        if(e.terminal>=4 && e.terminal<=6)m_LastStepClocks=(Int32)e.last+terminalExtra;
+    }
 #if SNDBG_LOG
     retired+=e.count*iterations;m_JitRetired+=e.count*iterations;++m_JitRuns;
+    ++m_JitRunBuckets[e.count<8?0:e.count<12?1:e.count<20?2:e.count<32?3:4];
+    if(e.terminal)++m_JitTerminalRuns;
     if(e.cacheOff==0xffff)m_OutsideFetches+=e.bytes;
     if(e.requirements&1)++m_JitRamRuns;
     if(e.key.delay)++m_JitPendingRuns;
@@ -4212,7 +6206,7 @@ SNGSU_ALWAYS_INLINE Int32 SNGSU::ExecuteNativeBlock(void *entry,Int32 remaining,
     if(e.requirements&8)++m_JitPlotRuns;
     if(iterations>1){++m_JitRepeatRuns;m_JitRepeatOps+=(iterations-1)*e.count;}
 #endif
-    return remaining-consumed;
+    return remaining-consumed-terminalExtra;
 }
 
 // Program ROM bytes may be inspected across a buffered RAM write only
@@ -4235,33 +6229,36 @@ SNGSU_ALWAYS_INLINE bool SNGSU::CanNativeRomRegion(unsigned clock) const
                       (!m_bRomRead && m_RomBufValid));
 }
 
-// Avoid merging the native guard/dispatch body into every interpreter
-// call site. On the EE the default inlined JIT RunActiveCycles reaches
-// 16 KB before its helper calls, versus 11.7 KB for the interpreter.
-// This opt-in variant changes host code layout only, not admission,
-// execution, cache invalidation, or guest state.
 #if SNGSU_JIT_COMPACT_DISPATCH
 __attribute__((noinline))
 #else
 SNGSU_ALWAYS_INLINE
 #endif
-Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot)
+SNGSU_HOT_TEXT_N(1) Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Uint32 token, bool hot)
 {
     const Uint16 pc=m_R[15];
     const unsigned hint=token&8191u;
     if(hot) {
         JitEntry &e=jitCache[(hint-1)/JitWays][(hint-1)&(JitWays-1)];
-        Uint32 prefix;memcpy(&prefix,&m_Sreg,4);
+        typedef Uint32 __attribute__((may_alias)) PrefixWord;
+        const Uint32 prefix=*reinterpret_cast<const PrefixWord *>(&m_Sreg);
         const unsigned clock=2-(m_CLSR&1);
         const Uint16 off=(Uint16)(pc-m_CBR);
 #if SNGSU_JIT_FORCE
         const bool current = e.status==2 && e.key.pc==pc &&
             e.cost<=remaining && e.key.op==m_Pipeline;
 #else
-        // Production never evicts compiled entries. The hint already
-        // proves the slot, opcode, and cost until the whole cache is reset.
-        const bool current = true;
+        // Production never evicts compiled entries. The hint proves
+        // the slot, opcode, and cost until the whole cache is reset;
+        // with hashed hint tables a collision can name another PC's
+        // leaf, so the entry PC is re-checked here.
+        const bool current = e.key.pc==pc && e.status==2;
 #endif
+        if(current && e.guardPark) { --e.guardPark;
+#if SNDBG_LOG
+            ++m_JitGuardParks;
+#endif
+            return remaining; }
         if(current && e.key.initial==m_PipelineFetchClocks &&
            e.hotPrefix==prefix && ((e.key.prefix>>10)&1)==m_bB &&
            e.key.fast==((m_CFGR&0x20)!=0)) {
@@ -4293,12 +6290,11 @@ Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Ui
                (!(e.requirements&4) || !m_RomDelay) &&
                (!(e.requirements&32) || (CanNativeRomRegion(clock) && m_RomDelay==((e.key.ready>>4)&7))) &&
                (proved || SameBytes(e.guest,bytes,e.bytes))) {
-                if(e.cacheOff!=0xffff && jitValidationActive) {
-#if SNDBG_LOG
-                    if(proved)++m_JitValidatedHits;
-#endif
+                if(e.cacheOff!=0xffff && jitValidationActive && !proved)
                     e.validationEpoch=jitValidationEpoch;
-                }
+#if SNDBG_LOG
+                if(proved)++m_JitValidatedHits;
+#endif
                 const Int32 next=ExecuteNativeBlock(&e,remaining,retired);
 #if SNDBG_LOG
                 if(next!=remaining)++m_JitHotHits;
@@ -4307,20 +6303,33 @@ Int32 SNGSU::TryNativeBlock(Int32 remaining, Uint32 &retired, bool allowCold, Ui
             }
         }
     }
+    if (hot) {
+        JitEntry &e=jitCache[(hint-1)/JitWays][(hint-1)&(JitWays-1)];
+        if(e.key.pc==pc && e.status==2) {
+            // Transient guard failure (prefix/initial/fetch/delay/bytes):
+            // entries are never evicted, so park this entry briefly and
+            // let the cold path bind a sibling variant instead of
+            // destroying the hint and ping-ponging cold probes.
+            if(!e.guardPark) e.guardPark=SNGSU_JIT_AGG?SNGSU_JIT_AGG_GUARD_PARK:3;
+        } else if(jitHint[JitPcSlot(pc)]==token) {
+            jitHint[JitPcSlot(pc)]=0; // truly stale: hash collision or reset
+        }
+    }
     if (!allowCold) return remaining;
-#if !SNGSU_JIT_FORCE
+#if !SNGSU_JIT_FORCE && (!SNGSU_JIT_FULL || (SNGSU_JIT_AGG && (!SNGSU_JIT_AGG_FULL || SNGSU_JIT_AGG_FULL_COOLDOWN)))
     // Negative admissions may be extremely frequent. Retry periodically per
     // guest PC, never on every failed lookup. Hot leaves bypass this gate.
-    if(jitCooldown[pc]){
-        --jitCooldown[pc];
+    if(jitCooldown[JitPcSlot(pc)]){
+        --jitCooldown[JitPcSlot(pc)];
 #if SNDBG_LOG
         ++m_JitThrottled;
 #endif
         return remaining;
     }
-    jitCooldown[pc]=SNGSU_JIT_WIDE ? 7 : 3;
+    // No generic preset: FindNativeBlock sets the cooldown from the actual
+    // probe outcome (warming=0, ineligible=7, short=63, rejected=255...).
     if(m_Pipeline==0 || m_Pipeline==2) {
-        jitCooldown[pc]=15;
+        jitCooldown[JitPcSlot(pc)]=15;
 #if SNDBG_LOG
         ++m_JitThrottled;
 #endif
@@ -4338,11 +6347,16 @@ Int32 SNGSU::RunNativeBlock(Int32 remaining,Uint32 &retired) {
     return TryNativeBlock(remaining, retired, true, token, token!=0);
 }
 
-__attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &retired)
+__attribute__((noinline)) SNGSU_COLD_TEXT Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &retired)
 {
     using namespace GsuJit;
     if(remaining<4 || !Eligible(m_Pipeline) || m_PipelineFetchClocks<=0 ||
-       m_PipelineFetchClocks>remaining) return remaining;
+       m_PipelineFetchClocks>remaining) {
+#if !SNGSU_JIT_FORCE
+        jitCooldown[JitPcSlot(m_R[15])]=7; // ineligible entry opcode / tiny budget
+#endif
+        return remaining;
+    }
     if(jitSelfState!=1) {
         if(!jitSelfState) {
             jitSelfState=NativeSelfTest()?1:2;
@@ -4350,7 +6364,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
             DLog("[snes-gsu-jit-selftest] %s",jitSelfState==1?"PASS":"FAIL: interpreter fallback");
 #endif
         }
-        if(jitSelfState!=1)return remaining;
+        if(jitSelfState!=1){jitCooldown[JitPcSlot(m_R[15])]=255;return remaining;}
     }
     const Uint16 pc=m_R[15],off=(Uint16)(pc-m_CBR);
     const unsigned clock=2-(m_CLSR&1);
@@ -4358,10 +6372,10 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     bool immutable=false;
     const Uint8 *bytes;
     if(off<512) {
-        if(!(m_CacheValid&(1u<<(off>>4))))return remaining;
+        if(!(m_CacheValid&(1u<<(off>>4)))){jitCooldown[JitPcSlot(pc)]=7;return remaining;}
         // The test harness can alias ROM and RAM. Two events may then
         // observe one another in an opcode-dependent order.
-        if(m_RomDelay && m_RamDelay)return remaining;
+        if(m_RomDelay && m_RamDelay){jitCooldown[JitPcSlot(pc)]=7;return remaining;}
         available=16-(off&15);
         while(available<MaxBytes && off+available<512 &&
               (m_CacheValid&(1u<<((off+available)>>4))))available+=16;
@@ -4372,7 +6386,7 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         // once, after the native leaf.
     } else {
         immutable=ImmutableProgramROM();
-        if(!m_CodeFast.base || (immutable ? (m_RomDelay && m_RamDelay) : (m_RomDelay|m_RamDelay)))return remaining;
+        if(!m_CodeFast.base || (immutable ? (m_RomDelay && m_RamDelay) : (m_RomDelay|m_RamDelay))){jitCooldown[JitPcSlot(pc)]=7;return remaining;}
         const unsigned index=pc&m_CodeFast.mask;
         available=m_CodeFast.mask+1-index;
         if(available>65536u-pc)available=65536u-pc;
@@ -4380,11 +6394,16 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         if(available>MaxBytes)available=MaxBytes;
         bytes=m_CodeFast.base+index;fetch=clock+4;
     }
-    if(available<3 || remaining<m_PipelineFetchClocks+(Int32)(fetch*2))return remaining;
+    if(available<3 || remaining<m_PipelineFetchClocks+(Int32)(fetch*2)){jitCooldown[JitPcSlot(pc)]=7;return remaining;}
     // Stable budget classes avoid compiling a variant for every cycle.
-    unsigned budget=remaining>=128?128:remaining>=64?64:remaining>=32?32:
-        remaining>=24?24:remaining>=16?16:remaining>=8?8:4;
-    if(budget<(unsigned)m_PipelineFetchClocks+2*fetch)return remaining;
+    // Hint tokens pack leaf cost in 8 bits (cost<<21, readiness<<29),
+    // so a leaf must never cost more than 255 clocks or the token
+    // truncates and the leaf can overshoot its slice budget.
+    unsigned budget=SNGSU_JIT_AGG ? 240 : SNGSU_JIT_FULL
+        ? (remaining>=240?240:remaining>=128?128:remaining>=64?64:remaining>=32?32:remaining>=16?16:remaining>=8?8:4)
+        : (remaining>=128?128:remaining>=64?64:remaining>=32?32:
+        remaining>=24?24:remaining>=16?16:remaining>=8?8:4);
+    if(budget<(unsigned)m_PipelineFetchClocks+2*fetch){jitCooldown[JitPcSlot(pc)]=7;return remaining;}
     Uint32 sig=(Uint32)bytes[0]|((Uint32)bytes[1]<<8)|((Uint32)bytes[2]<<16);
     if(available>=4)sig|=(Uint32)bytes[3]<<24;
     const Uint32 prefix=m_Sreg|(m_Dreg<<4)|(m_bAlt1<<8)|(m_bAlt2<<9)|(m_bB<<10);
@@ -4395,31 +6414,26 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
     if((ready&1) && !m_RomDelay)ready|=4;
     if(immutable)ready|=8;
     if((off<512 || immutable) && CanNativeRomRegion(clock))ready|=0x80|(m_RomDelay<<4);
-    JitKey key={prefix,sig,pc,(Uint16)budget,(Uint16)m_PipelineFetchClocks,
-        m_Pipeline,(Uint8)fetch,(Uint8)((m_CFGR&0x20)!=0),(Uint8)available,ready,delay};
+    JitKey key={prefix,pc,(Uint16)m_PipelineFetchClocks,
+        m_Pipeline,(Uint8)fetch,(Uint8)((m_CFGR&0x20)!=0),delay,sig,(Uint16)budget,(Uint8)available,ready};
     Uint32 hash=sig^(sig>>16)^((Uint32)pc*0x9e3779b1u)^
         (prefix*0x85ebca6bu)^(m_Pipeline*17u)^(fetch*97u)^key.initial^(delay*193u);
     unsigned set=(hash^(hash>>13))&(JitSets-1);
-#if SNGSU_JIT_FORCE
-    if(jitUsed+MaxWords>JitArenaWords) {
-        memset(jitCache,0,sizeof(jitCache));memset(jitHint,0,sizeof(jitHint));jitUsed=0;jitChainUsed=0;
-#if SNGSU_JIT_WIDE
-        memset(jitAlternate,0,sizeof(jitAlternate));
-#endif
-    }
+#if SNGSU_JIT_FORCE || SNGSU_JIT_FULL
+    if(jitUsed+MaxWords>JitArenaWords && !SNGSU_JIT_AGG) ResetJitGeneration();
 #endif
     JitEntry *e=nullptr;
     unsigned hint=LookupJitHint(pc,m_Pipeline,remaining)&8191u;
     if(hint) {
         --hint;
         JitEntry &fast=jitCache[hint/JitWays][hint&(JitWays-1)];
-        if(Usable(fast,key,bytes,remaining))e=&fast;
+        if(Usable(fast,key,bytes,SNGSU_JIT_AGG?1<<20:remaining))e=&fast;
     }
     if(!e) {
         JitEntry *candidate=nullptr;bool rejected=false;
         for(unsigned i=0;i<JitWays;++i) {
             JitEntry &c=jitCache[set][i];
-            if(Usable(c,key,bytes,remaining)) {
+            if(Usable(c,key,bytes,SNGSU_JIT_AGG?1<<20:remaining)) {
                 if(!e || c.cost>e->cost)e=&c;
             } else if(c.status==1 && EqualKey(c.key,key))candidate=&c;
             else if(c.status==3 && EqualKey(c.key,key) && memcmp(c.guest,bytes,c.bytes)==0) {
@@ -4427,8 +6441,8 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
             }
         }
         if(!e && rejected) {
-#if !SNGSU_JIT_FORCE
-            jitCooldown[pc]=SNGSU_JIT_WIDE ? 255 : 127; // known unprofitable or unsupported variant
+#if !SNGSU_JIT_FORCE && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+            jitCooldown[JitPcSlot(pc)]=SNGSU_JIT_AGG?255:15; // known unprofitable or unsupported variant
 #endif
 #if SNDBG_LOG
             ++m_JitRejected;
@@ -4449,27 +6463,56 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         if(!e) {
             for(unsigned i=0;i<JitWays;++i) {
                 JitEntry &c=jitCache[set][(i+jitVictim[set])&(JitWays-1)];
-                if(c.status!=2){e=&c;break;}
+                if(SNGSU_JIT_AGG_FULL_PROTECT==1 ? c.status==1 : c.status!=2){e=&c;break;}
             }
             ++jitVictim[set];
         }
-#if SNGSU_JIT_FORCE
+#if (SNGSU_JIT_FORCE || SNGSU_JIT_FULL) && !SNGSU_JIT_AGG_FULL_PROTECT
         if(!e)e=&jitCache[set][jitVictim[set]++&(JitWays-1)];
 #endif
         if(!e) {
-#if !SNGSU_JIT_FORCE
-            jitCooldown[pc]=31; // all ways already hold compiled leaves
+#if !SNGSU_JIT_FORCE && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+            jitCooldown[JitPcSlot(pc)]=SNGSU_JIT_AGG?255:7; // all ways already hold compiled leaves
 #endif
             return remaining;
         }
-        e->key=key;e->status=1;e->seen=1;
-#if !SNGSU_JIT_FORCE
+        // Sibling variants of the same PC/opcode share observation credit:
+        // a budget/prefix sibling of an already-warm leaf need not restart
+        // the warm-up from zero.
+        unsigned siblingSeen=0;
+        for(unsigned i=0;i<JitWays;++i) {
+            const JitEntry &c=jitCache[set][i];
+            if(&c!=e && c.key.pc==pc && c.key.op==key.op && c.status==1 && c.seen>siblingSeen)
+                siblingSeen=c.seen;
+            if(&c!=e && c.key.pc==pc && c.key.op==key.op && c.status==2)
+                siblingSeen=JitWarm-1;
+        }
+        e->key=key;e->status=1;
+        e->seen=(Uint8)(siblingSeen<JitWarm-1?siblingSeen+1:JitWarm-1);
+#if !SNGSU_JIT_FORCE && !SNGSU_JIT_FULL
+        jitCooldown[JitPcSlot(pc)]=3; // warming: re-probe soon, not every slice
         return remaining;
 #endif
+        if(SNGSU_JIT_AGG_FULL_WARM && e->seen<SNGSU_JIT_AGG_FULL_WARM) {
+            jitCooldown[JitPcSlot(pc)]=3; // warming under FULL: prove hot first
+            return remaining;
+        }
     }
     if(e->status==1) {
-#if !SNGSU_JIT_FORCE
-        if(++e->seen<JitWarm)return remaining;
+        if(SNGSU_JIT_AGG_FULL_WARM && ++e->seen<SNGSU_JIT_AGG_FULL_WARM) {
+            jitCooldown[JitPcSlot(pc)]=3;
+            return remaining;
+        }
+#if !SNGSU_JIT_FORCE && !SNGSU_JIT_FULL
+        if(++e->seen<JitWarm) {
+            for(unsigned i=0;i<JitWays;++i) {
+                JitEntry &c=jitCache[set][i];
+                if(&c!=e && c.status==1 && c.key.pc==pc && c.key.op==key.op && c.seen<e->seen)
+                    c.seen=e->seen;
+            }
+            jitCooldown[JitPcSlot(pc)]=3;
+            return remaining;
+        }
 #endif
 #if SNDBG_LOG && !SNGSU_JIT_TEST
         const Uint32 compileStart=ProfCtrGetCycle();
@@ -4486,8 +6529,10 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         m_JitCompileTicks+=(Uint32)(ProfCtrGetCycle()-compileStart);
 #endif
         if(!compiled) {
-#if !SNGSU_JIT_FORCE
-            jitCooldown[pc]=31;
+#if !SNGSU_JIT_FORCE && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+            // By outcome: too-short may grow with a bigger budget class,
+            // decode/emit refusals are structural, arena waits for reset.
+            jitCooldown[JitPcSlot(pc)]=SNGSU_JIT_AGG?255:(jitCompileReject==5?0:jitCompileReject==2?15:31);
 #endif
 #if SNDBG_LOG
             ++m_JitRejected;
@@ -4499,10 +6544,10 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
         if(SNGSU_JIT_DIRECT_TRACE && e->chainSlot==0xffff){++m_JitChainCompiles;m_JitWords+=e->chainWords;}
 #endif
     }
-    if(e->cost>remaining)return remaining;
+    if(!SNGSU_JIT_AGG && e->cost>remaining){jitCooldown[JitPcSlot(pc)]=3;return remaining;}
     bool preferOld=false;
 #if SNGSU_JIT_WIDE
-    const unsigned original=jitHint[pc]&8191u;
+    const unsigned original=jitHint[JitPcSlot(pc)]&8191u;
     if(original) {
         const JitEntry &old=jitCache[(original-1)/JitWays][(original-1)&(JitWays-1)];
         // Prefer the longer translation only when it has the same
@@ -4514,7 +6559,8 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
             SameBytes(old.guest,bytes,old.bytes);
     }
 #endif
-    RememberJitHint(pc,(Uint32)(set*JitWays+(e-jitCache[set])+1)|
+    jitCooldown[JitPcSlot(pc)]=0;
+    RememberJitHint(pc,(Uint32)(e-&jitCache[0][0]+1)|
         ((Uint32)e->key.op<<13)|((Uint32)e->cost<<21)|((Uint32)(e->requirements&7)<<29),preferOld);
     e->cacheOff=off<512?off:0xffff;
     // The cold search/compilation has matched the actual guest bytes.
@@ -4528,8 +6574,36 @@ __attribute__((noinline)) Int32 SNGSU::FindNativeBlock(Int32 remaining, Uint32 &
 }
 #endif
 
-Int32 SNGSU::RunActiveCycles(Int32 remaining)
+
+
+SNGSU_HOT_TEXT_N(1) Int32 SNGSU::RunActiveCycles(Int32 remaining)
 {
+#if SNDBG_LOG
+    ++m_RunActiveCalls;
+#endif
+#if SNDBG_LOG && SNESTICLE_ROMLAB && SNGSU_ISLAND_KERNEL && !SNDBG_DEEP
+    // Audit: slice entries inside the island loop, by rotation
+    // k=R15-base (0=delay PLOT canonical, 1=MERGE, ...). Slot 36
+    // counts canonical entries a slice-entry admission would refuse.
+    for (Uint32 k = 0; k <= 10; ++k)
+    {
+        const Uint16 base = (Uint16)(m_R[15] - k);
+        const Uint32 off = (Uint16)(base - m_CBR);
+        if (off > 501) continue;
+        for (int v = 0; v < 2; ++v)
+        {
+            if (!IsIslandLoop(off, v != 0)) continue;
+            const Uint8 expect = k == 0 ? 0x4c : m_Cache[off + k - 1];
+            if (m_Pipeline != expect) continue;
+            ++m_Audit[25 + k];
+            if (k == 0 && (m_bAlt1 || !m_pRomFast || m_ROMBR > 0x5f ||
+                           m_PipelineFetchClocks != 2 - (m_CLSR & 1) ||
+                           remaining < (v ? 13 : 11) * (2 - (m_CLSR & 1))))
+                ++m_Audit[36];
+            k = 11; break;
+        }
+    }
+#endif
     // CLSR is written by the S-CPU between slices. Every fetch in this
     // slice uses the same cache latency even when its instruction stalls.
     const Int32 cacheClocks = 2 - (m_CLSR & 1);
@@ -4539,14 +6613,49 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
         AdvanceJitValidationEpoch();
     }
     jitValidationActive=true;
+    jitPendingToken=0;
 #if SNGSU_JIT_WIDE
     jitBranchAdmission=false;
 #endif
 #endif
     // Both callers guarantee a positive budget and GO at entry.
-#if SNGSU_CACHED_BLOCKS
+#if SNGSU_ISLAND_KERNEL && SNGSU_ISLAND_ENTRY && !SNDBG_DEEP && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
+    // Island-loop entry at a slice boundary: delay PLOT in the
+    // pipeline with R15 at MERGE (phase 0), or MERGE in the pipeline
+    // (phase 2). Other rotations reach the MERGE admission in Step
+    // within one partial iteration. ALT1 would make the delay slot
+    // RPIX, and a dirty prefix would redirect MERGE, so both refuse.
+    if ((m_Pipeline == 0x4c || m_Pipeline == 0x70) &&
+        m_PipelineFetchClocks == cacheClocks &&
+        remaining >= 12 * cacheClocks && m_pRomFast && m_ROMBR <= 0x5f &&
+        (m_Pipeline == 0x4c ? !m_bAlt1
+                            : !(m_Sreg | m_Dreg | m_bAlt1 | m_bAlt2 | m_bB)))
+    {
+        const Uint16 base = (Uint16)(m_R[15] - (m_Pipeline == 0x70));
+        const Uint32 proof = IslandProof(base);
+        const Bool variant = proof == 2;
+        if (proof)
+        {
+#if SNDBG_LOG
+            const Uint32 entryRetired0 = m_Runaway;
+#endif
+            const Int32 tail = RunIslandLoop(remaining, (Uint32)cacheClocks,
+                                             base, variant,
+                                             m_Pipeline == 0x70 ? 2 : 0);
+#if SNDBG_LOG
+            if (tail != remaining)
+            {
+                ++m_IslandEntryRuns;
+                m_IslandEntryRetired += m_Runaway - entryRetired0;
+            }
+#endif
+            remaining = tail;
+        }
+    }
+#endif
+#if SNGSU_CACHED_BLOCKS && (!SNGSU_JIT_FULL || SNGSU_JIT_AGG)
     // Reject short/near-terminal slices before touching cache metadata.
-    if (remaining >= 4 && (Uint16)(m_R[12] - 1) >= 2)
+    if (remaining >= 12 && (Uint16)(m_R[12] - 1) >= 2)
     {
         const Uint8 op = m_Pipeline;
         const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
@@ -4563,6 +6672,10 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
                                       || (!distance && op>=0xd0 && op<=0xdb)
 #endif
+#if SNGSU_LDW_KERNEL && !SNDBG_DEEP
+                                      || (!distance && op == 0xda) ||
+                                      (distance == 1 && op == 0x41)
+#endif
                                       ))
                     remaining = RunExactCachedKernel(remaining, off, distance, clock);
                 if (remaining == initial)
@@ -4571,7 +6684,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
         }
     }
 #endif
-#if SNGSU_REGISTER_SPAN && !SNDBG_DEEP
+#if SNGSU_REGISTER_SPAN && !SNDBG_DEEP && !SNGSU_JIT_FULL
     if (remaining >= 4 && GSURegisterClass[m_Pipeline])
         remaining = RunRegisterSpan(remaining);
 #endif
@@ -4581,7 +6694,9 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #if SNGSU_JIT_ACTIVE
     // Try a cold lookup once, at the start of a slice with enough GSU
     // clocks for a useful block. Short slices can still use proven hints.
-    bool allowCold = remaining >= (SNGSU_JIT_WIDE ? 32 : 48);
+    bool allowCold = SNGSU_JIT_FULL ? remaining >= 4 :
+        remaining >= (SNGSU_JIT_WIDE ? 32 : 48) ||
+        (SNGSU_JIT_WIDE && remaining >= 24 && jitBranchHot[JitPcSlot(m_R[15])]>=8);
 #endif
     while (remaining > 0)
     {
@@ -4589,15 +6704,25 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
         // Exact loops still run first. Re-enter compiled blocks at proven
         // hot branch targets without adding a lookup to every guest opcode.
         const Uint16 pc=m_R[15];
-        const Uint32 token=remaining>=4 ? LookupJitHint(pc,m_Pipeline,remaining) : 0;
-        const bool hot=token!=0;
-#if !SNGSU_JIT_FORCE
+        const Uint32 token=jitPendingToken ? jitPendingToken :
+            (remaining>=(SNGSU_JIT_FULL?4:24) ? LookupJitHint(pc,m_Pipeline,remaining) : 0);
+        jitPendingToken=0;
+        bool hot=token!=0;
+#if SNGSU_JIT_AGG && SNGSU_JIT_AGG_MISS_PROBE_SHIFT<31
+        // Block exits are flow boundaries too: sampled cold admission
+        // here reaches PCs the Step retire_flow sampler rarely sees
+        // (hint-miss 885-1489/f measured 2026-12-24).
+        if(!hot && !allowCold && remaining>=24 && m_Pipeline!=0 && m_Pipeline!=2 &&
+           ((++jitMissProbeTick)&((1u<<SNGSU_JIT_AGG_MISS_PROBE_SHIFT)-1u))==0)
+            allowCold=true;
+#endif
+#if !SNGSU_JIT_FORCE && (!SNGSU_JIT_FULL || (SNGSU_JIT_AGG && (!SNGSU_JIT_AGG_FULL || SNGSU_JIT_AGG_FULL_COOLDOWN)))
         // Known negative cold admissions vastly outnumber real probes in
         // Star Fox. Consume their cooldown here, before entering the
         // native dispatcher or sampling the profiling counter. A matching
         // hot hint must still get all normal live-state guards.
-        if(allowCold && !hot && jitCooldown[pc]) {
-            --jitCooldown[pc];
+        if(allowCold && !hot && jitCooldown[JitPcSlot(pc)]) {
+            --jitCooldown[JitPcSlot(pc)];
             allowCold=false;
 #if SNDBG_LOG
             ++m_JitProbes;
@@ -4614,7 +6739,7 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
 #endif
 #endif
             const Int32 next=TryNativeBlock(remaining, retired, allowCold, token, hot);
-            allowCold = false;
+            allowCold = SNGSU_JIT_FULL && (!SNGSU_JIT_AGG || (SNGSU_JIT_AGG_FULL && !SNGSU_JIT_AGG_FULL_SAMPLE)); // FULL re-probes; AGG: sampled admission only
 #if SNDBG_LOG && !SNGSU_JIT_TEST
             if(sampled) {
                 const Uint32 ticks=ProfCtrGetCycle()-t;
@@ -4622,12 +6747,25 @@ Int32 SNGSU::RunActiveCycles(Int32 remaining)
                 if(next!=remaining){++m_JitHitSamples;m_JitHitTicks+=ticks;}
             }
 #endif
-            if(next!=remaining){remaining=next;continue;}
+            if(next!=remaining){remaining=next;if(!m_bGo)break;continue;}
         }
 #endif
+#if SNDBG_LOG
+        ++m_StepCalls;
+#endif
+#if SNDBG_LOG && SNESTICLE_ROMLAB
+        const Uint32 auditRetired0=retired; const Int32 auditBudget0=remaining;
+#endif
         const Bool running = Step(remaining, retired, fused, cacheClocks);
+#if SNDBG_LOG && SNESTICLE_ROMLAB
+        { const Uint32 d=retired-auditRetired0; // 16..20 slice retired buckets, 21 budget<=2, 22 zero-retired slice
+          ++m_Audit[d<=1?16:d<=8?17:d<=32?18:d<=128?19:20];
+          if(auditBudget0<=2)++m_Audit[21];
+          if(!d)++m_Audit[22];
+          m_Audit[23]+=d; }
+#endif
 #if SNGSU_JIT_ACTIVE && SNGSU_JIT_WIDE
-        allowCold=jitBranchAdmission;
+        allowCold=(SNGSU_JIT_FULL && (!SNGSU_JIT_AGG || (SNGSU_JIT_AGG_FULL && !SNGSU_JIT_AGG_FULL_SAMPLE))) || jitBranchAdmission;
         jitBranchAdmission=false;
 #endif
         if (m_LastStepClocks <= 0) break;
@@ -4671,7 +6809,8 @@ Int32 SNGSU::RunGoPollBatch(Int32 loops, Int32 load, Int32 alu, Int32 branch)
 }
 
 Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch,
-                            Int32 knownMasterSpan)
+                            Int32 knownMasterSpan, Int32 debtClocks,
+                            Int32 capClocks)
 {
     // Caller guarantees no CPU-side event in these native WRAM polling
     // operations except GSU STOP. Partial iterations use the same time
@@ -4692,7 +6831,16 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
 #endif
     // Same unit as RunMasterCycles and individual instruction costs.
     // CLSR affects the cost of each fetch/event, not the incoming budget.
-    Int32 remaining = m_nCycleBudget + maxMaster;
+    // debtClocks is lazy-sync debt fused as a prefix and capClocks
+    // bounds the GSU advance at the line-end clamp, exactly as in
+    // RunBitPollSpan: STOP inside the debt is returned at the first
+    // poll opcode, so the caller asserts IRQ after that opcode --
+    // the same boundary the one-opcode fallback sync would assert
+    // it at, never before the LDA.
+    const Int32 totalMaster = debtClocks + maxMaster;
+    const Int32 masterAdvance = capClocks >= 0 && capClocks < totalMaster
+        ? capClocks : totalMaster;
+    Int32 remaining = m_nCycleBudget + masterAdvance;
     if (remaining > 0 && m_bGo) remaining = RunActiveCycles(remaining);
     if (m_bGo)
     {
@@ -4706,15 +6854,26 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
         const Int32 prefix = first == 0 ? 0 : first == 1 ? load : load + alu;
         // Invert the instruction-entry rule: overshoot belongs to the
         // boundary that started STOP, not its nominal completion time.
-        const Int32 required = maxMaster - remaining - m_LastStepClocks + 1;
-        const Int32 need = prefix + required;
+        // STOP inside the fused debt maps to the first opcode.
+        const Int32 required = masterAdvance - remaining - m_LastStepClocks + 1;
+        const Int32 need = prefix + (required - debtClocks > 1
+            ? required - debtClocks : 1);
         const Int32 before = (need - 1) / period;
         const Int32 within = need - before * period;
         const Int32 phase = within <= load ? 1 : within <= load + alu ? 2 : 3;
         ops = before * 3 + phase - first;
         master = before * period + (phase == 1 ? load :
                                    phase == 2 ? load + alu : period) - prefix;
-        remaining -= maxMaster - master;
+#if SNGSU_JIT_AGG
+        // AGG overshoot: STOP may retire past this poll span. The CPU
+        // still consumes only the span; STOP is observed at its end
+        // (late), never by inventing poll opcodes past the span.
+        if (ops > count) { ops = count; master = maxMaster; }
+#endif
+        // Idle clocks only up to that opcode's end, never past the cap.
+        const Int32 idleTarget = debtClocks + master < masterAdvance
+            ? debtClocks + master : masterAdvance;
+        remaining -= masterAdvance - idleTarget;
         if (remaining > 0)
         {
             AdvanceClocks(remaining);
@@ -4725,4 +6884,135 @@ Int32 SNGSU::RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int3
     return ops;
 }
 
+Int32 SNGSU::RunBitPollSpan(Int32 count, Int32 first, Int32 lda, Int32 bit,
+                            Int32 branch, Int32 ioCycle,
+                            Int32 knownMasterSpan, Bool *observedGo,
+                            Int32 debtClocks, Int32 capClocks)
+{
+    // Sequence: LDA(0) once, then BIT(odd)/BNE(even) forever. The caller
+    // ends the span on a BIT so the final SFR high-byte flags/open-bus are
+    // the values at that BIT's own high read.
+    auto opCost = [&](Int32 op) -> Int32 {
+        return op == 0 ? lda : (op & 1) ? bit : branch;
+    };
+    Int32 maxMaster = knownMasterSpan;
+    if (maxMaster < 0)
+    {
+        maxMaster = 0;
+        for (Int32 i = 0; i < count; ++i) maxMaster += opCost(first + i);
+    }
+    // debtClocks is lazy-sync debt fused as a prefix: the GSU timeline
+    // starts debtClocks before the first poll opcode, so STOP inside
+    // the debt is observed by the first BIT exactly as the separate
+    // debt sync + interpreter BIT would observe it.
+    // capClocks bounds the GSU advance itself (line-end clamp): the
+    // interpreter BIT that crosses the line end traps with SyncGSUTo
+    // clamped to the limit, so GO is observed as of the limit and the
+    // clocks past it are paid by the next line's syncs. The CPU still
+    // consumes the whole span; only the GSU advance stops at the cap.
+    const Int32 totalMaster = debtClocks + maxMaster;
+    const Int32 masterAdvance = capClocks >= 0 && capClocks < totalMaster
+        ? capClocks : totalMaster;
+    Int32 remaining = m_nCycleBudget + masterAdvance;
+    if (remaining > 0 && m_bGo) remaining = RunActiveCycles(remaining);
+    if (m_bGo)
+    {
+        m_nCycleBudget = remaining;
+        *observedGo = TRUE;
+        return maxMaster;
+    }
+    // STOP started at this master-clock offset (same inversion as
+    // RunGoPollSpan). A BIT observes GO in its low-byte read, ioCycle
+    // clocks before the opcode completes; find the first BIT whose low
+    // read is at/after the STOP start. If STOP began after the last
+    // low read, that BIT still saw GO set and the loop iterates once
+    // more in the interpreter.
+    const Int32 required = masterAdvance - remaining - m_LastStepClocks + 1;
+    Int32 elapsed = maxMaster;
+    *observedGo = TRUE;
+    Int32 cumulative = debtClocks;
+    for (Int32 i = 0; i < count; ++i)
+    {
+        const Int32 op = first + i;
+        cumulative += opCost(op);
+        // With a cap, the low read observes the GSU as of the cap when
+        // its nominal clock is past it (the clamped trap sync).
+        const Int32 lowRead = cumulative - ioCycle < masterAdvance
+            ? cumulative - ioCycle : masterAdvance;
+        if ((op & 1) && lowRead >= required)
+        {
+            elapsed = cumulative - debtClocks;
+            *observedGo = FALSE;
+            break;
+        }
+    }
+    // Idle clocks only up to the observing BIT's end, and never past
+    // the cap: clocks past the line end drain on the next line.
+    const Int32 idleTarget = debtClocks + elapsed < masterAdvance
+        ? debtClocks + elapsed : masterAdvance;
+    remaining -= masterAdvance - idleTarget;
+    if (remaining > 0)
+    {
+        AdvanceClocks(remaining);
+        remaining = 0;
+    }
+    m_nCycleBudget = remaining;
+    return elapsed;
+}
+
+Int32 SNGSU::RunPollIterationSpan(const Int32 *iterCosts,
+                                  const Int32 *readOffsets, Int32 iters,
+                                  Bool *observedStop, Int32 debtClocks,
+                                  Int32 capClocks)
+{
+    // Same debt/cap/inversion contract as RunBitPollSpan, at whole
+    // iteration granularity: the caller only exits the loop on the
+    // BNE after an SFR read that observed GO clear, so no partial
+    // iteration state ever needs materializing mid-span.
+    Int32 maxMaster = 0;
+    for (Int32 i = 0; i < iters; ++i) maxMaster += iterCosts[i];
+    const Int32 totalMaster = debtClocks + maxMaster;
+    const Int32 masterAdvance = capClocks >= 0 && capClocks < totalMaster
+        ? capClocks : totalMaster;
+    Int32 remaining = m_nCycleBudget + masterAdvance;
+    if (remaining > 0 && m_bGo) remaining = RunActiveCycles(remaining);
+    *observedStop = FALSE;
+    if (m_bGo)
+    {
+        m_nCycleBudget = remaining;
+        return iters;
+    }
+    const Int32 required = masterAdvance - remaining - m_LastStepClocks + 1;
+    Int32 done = iters;
+    Int32 elapsed = maxMaster;
+    Int32 cumulative = debtClocks;
+    for (Int32 i = 0; i < iters; ++i)
+    {
+        if (readOffsets[i] >= 0)
+        {
+            const Int32 read = cumulative + readOffsets[i] < masterAdvance
+                ? cumulative + readOffsets[i] : masterAdvance;
+            if (read >= required)
+            {
+                done = i + 1;
+                elapsed = cumulative - debtClocks + iterCosts[i];
+                *observedStop = TRUE;
+                break;
+            }
+        }
+        cumulative += iterCosts[i];
+    }
+    const Int32 idleTarget = debtClocks + elapsed < masterAdvance
+        ? debtClocks + elapsed : masterAdvance;
+    remaining -= masterAdvance - idleTarget;
+    if (remaining > 0)
+    {
+        AdvanceClocks(remaining);
+        remaining = 0;
+    }
+    m_nCycleBudget = remaining;
+    return done;
+}
+
 #undef SNGSU_ALWAYS_INLINE
+

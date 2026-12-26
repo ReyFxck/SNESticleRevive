@@ -25,7 +25,7 @@ static void verify(SNGSU &g, Uint8 *rom, unsigned romSize, Uint8 *ram,
     if(left==budget) {
         assert(count==0);
     } else {
-        assert(count>=3 && left>=0);
+        assert(count>=(SNGSU_JIT_FULL?1u:3u) && left>=0);
         ++runs;ops+=count;
         g.m_Runaway=retired;
         Int32 clocks=0;
@@ -64,7 +64,7 @@ static void warmAndModify()
         // Keep the modified immediate beyond the hint signature and
         // make the trace long enough for normal JIT admission.
         const Uint8 body[]={0x34,0x12,0xd0,0xf1,(Uint8)(trial<40?0x11:0x77),0x33,
-                            0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0x00};
+                            0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xd1,0xd2,0xd3,0x00};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
     }
@@ -105,7 +105,7 @@ static void slicedDispatch()
         g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));
         ref.SetMemory(rom2,sizeof(rom2),ram2,sizeof(ram2));
         const Uint8 body[]={0xd1,0xd2,0xd3,0xd4,0xf0,0x34,0x12,
-                            0xd5,0xd6,0xd7,0xd8,0xd9,0x05,0xf2,0x01};
+                            0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0x05,0xf2,0x01};
         for(SNGSU *chip : {&g,&ref}) {
             chip->Reset();
             chip->m_CLSR=speed;
@@ -165,7 +165,7 @@ static void persistentCacheProof()
         SNGSU chip[2], ref[2];
         auto setup=[&](unsigned n, Uint8 immediate) {
             const Uint8 body[]={0xd1,0xd2,0xd3,0xd4,0xf0,immediate,0x12,
-                                0xd5,0xd6,0xd7,0xd8,0xd9,0x05,0xf2,0x01};
+                                0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0x05,0xf2,0x01};
             memset(rom[n],1,sizeof(rom[n]));
             memcpy(rom[n]+1,body,sizeof(body));
             memcpy(refRom[n],rom[n],sizeof(rom[n]));
@@ -279,7 +279,7 @@ static void repeatMemory()
 static void nativeChain()
 {
     unsigned compiled=0,runs=0,ops=0,cases=0,sideExits=0,direct=0,directExits=0;
-    for(unsigned mode=0;mode<(SNGSU_JIT_CONDITIONAL_CHAIN?23u:3u);++mode)
+    for(unsigned mode=0;mode<((SNGSU_JIT_CONDITIONAL_CHAIN||SNGSU_JIT_DIRECT_TRACE)?23u:3u);++mode)
     for(unsigned speed=0;speed<2;++speed)
     {
         alignas(4) Uint8 rom[1024],otherRom[1024],ram[1024]={},otherRam[1024]={};
@@ -348,6 +348,75 @@ static void nativeChain()
     printf("JIT native linked IR: %u slices, %u builds, %u runs, %u retired, %u side exits, %u direct joins, %u direct exits; PASS\n",cases,compiled,runs,ops,sideExits,direct,directExits);
 }
 
+// Conditional self-loop: NOP / DEC R1 / BNE back to entry. The native
+// leaf must iterate until the condition fails or the slice budget ends,
+// retiring exactly the reference instruction/clock count either way.
+static void condSelfLoop()
+{
+    unsigned runs=0,ops=0,repeat=0;
+    for(unsigned trial=0;trial<96;++trial) {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0xab00;g.m_CacheValid=~0u;g.m_R[15]=0xab01;
+        g.m_R[1]=(trial&1)?100:5; // budget-limited vs condition-limited
+        g.m_Pipeline=1;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
+        memset(g.m_Cache,1,sizeof(g.m_Cache));
+        const Uint8 body[]={0xe1,0x08,0xfd,1,0};
+        memcpy(g.m_Cache+1,body,sizeof(body));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
+        repeat+=g.JitRepeatOps();
+    }
+    if(SNGSU_JIT_LINK)assert(repeat>100);
+    printf("JIT conditional self-loop: %u extra native-loop instructions; PASS\n",repeat);
+}
+
+// Lazy link: successor B is too short for standalone admission and is
+// never entered on its own (slice budget ends exactly after B). The
+// link must compile B on demand and join A+B without the dispatcher.
+static void lazyLink()
+{
+    unsigned chainRuns=0,chainOps=0,cases=0;
+    for(unsigned speed=0;speed<2;++speed) {
+        alignas(4) Uint8 rom[1024],otherRom[1024],ram[1024]={},otherRam[1024]={};
+        memset(rom,1,sizeof(rom));
+        for(unsigned i=0;i<10;++i)rom[0x20+i]=(Uint8)(0xd2+i%6);
+        rom[0x2a]=5;rom[0x2b]=0x70-0x2c;rom[0x2c]=1;
+        for(unsigned i=0;i<5;++i)rom[0x70+i]=(Uint8)(0xd3+i%5);
+        rom[0x75]=5;rom[0x76]=(Uint8)(0x20-0x77);rom[0x77]=1;
+        memcpy(otherRom,rom,sizeof(rom));
+        SNGSU g,r;
+        g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));
+        r.SetMemory(otherRom,sizeof(otherRom),otherRam,sizeof(otherRam));
+        for(SNGSU *chip:{&g,&r}) {
+            chip->Reset();chip->m_CBR=0xd000;chip->m_CLSR=speed;
+            chip->m_CacheValid=~0u;
+            memcpy(chip->m_Cache,rom,sizeof(chip->m_Cache));
+        }
+        const Int32 budget=(26+16)/(speed+1); // exactly A+B at this clock
+        for(unsigned i=0;i<200;++i) {
+            for(SNGSU *chip:{&g,&r}) {
+                chip->m_R[15]=0xd020;chip->m_Pipeline=1;
+                chip->m_PipelineFetchClocks=2-speed;chip->m_bGo=TRUE;
+                chip->m_Sreg=chip->m_Dreg=0;
+                chip->m_bAlt1=chip->m_bAlt2=chip->m_bB=FALSE;
+            }
+            const Int32 left=g.RunActiveCycles(budget);
+            Int32 old=budget;
+            while(old>0 && r.IsRunning()){r.Run(1);old-=r.m_LastStepClocks;}
+            assert(left==old && g.IsRunning()==r.IsRunning());
+            hash=14695981039346656037ULL;state(g,ram,sizeof(ram));
+            const Uint64 actual=hash;
+            hash=14695981039346656037ULL;state(r,otherRam,sizeof(otherRam));
+            assert(actual==hash);
+            ++cases;
+        }
+        chainRuns+=g.JitChainRuns();chainOps+=g.JitChainRetired();
+    }
+    if(SNGSU_JIT_LINK)assert(chainRuns>0 && chainOps>100);
+    printf("JIT lazy link: %u slices, %u joined runs, %u retired; PASS\n",
+           cases,chainRuns,chainOps);
+}
+
 static void branchTrace()
 {
     unsigned runs=0,ops=0;
@@ -358,7 +427,7 @@ static void branchTrace()
         g.m_Pipeline=1;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
         memset(g.m_Cache,0,sizeof(g.m_Cache));
         const Uint8 body[]={0xd1,5,4,0xa2,0,0,0,0x7f,0xd3,0xd4,0xd5,
-                            0xd6,0xd7,0xd8,0xd9,0};
+                            0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xd1,0xd2,0};
         memcpy(g.m_Cache+1,body,sizeof(body));
         verify(g,rom,sizeof(rom),ram,sizeof(ram),trial&1?8:64,runs,ops);
     }
@@ -394,6 +463,155 @@ static void plotInteriorCases()
     printf("JIT PLOT interior: %u native blocks, %u guest instructions; PASS\n",runs,ops);
 }
 
+// Mid/multiple PLOT in one leaf (SNGSU_JIT_PLOT_MID): same open line, no
+// completion/flush, R1/R2 untouched by other ops. Crossing, completing,
+// offset-mismatch and XY-writing variants must fall back or truncate with
+// identical guest state either way.
+static void plotMidCases()
+{
+    unsigned runs=0,ops=0;
+    static const Uint8 bodies[][12]={
+        {0xd3,0xd4,0x4c,0x4c,0x4c,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        {0xd3,0x4c,0xd4,0x4c,0x4c,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        {0xd1,0x4c,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        {0x4c,0x4c,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        // Prefixed R1/R2 writes before PLOT: leaf must truncate at PLOT.
+        {0x21,0x53,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        {0x12,0x53,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        {0x25,0x11,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        {0x21,0xb5,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0x00,0x00},
+        {0x21,0x3d,0x9f,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0x00},
+    };
+    for(unsigned kind=0;kind<9;++kind)
+    for(unsigned mode=0;mode<4;++mode)
+    for(unsigned por=0;por<32;por+=5)
+    for(unsigned x=0;x<8;++x)
+    for(unsigned variant=0;variant<6;++variant)
+    for(unsigned trial=0;trial<3;++trial) {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0xcd00;g.m_CacheValid=~0u;g.m_R[15]=0xcd01;
+        g.m_Pipeline=kind==3?0x4c:0x01;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
+        g.m_R[1]=(variant==5?0xfff8:0x1200)+x;g.m_R[2]=0x12a1+(variant&1);
+        g.m_R[3]=8;g.m_R[5]=(Uint16)(g.m_R[1]+8);g.m_R[6]=0x4000;
+        g.m_SCMR=mode;g.m_POR=por;
+        const Uint8 colors[]={0,0x10,0x01,0xab,0xff,0x37};
+        g.m_Color=colors[variant];
+        g.m_PixOffset[0]=(Uint16)(((g.m_R[2]&255)*32)+((g.m_R[1]&255)>>3));
+        if(variant==4)g.m_PixOffset[0]++;
+        g.m_PixFlags[0]=variant==3?0xf8:variant==2?0xfe:0x20;
+        memset(g.m_PixColor,0x5a,sizeof(g.m_PixColor));
+        memset(g.m_Cache,0,sizeof(g.m_Cache));
+        memcpy(g.m_Cache+1,bodies[kind],sizeof(bodies[kind]));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),96,runs,ops);
+    }
+    if(SNGSU_JIT_PLOT_MID)assert(runs>500 && ops>5000);
+    printf("JIT PLOT mid/multiple (flag=%d): %u native blocks, %u guest instructions; PASS\n",
+           SNGSU_JIT_PLOT_MID,runs,ops);
+}
+
+// Store cost model: STB only queues its byte (no latency wait), while
+// STW and SBK (which ignores ALT1) wait one bus latency for byte one.
+static void storeCostCases()
+{
+    unsigned runs=0,ops=0;
+    static const Uint8 bodies[][12]={
+        {0x3d,0x31,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0x00,0x00}, // STB
+        {0x3d,0x90,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0x00,0x00}, // SBK+ALT1
+        {0x3f,0x90,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0x00,0x00}, // SBK+ALT3
+        {0x31,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0x00,0x00}, // STW
+        {0x90,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0x00,0x00}, // SBK
+    };
+    for(unsigned kind=0;kind<5;++kind)
+    for(unsigned speed=0;speed<2;++speed)
+    for(unsigned trial=0;trial<24;++trial) {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0xcd00;g.m_CacheValid=~0u;g.m_R[15]=0xcd01;
+        g.m_Pipeline=0x01;g.m_PipelineFetchClocks=speed?1:2;g.m_bGo=TRUE;
+        g.m_CLSR=(Uint8)speed;
+        g.m_R[0]=0x12a5;g.m_R[1]=0x0100;g.m_LastRamAddr=0x0100;
+        memset(g.m_Cache,0,sizeof(g.m_Cache));
+        memcpy(g.m_Cache+1,bodies[kind],sizeof(bodies[kind]));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),96,runs,ops);
+    }
+    // Admission varies by config (slice/FULL); timing equality is the assert in verify().
+    printf("JIT store cost STB/SBK/STW: %u native blocks, %u guest instructions; PASS\n",runs,ops);
+}
+
+// Generational arena reset: many distinct leaves overflow a small arena
+// (test config) or simply compile in a normal one; native execution must
+// keep working with identical state after every generation change.
+static void arenaGenerations()
+{
+    unsigned runs=0,ops=0;
+    for(unsigned trial=0;trial<2400;++trial) {
+        const unsigned variant=trial/24; // repeat: admission warm-up + cooldown
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0x5a00;g.m_CacheValid=~0u;
+        const unsigned off=1+(variant%30)*16;
+        g.m_R[15]=(Uint16)(0x5a00+off);
+        g.m_Pipeline=0xf0;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
+        memset(g.m_Cache,1,sizeof(g.m_Cache));
+        const Uint8 body[]={0x34,(Uint8)variant,0xd0,0xf1,(Uint8)(variant>>3),0x33,
+                            0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xd1,0x00};
+        memcpy(g.m_Cache+off,body,sizeof(body));
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),64,runs,ops);
+    }
+    assert(runs>50 && ops>500);
+    printf("JIT arena generations: %u native blocks, %u retired; PASS\n",runs,ops);
+}
+
+// Delay slots carry real work (R15 store after jr, commit store after the
+// repeat bne and after the side-exit guard) and a repeat leaf touching
+// more registers than host slots pins the hottest subset across iterations.
+static void delaySlotsAndPinning()
+{
+    struct State {
+        Uint16 reg[16]; Int32 zs; Uint8 cy,ov;
+        Uint32 mask; Uint8 bank; Uint16 last; Uint8 rom,color,por;
+        Int32 delay; Uint8 valid; Uint32 addr; Uint8 data;
+        Uint8 scmr,pixColor[8],pixFlags;
+    };
+    const GsuJit::Layout layout={offsetof(State,reg),offsetof(State,zs),offsetof(State,cy),
+        offsetof(State,ov),offsetof(State,mask),offsetof(State,bank),offsetof(State,last),
+        offsetof(State,rom),offsetof(State,color),offsetof(State,por),offsetof(State,delay),
+        offsetof(State,valid),offsetof(State,addr),offsetof(State,data),
+        offsetof(State,scmr),offsetof(State,pixColor),offsetof(State,pixFlags)};
+    // Plain leaf: jr ra followed by the R15 store, not a NOP.
+    {
+        const Uint8 body[]={0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0x00};
+        GsuJit::Plan p;
+        assert(GsuJit::Decode(p,1,body,sizeof(body),0x100,{0,0,0,0,0},
+                              2,2,64,2,false,true,true,true,GsuJit::MaxOps));
+        GsuJit::Compiler c(layout);assert(c.finish(p,6,false));
+        assert(c.code[c.size-2]==0x03e00008u); // jr ra
+        assert((c.code[c.size-1]>>26)==0x29);  // sh in delay slot
+        State s={};s.reg[15]=0x100;
+        GsuJit::ExecuteWords(c.code,c.size,&s,sizeof(s),nullptr,0,1);
+        assert(s.reg[1]==1 && s.reg[8]==1 && s.reg[15]==p.pc);
+    }
+    // Repeat LOOP touching R1..R10+R12+R13 (>7 slots): partial pinning,
+    // bne delay slot is a commit store, results exact after 5 iterations.
+    {
+        const Uint8 body[]={0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0x3c,0x00};
+        GsuJit::Plan p;
+        assert(GsuJit::Decode(p,1,body,sizeof(body),0x100,{0,0,0,0,0},
+                              2,2,128,2,false,true,true,true,GsuJit::MaxOps));
+        GsuJit::Compiler c(layout);assert(c.finish(p,6,true));
+        unsigned bneDelay=0;
+        for(unsigned i=0;i+1<c.size;++i)
+            if((c.code[i]>>26)==5 && c.code[i+1])bneDelay=c.code[i+1];
+        assert(bneDelay && (bneDelay>>26)==0x29);
+        State s={};s.reg[12]=5;s.reg[13]=0x100;s.reg[15]=0x100;
+        GsuJit::ExecuteWords(c.code,c.size,&s,sizeof(s),nullptr,0,5);
+        for(unsigned n=1;n<=10;++n)assert(s.reg[n]==5);
+        assert(s.reg[12]==0 && s.reg[15]==p.pc);
+    }
+    printf("JIT delay slots + partial repeat pinning: PASS\n");
+}
+
 #if SNGSU_JIT_WIDE
 // A known long entry must not hide a valid shorter budget, nor should
 // compiling the short entry replace the long one for future long slices.
@@ -407,7 +625,7 @@ static void alternateBudgetHints()
         g.m_CBR=0xa400;g.m_CacheValid=~0u;g.m_R[15]=0xa401;
         g.m_Pipeline=1;g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
         memset(g.m_Cache,0xd1,512);g.m_Cache[28]=0;
-        const Int32 budget=phase==0 || (phase==2 && (trial&1))?64:24;
+        const Int32 budget=phase==0 || (phase==2 && (trial&1))?64:32; // short leaf still above profit gate
         const unsigned prior=ops;
         verify(g,rom,sizeof(rom),ram,sizeof(ram),budget,runs,ops);
         if(phase==2) {
@@ -443,7 +661,7 @@ static void terminalRomWrites()
         if(trial&16){g.m_RomDelay=5;g.m_RomPendingAddr=0x123;g.m_bRomRead=TRUE;}
         Uint8 *body=(cached?g.m_Cache+1:rom+0x101)+kind*32;
         memset(body,1,32);
-        const Uint8 prefix[]={0xd1,0xd2,0xd3,0xd4,0xd5,0xd6};
+        const Uint8 prefix[]={0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda};
         memcpy(body,prefix,sizeof(prefix));memcpy(body+sizeof(prefix),tail[kind],5);
         verify(g,rom,sizeof(rom),ram,sizeof(ram),128,runs,ops);
     }
@@ -578,17 +796,59 @@ static void randomized()
     assert(runs>5000 && ops>20000 && families>180);
     printf("JIT randomized: 65536 cases; %u native blocks, %u retired, %u opcode-entry variants; PASS\n",runs,ops,families);
 }
+
+// FULL terminal side effects: STOP/CACHE/LJMP/RAMB/ROMB/RPIX/write-R15
+// end a native leaf; the dispatcher applies the architectural effect.
+// Differential against the interpreter, including total clocks.
+static void terminalCases()
+{
+    unsigned runs=0,ops=0;
+    static const Uint8 bodies[][12]={
+        {0xd3,0xd4,0x00,0x01,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xdc}, // STOP
+        {0xd3,0xd4,0x02,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xdc,0x00}, // CACHE
+        {0x3d,0x9d,0xd3,0x00,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xdc}, // LJMP R5
+        {0x3e,0xdf,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0x00}, // RAMB
+        {0x3d,0x3e,0xdf,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0x00}, // ROMB
+        {0x3d,0x4c,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0x00}, // RPIX
+        {0xff,0x00,0xc0,0xd3,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0x00}, // IWT R15
+        {0x23,0x1f,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xdc,0x00}, // MOVE R15,R3
+        {0x1f,0x53,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xdc,0x00}, // TO R15; ADD R3
+    };
+    for(unsigned kind=0;kind<9;++kind)
+    for(unsigned off=0;off<16;off+=5)
+    for(unsigned trial=0;trial<4;++trial) {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g;g.SetMemory(rom,sizeof(rom),ram,sizeof(ram));g.Reset();
+        g.m_CBR=0xcd00;g.m_CacheValid=~0u;g.m_R[15]=(Uint16)(0xcd01+off);
+        g.m_Pipeline=bodies[kind][0];g.m_PipelineFetchClocks=2;g.m_bGo=TRUE;
+        g.m_R[0]=kind==2?0xc000:1;g.m_R[3]=0xc100;g.m_R[5]=8;
+        g.m_R[1]=3;g.m_R[2]=4;g.m_SCMR=1;g.m_Color=0xab;
+        g.m_PixOffset[0]=(4*32);g.m_PixFlags[0]=0x20;
+        memset(g.m_PixColor,0x5a,sizeof(g.m_PixColor));
+        memset(g.m_Cache,1,sizeof(g.m_Cache));
+        memcpy(g.m_Cache+1+off,bodies[kind]+1,sizeof(bodies[kind])-1);
+        verify(g,rom,sizeof(rom),ram,sizeof(ram),96,runs,ops);
+    }
+    if(SNGSU_JIT_FULL_TERMINAL)assert(runs>100);
+    printf("JIT FULL terminals: %u native blocks, %u guest instructions; PASS\n",runs,ops);
+}
 int main()
 {
     repeatDivision();
+    delaySlotsAndPinning();
     warmAndModify();
     slicedDispatch();
     persistentCacheProof();
     repeatLoop();
     repeatMemory();
     nativeChain();
+    condSelfLoop();
+    lazyLink();
     branchTrace();
     plotInteriorCases();
+    plotMidCases();
+    storeCostCases();
+    terminalCases();
 #if SNGSU_JIT_WIDE
     alternateBudgetHints();
     terminalRomWrites();
@@ -600,4 +860,5 @@ int main()
 #if SNGSU_JIT_FORCE
     randomized();
 #endif
+    arenaGenerations(); // last: a generation reset clears hints/cooldowns
 }

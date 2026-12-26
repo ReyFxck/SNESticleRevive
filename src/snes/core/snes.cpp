@@ -1130,7 +1130,14 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		#endif
 		pSnes->SyncGSU();
 		Bool wasRunning = pSnes->m_GSU.IsRunning();
+        const Bool wasMasked = (pSnes->m_GSU.GetConfig() & 0x80) != 0;
 		pSnes->m_GSU.WriteReg((Uint16)uAddr, uData);
+        // A masked-IRQ CPU quantum may be active. Once CFGR unmasks
+        // the GSU, restore per-opcode synchronization immediately.
+        if (wasRunning && wasMasked && pSnes->m_GSU.IsRunning() &&
+            !(pSnes->m_GSU.GetConfig() & 0x80)) {
+            SNCPUAbort(pCpu);
+        }
 		if (!wasRunning && pSnes->m_GSU.IsRunning()) {
             pSnes->RevokeGSUIdleRomPages();
             pSnes->RevokeGSUIdleRamPages();
@@ -2047,7 +2054,12 @@ void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	#endif
 	pSnes->SyncGSU();
 	Bool wasRunning = pSnes->m_GSU.IsRunning();
+    const Bool wasMasked = (pSnes->m_GSU.GetConfig() & 0x80) != 0;
 	pSnes->m_GSU.WriteReg((Uint16)(uAddr & 0xFFFF), uData);
+    if (wasRunning && wasMasked && pSnes->m_GSU.IsRunning() &&
+        !(pSnes->m_GSU.GetConfig() & 0x80)) {
+        SNCPUAbort(pCpu);
+    }
 	if (!wasRunning && pSnes->m_GSU.IsRunning()) {
         pSnes->RevokeGSUIdleRomPages();
         pSnes->RevokeGSUIdleRamPages();
@@ -3521,6 +3533,136 @@ Bool SnesSystem::TryFastForwardLoadPoll(Uint32 pc, const SNCpuBankT &bank)
 // Star Fox's WRAM loop waits on GO: AD 30 30 29 20 D0 F9.
 // Execute only this exact 8-bit native-mode sequence. Every bus read,
 // clock, opcode boundary and IRQ check remains present; no time skipping.
+#ifndef SNGSU_IRQ_MASKED_QUANTUM
+#define SNGSU_IRQ_MASKED_QUANTUM 1024
+#endif
+
+#ifndef SNGSU_BIT_POLL
+#define SNGSU_BIT_POLL 1
+#endif
+
+// Live 16-bit GO wait: LDA #$0020 [optional TAY] / BIT $3030 / BNE -5.
+// Only batch while the GSU IRQ is masked and no CPU event is pending.
+// End on a complete BIT within the timed slice; the scalar path owns
+// partial tails, IRQ-enabled jobs, and any unproven memory mapping.
+Bool SnesSystem::TryExecuteGSUBitPoll()
+{
+#if SNES_DEBUG || !SNGSU_BIT_POLL
+    return FALSE;
+#else
+    const Uint32 pc = m_Cpu.Regs.rPC;
+    if (pc > 0xffffffu || m_Cpu.uSignal || m_Cpu.Regs.rE ||
+        (m_Cpu.Regs.rP & SNCPU_FLAG_M) || !(m_GSU.GetConfig() & 0x80) ||
+        m_GSU.IrqPending() || (m_IO.m_Regs.timeup & 0x80) ||
+        m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_bLineIRQReschedule ||
+        ((m_Cpu.Regs.rP & SNCPU_FLAG_X) &&
+         ((m_Cpu.Regs.rX.w | m_Cpu.Regs.rY.w) & 0xff00)))
+        return FALSE;
+    const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
+    // Only immutable mapped ROM or ordinary WRAM, never Game Pak RAM.
+    if (!bank.pMem || (bank.bRAM &&
+        (((pc & 0xfe0000u) != 0x7e0000u && (pc & 0x40e000u) != 0) ||
+         bank.uBankCycle != SNCPU_CYCLE_SLOW)))
+        return FALSE;
+    const Uint8 *code = bank.pMem + pc;
+    const Uint32 pageOffset = pc & SNCPU_BANK_MASK;
+    Uint32 phase;
+    switch (*code) {
+    case 0xa9: phase=0; break;
+    case 0x2c: phase=3; break;
+    case 0xd0: phase=6; break;
+    default: return FALSE;
+    }
+    if (pageOffset < phase || pageOffset-phase > SNCPU_BANK_SIZE-8 ||
+        (pc & 0xffffu) < phase || (pc & 0xffffu)-phase > 0xfff8u)
+        return FALSE;
+    Uint32 base=pc-phase;
+    if ((base & 0xffu)>0xf8u) return FALSE;
+    static const Uint8 pattern[]={0xa9,0x20,0,0x2c,0x30,0x30,0xd0,0xfb};
+    static const Uint8 patternTay[]={0xa9,0x20,0,0xa8,0x2c,0x30,0x30,0xd0,0xfb};
+    const Uint8 *p=code-phase;
+    Uint32 bitOffset=3,bneOffset=6;
+    const Uint8 *pat=pattern;
+    if (memcmp(p,pattern,sizeof(pattern))) {
+        if (!phase || pageOffset<phase+1 || (pc&0xffffu)<phase+1 ||
+            ((base-1)&0xffu)>0xf7u || memcmp(p-1,patternTay,sizeof(patternTay)))
+            return FALSE;
+        --base;bitOffset=4;bneOffset=7;pat=patternTay;
+    }
+    const Uint32 addr=m_Cpu.Regs.rDB|0x3030;
+    if (addr>0xffffffu || (addr&0x40ffffu)!=0x003030u) return FALSE;
+    const SNCpuBankT &io=m_Cpu.Bank[addr>>SNCPU_BANK_SHIFT];
+    if (io.pMem || (io.pReadTrapFunc!=Read2000 && io.pReadTrapFunc!=ReadGSU))
+        return FALSE;
+    if ((phase && m_Cpu.Regs.rA.w!=0x0020) ||
+        (phase==6 && (m_Cpu.Regs.rP&SNCPU_FLAG_Z))) return FALSE;
+    (void)pat;
+    const Int32 c=bank.uBankCycle;
+    const Int32 ldaCycles=3*c,bitCycles=3*c+2*(Int32)io.uBankCycle;
+    const Int32 branchCycles=2*c+SNCPU_CYCLE_FAST;
+    const Int32 first=phase==0?0:phase==3?1:2;
+    const auto opCost=[&](Int32 op) {return op==0?ldaCycles:(op&1)?bitCycles:branchCycles;};
+    const Int32 clock=SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
+    const Int32 debt=clock-m_nGSULineClock;
+    if (debt<0) return FALSE;
+    Int32 available=m_nGSULineLimit-clock;
+    if (available>m_Cpu.Cycles) available=m_Cpu.Cycles;
+    Int32 ops=0,elapsed=0,bitOps=0,bitElapsed=0;
+    while (elapsed+opCost(first+ops)<=available) {
+        elapsed+=opCost(first+ops);
+        ++ops;
+        if ((first+ops-1)&1) {bitOps=ops;bitElapsed=elapsed;}
+    }
+    if (bitOps<2) return FALSE;
+    Bool observedGo=TRUE;
+#if SNDBG_LOG
+    const Uint32 start=ProfCtrGetCycle();
+    const Int32 sampleGroup=SampleGSUSlice(m_GSU);
+    const Uint32 sampleBefore=sampleGroup>=0?m_GSU.WindowInstructions():0;
+#endif
+    const Int32 consumed=m_GSU.RunBitPollSpan(bitOps,first,ldaCycles,bitCycles,
+        branchCycles,(Int32)io.uBankCycle,bitElapsed,&observedGo,debt,
+        m_nGSULineLimit-m_nGSULineClock);
+#if SNDBG_LOG
+    const Uint32 ticks=ProfCtrGetCycle()-start;
+    g_TmgCycGSU+=ticks;++g_DbgGSUBatchCalls;g_DbgGSUBatchTicks+=ticks;
+    if (sampleGroup>=0) {
+        g_GSUSliceSampleTicks[sampleGroup]+=ticks;
+        g_GSUSliceSampleInstructions[sampleGroup]+=
+            (Uint32)(m_GSU.WindowInstructions()-sampleBefore);
+    }
+#endif
+    Int32 doneElapsed=0,doneOps=0;
+    while (doneElapsed<consumed) {
+        const Int32 op=first+doneOps++;
+        doneElapsed+=opCost(op);
+        m_Cpu.uCpuCycleCount+=op==0?3u:(op&1)?5u:3u;
+#if SNESTICLE_ROMLAB
+        const Uint32 at=op==0?0u:(op&1)?bitOffset:bneOffset;
+        SnesRomLabTraceCpuHandledOpcode(&m_Cpu,base+at,pat[at]);
+#endif
+#if SNDBG_LOG
+        if (op&1) g_DbgChipReads[SNDBG_CHIP_GSU]+=2;
+#endif
+    }
+    m_Cpu.Cycles-=consumed;
+    m_nGSULineClock=clock+consumed;
+    const Uint8 high=m_GSU.ReadReg(0x3031);
+    m_Cpu.Regs.rA.w=0x0020;
+    m_Cpu.Regs.rP=(m_Cpu.Regs.rP&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|
+        (high&SNCPU_FLAG_N)|((high&0x40)?SNCPU_FLAG_V:0)|(observedGo?0:SNCPU_FLAG_Z);
+    m_Cpu.uOpenBus=high;
+    m_Cpu.Regs.rPC=base+bneOffset;
+#if SNDBG_LOG
+    g_GSUPollOps+=(Uint32)doneOps;
+    g_GSUPollBatchedOps+=(Uint32)doneOps;
+    if (!m_GSU.IsRunning()) TraceGSUJob("stop");
+#endif
+    if (m_GSU.IrqPending()) RefreshSCPUIRQ();
+    return TRUE;
+#endif
+}
+
 Bool SnesSystem::TryExecuteGSUPoll()
 {
 #if SNES_DEBUG
@@ -3772,9 +3914,31 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
             // The signal-free path does not need the IRQ/DMA/STP dispatch.
             if (m_bSuperFX && m_GSU.IsRunning())
             {
-                if ((m_Cpu.Regs.rPC & 0xFE0000u) != 0x7E0000u || !TryExecuteGSUPoll())
+                if (!TryExecuteGSUBitPoll() &&
+                    ((m_Cpu.Regs.rPC & 0xFE0000u) != 0x7E0000u || !TryExecuteGSUPoll()))
                 {
-                    SNCPUExecuteOne(&m_Cpu);
+#if SNGSU_IRQ_MASKED_QUANTUM > 1
+                    if ((m_GSU.GetConfig() & 0x80) && !m_GSU.IrqPending() &&
+                        m_Cpu.Cycles > 1 && !m_Cpu.uNmiDmaDelay)
+                    {
+                        // Shared MMIO/RAM/ROM accesses still catch the GSU
+                        // up through their traps. Neither STOP nor a later
+                        // IRQ can be delayed across CFGR unmask: both GSU
+                        // write paths abort the quantum at that transition.
+                        const Int32 quantum = m_Cpu.Cycles < SNGSU_IRQ_MASKED_QUANTUM ?
+                            m_Cpu.Cycles : SNGSU_IRQ_MASKED_QUANTUM;
+                        const Int32 delta = m_Cpu.Cycles - quantum;
+                        m_Cpu.Cycles -= delta;
+                        for (Uint32 n=0;n<4;++n) m_Cpu.Counter[n] -= delta;
+                        SNCPUExecute(&m_Cpu);
+                        m_Cpu.Cycles += delta;
+                        for (Uint32 n=0;n<4;++n) m_Cpu.Counter[n] += delta;
+                    }
+                    else
+#endif
+                        SNCPUExecuteOne(&m_Cpu);
+                    // No cross-line debt: retain the existing boundary
+                    // synchronization and pending bus-event handling.
                     SyncGSU();
                 }
             }

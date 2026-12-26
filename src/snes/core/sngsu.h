@@ -43,12 +43,37 @@
 #ifndef SNGSU_TEXTURE_KERNEL
 #define SNGSU_TEXTURE_KERNEL 1
 #endif
+#ifndef SNGSU_ISLAND_KERNEL
+#define SNGSU_ISLAND_KERNEL 1
+#endif
+#ifndef SNGSU_LDW_KERNEL
+#define SNGSU_LDW_KERNEL 1
+#endif
+#ifndef SNGSU_DOOM_PLOT_KERNEL
+#define SNGSU_DOOM_PLOT_KERNEL 1
+#endif
+#ifndef SNGSU_FILL_EDGE_KERNEL
+#define SNGSU_FILL_EDGE_KERNEL 1
+#endif
+#ifndef SNGSU_PLOT_SPAN_KERNEL
+#define SNGSU_PLOT_SPAN_KERNEL 1
+#endif
+#ifndef SNGSU_LDW_FINAL
+#define SNGSU_LDW_FINAL 1
+#endif
+#ifndef SNGSU_DOOM_FINAL
+#define SNGSU_DOOM_FINAL 1
+#endif
+#ifndef SNGSU_ISLAND_ENTRY
+#define SNGSU_ISLAND_ENTRY 1
+#endif
 #ifndef SNGSU_CACHED_BLOCKS
 #define SNGSU_CACHED_BLOCKS 1
 #endif
 
 #include "types.h"
 #include "sndbglog.h"
+
 
 #ifndef SNGSU_LOCAL_PIPELINE
 #define SNGSU_LOCAL_PIPELINE 0
@@ -58,6 +83,18 @@
 #endif
 #ifndef SNGSU_JIT_FORCE
 #define SNGSU_JIT_FORCE 0
+#endif
+#ifndef SNGSU_JIT_AGG
+#define SNGSU_JIT_AGG 0
+#endif
+#if SNGSU_JIT_AGG
+#error Approximate Super FX scheduling is not supported by Revive
+#endif
+#ifndef SNGSU_JIT_FULL
+#define SNGSU_JIT_FULL 0
+#endif
+#ifndef SNGSU_JIT_FULL_TERMINAL
+#define SNGSU_JIT_FULL_TERMINAL (SNGSU_JIT_FULL?127:0)
 #endif
 #ifndef SNGSU_JIT_TEST
 #define SNGSU_JIT_TEST 0
@@ -146,7 +183,8 @@ public:
     Bool  SnesCanAccessRom() const;           // RON bit do SCMR
     Bool  SnesCanAccessRam() const;           // RAN bit do SCMR
     // Drena escritas GSU pendentes antes de o S-CPU observar a Game Pak RAM.
-    void  SyncSharedRam();
+    // Inline gate: most S-CPU SRAM traps have no buffered GSU write.
+    void  SyncSharedRam() { if (m_RamDelay > 0) SyncRamBuffer(); }
 
     // Executa o GSU por quantidade de instrucoes (harness legado).
     void  Run(Int32 nInstructions);
@@ -157,7 +195,24 @@ public:
     // Span may start at any of the three opcodes and end at any boundary.
     // Optional precomputed master span from the scheduler (same boundaries).
     Int32 RunGoPollSpan(Int32 count, Int32 first, Int32 load, Int32 alu, Int32 branch,
-                        Int32 knownMasterSpan = -1);
+                        Int32 knownMasterSpan = -1, Int32 debtClocks = 0,
+                        Int32 capClocks = -1);
+    // Yoshi-style 16-bit BIT $3030 poll. Ops are LDA(0), BIT(1), BNE(2),
+    // then BIT/BNE; the span always ends on a BIT. Returns master clocks
+    // consumed through that BIT and whether its low-byte read saw GO set.
+    Int32 RunBitPollSpan(Int32 count, Int32 first, Int32 lda, Int32 bit,
+                         Int32 branch, Int32 ioCycle, Int32 knownMasterSpan,
+                         Bool *observedGo, Int32 debtClocks = 0,
+                         Int32 capClocks = -1);
+    // Whole-iteration GO poll span (counter/JSR poll shapes): each
+    // iteration ends on its BNE, so STOP is observed only by an
+    // iteration's SFR read (readOffsets[i] from iteration start, -1 if
+    // that read already happened before the span). Returns iterations
+    // completed, including the exit iteration when *observedStop.
+    Int32 RunPollIterationSpan(const Int32 *iterCosts,
+                               const Int32 *readOffsets, Int32 iters,
+                               Bool *observedStop, Int32 debtClocks = 0,
+                               Int32 capClocks = -1);
     // Code fetch, data transfers and ALU latency already use the
     // 21.4 MHz master-clock domain (CLSR=0: cached fetch=2, ROM/RAM=6).
     // Dividing the incoming budget by two would apply CLSR twice.
@@ -248,6 +303,28 @@ public:
     Uint32 TextureRuns() const { return m_TextureRuns; }
     Uint32 TextureRetired() const { return m_TextureRetired; }
 #endif
+#if SNGSU_ISLAND_KERNEL
+    Uint32 IslandRuns() const { return m_IslandRuns; }
+    Uint32 IslandRetired() const { return m_IslandRetired; }
+    Uint32 IslandEntryRuns() const { return m_IslandEntryRuns; }
+    Uint32 IslandEntryRetired() const { return m_IslandEntryRetired; }
+#endif
+#if SNGSU_LDW_KERNEL
+    Uint32 LdwRuns() const { return m_LdwRuns; }
+    Uint32 LdwRetired() const { return m_LdwRetired; }
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL
+    Uint32 DoomPlotRuns() const { return m_DoomPlotRuns; }
+    Uint32 DoomPlotRetired() const { return m_DoomPlotRetired; }
+#endif
+#if SNGSU_FILL_EDGE_KERNEL
+    Uint32 FillEdgeRuns() const { return m_FillEdgeRuns; }
+    Uint32 FillEdgeRetired() const { return m_FillEdgeRetired; }
+#endif
+#if SNGSU_PLOT_SPAN_KERNEL
+    Uint32 PlotSpanRuns() const { return m_PlotSpanRuns; }
+    Uint32 PlotSpanRetired() const { return m_PlotSpanRetired; }
+#endif
 #if SNGSU_ROM_COPY_KERNEL
     Uint32 RomCopyRuns() const { return m_RomCopyRuns; }
     Uint32 RomCopyRetired() const { return m_RomCopyRetired; }
@@ -297,6 +374,22 @@ public:
     Uint32 JitCompileTicks() const { return m_JitCompileTicks; }
     Uint64 JitSampleTicks() const { return m_JitSampleTicks; }
     Uint64 JitHitTicks() const { return m_JitHitTicks; }
+    Uint32 JitShortParks() const { return m_JitShortParks; }
+    Uint32 JitGuardParks() const { return m_JitGuardParks; }
+    Uint32 JitTerminalRuns() const { return m_JitTerminalRuns; }
+    Uint32 JitRunBucket(Uint32 i) const { return m_JitRunBuckets[i&7]; }
+    Uint32 StepCalls() const { return m_StepCalls; }
+    Uint32 StepOpcode(Uint32 op) const { return m_StepOpcode[op & 255]; }
+    Uint32 StepPrefix(Uint32 p) const { return m_StepPrefix[p & 7]; }
+#if SNESTICLE_ROMLAB
+    // Excess-instruction audit (host romlab only; never in the EE build).
+    Uint32 AuditTrans(Uint32 prev, Uint32 op) const { return m_AuditTrans[(prev&255)*256+(op&255)]; }
+    Uint32 AuditPc(Uint32 pc) const { return m_AuditPc[pc&0xFFFF]; }
+    Uint32 AuditPcOp(Uint32 pc) const { return m_AuditPcOp[pc&0xFFFF]; }
+    Uint32 Audit(Uint32 i) const { return m_Audit[i&63]; }
+    Uint32 Pat(Uint32 i) const { return m_Pat[i&63]; }
+#endif
+    Uint32 RunActiveCalls() const { return m_RunActiveCalls; }
     Uint32 RegisterSpanInstructions() const { return m_RegisterSpanInstructions; }
     Uint32 RegisterSpanRuns() const { return m_RegisterSpanRuns; }
     Uint32 FusedInstructions() const { return m_FusedInstructions; }
@@ -306,7 +399,12 @@ public:
     Uint32 WindowInstructions() const { return m_DiagRetiredBase + m_Runaway; }
     Bool SampleRomPending() const { return m_RomDelay > 0; }
     Bool SampleRamPending() const { return m_RamDelay > 0; }
+    Int32 CycleBudget() const { return m_nCycleBudget; }
 #endif
+    // Pending bus events gate the idle-sync skip in snes.cpp; these must
+    // exist in the no-logs build too (Sample* above are diag-only).
+    Bool RomPending() const { return m_RomDelay > 0; }
+    Bool RamPending() const { return m_RamDelay > 0; }
 
 private:
     // ---- estado de CPU ----
@@ -330,10 +428,11 @@ private:
 
     // Group reset-together prefix bytes for a single aligned EE word
     // store plus the WITH latch. No change to the emulated SFR encoding.
-    alignas(4) Uint8 m_Sreg;
+    alignas(8) Uint8 m_Sreg;
     Uint8  m_Dreg;
     Bool   m_bAlt1, m_bAlt2;           // bits 8-9 (prefixos)
     Bool   m_bB;                       // bit 12 (prefixo WITH)
+    Uint8  m_PrefixPad[3];             // ResetPrefix clears all 8 with one sd
 
     // bancos / config
     Uint8  m_PBR;            // program bank
@@ -352,13 +451,15 @@ private:
     Bool   m_RomBufValid;
     Uint8  m_RomPendingBank;
     Uint16 m_RomPendingAddr;
-    Int32  m_RomDelay;       // clocks restantes no prefetch disparado por R14
+    // Adjacent Int16 pair (invariant 0..6, validated on RestoreState):
+    // AdvanceFetchEvents tests both with one lw+bnez per opcode.
+    Int16  m_RomDelay;       // clocks restantes no prefetch disparado por R14
+    Int16  m_RamDelay;
     // Buffer de escrita de Game Pak RAM: uma escrita pendente pode concluir
     // enquanto o GSU executa instrucoes seguintes, inclusive apos STOP.
     Bool   m_RamBufValid;
     Uint32 m_RamPendingAddr;
     Uint8  m_RamPendingData;
-    Int32  m_RamDelay;
     Int32  m_PipelineFetchClocks; // custo do byte atualmente no pipeline
     Int32  m_LastStepClocks; // clocks consumidos pela instrucao atual
     Int32  m_nCycleBudget;   // saldo temporal; negativo preserva overshoot entre sincronizacoes
@@ -369,6 +470,7 @@ private:
     // so this counter never forces STOP or an emulated interrupt.
     Uint32 m_Runaway;
     Bool   m_WatchdogReported; // uma unica captura por Reset, somente em erro
+
 
 #if SNDBG_LOG
     SNGSUDiagT m_Diag;
@@ -412,6 +514,18 @@ private:
     struct FastRomBank { const Uint8 *base; Uint32 mask; };
     FastRomBank m_FastRomBank[96];
     FastRomBank m_CodeFast; // current PBR binding, not part of guest state
+    // Persistent fetch-line proof across slices (host-only, bytes read
+    // live). Invalidated by FlushCodeCache/BindProgramBank; delta is
+    // 0 (cache) or +4 (outside) over cacheClocks, CLSR-proof.
+    // Island admission proof cache (host-only): key base|CBR<<16 plus
+    // cache epoch; code 1=main 2=variant 3=main+outer-setup.
+    Uint32 m_CacheEpoch = 1;
+    Uint32 m_IslandProofKey = 0xffffffffu;
+    Uint32 m_IslandProofEpoch = 0;
+    Uint32 m_IslandProofCode = 0;
+    Uint32 m_FetchProofLine = 0x10000u;
+    const Uint8 *m_FetchProofBytes = nullptr;
+    Int32 m_FetchProofDelta = 0;
 #if SNGSU_CACHED_BLOCKS
     // Host-only cached trace metadata; byte key is checked on every use.
     struct CachedTrace {
@@ -432,6 +546,19 @@ private:
 #if SNGSU_TEXTURE_KERNEL
     Uint32 m_TextureRuns, m_TextureRetired;
 #endif
+#if SNGSU_ISLAND_KERNEL
+    Uint32 m_IslandRuns, m_IslandRetired;
+    Uint32 m_IslandEntryRuns, m_IslandEntryRetired;
+#endif
+#if SNGSU_LDW_KERNEL
+    Uint32 m_LdwRuns, m_LdwRetired;
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL
+    Uint32 m_DoomPlotRuns, m_DoomPlotRetired;
+#if SNGSU_FILL_EDGE_KERNEL
+    Uint32 m_FillEdgeRuns, m_FillEdgeRetired;
+#endif
+#endif
 #if SNGSU_ROM_COPY_KERNEL
     Uint32 m_RomCopyRuns, m_RomCopyRetired;
 #endif
@@ -439,7 +566,22 @@ private:
     Uint32 m_EdgeRuns, m_EdgeRetired;
 #endif
     Uint32 m_PlotBlockInstructions, m_PlotBlockRuns;
+#if SNGSU_PLOT_SPAN_KERNEL
+    Uint32 m_PlotSpanRuns, m_PlotSpanRetired;
+#endif
     Uint32 m_FusedInstructions, m_FusedSlowFetches;
+    Uint32 m_StepCalls, m_RunActiveCalls;
+    Uint32 m_StepOpcode[256];
+    Uint32 m_StepPrefix[8]; // alt1|alt2<<1|with<<2 at dispatch
+#if SNESTICLE_ROMLAB
+    Uint32 m_AuditTrans[256*256];
+    Uint32 m_AuditPc[65536];
+    Uint8 m_AuditPcOp[65536]; // last opcode dispatched at each PC (romlab)
+    Uint32 m_Audit[64];
+    Uint8 m_AuditPrev;
+    Uint32 m_Pat[64]; // dynamic pattern counters (romlab diag only)
+    Uint8 m_PatPrev, m_PatPrev2; // last non-ALT opcodes
+#endif
     Uint32 m_RegisterSpanInstructions, m_RegisterSpanRuns;
     Uint32 m_JitRuns, m_JitRetired, m_JitCompiles, m_JitMisses, m_JitRejected, m_JitWords;
     Uint32 m_JitProbes, m_JitSamples, m_JitHitSamples, m_JitCompileTicks;
@@ -453,6 +595,7 @@ private:
     Uint32 m_JitChainSideExits,m_JitDirectRuns,m_JitDirectSideExits;
 #endif
     Uint64 m_JitSampleTicks, m_JitHitTicks;
+    Uint32 m_JitShortParks,m_JitGuardParks,m_JitTerminalRuns,m_JitRunBuckets[5];
     Uint32 m_OutsideFetches, m_LineFills;
 #if SNDBG_DEEP
     SNGSUProfile m_Profile;
@@ -513,7 +656,7 @@ private:
     void   PixFlush(Int32 nCache);            // descarrega um cache para a RAM
     void   PixFlushAll();                     // RPIX espera os dois caches
     void   PixMovePrimaryToSecondary();
-    Uint32 PlotInterior(Uint32 maxPairs);
+    Uint32 PlotInterior(Uint32 maxPairs, Bool decR12 = TRUE);
     void   Plot();                            // PLOT: desenha COLOR em (R1,R2)
     Uint16 Rpix();                            // RPIX: flush + le pixel (R1,R2)
     void   ColorWrite(Uint8 src);             // pipeline COLOR/GETC (POR.2/.3)
@@ -536,6 +679,10 @@ private:
     Int32 ExecuteNativeBlock(void *entry,Int32 remaining,Uint32 &retired);
     Int32 TryDirectTrace(void *entry,Int32 remaining,Uint32 &retired);
     Int32 TryNativeChain(void *entry,Int32 remaining,Uint32 &retired);
+    unsigned CompileLazySuccessor(void *entry,Int32 remaining,unsigned clock);
+    // Publish end-of-leaf prefix state, skipping stores that would rewrite
+    // the identical packed prefix / WITH bit (the common leaf exit).
+    void PublishJitPrefix(Uint32 packed, Uint8 withBit);
 #endif
     Int32  TryCachedBlocks(Int32 remaining, Uint16 distance, Uint32 clock, Uint8 op);
     Int32  RunCachedLoop(Int32 remaining);
@@ -546,6 +693,33 @@ private:
     Bool IsTextureLoop(Uint32 off) const;
     Int32 RunTextureLoop(Int32 remaining, Uint32 clock);
 #endif
+#if SNGSU_ISLAND_KERNEL && !SNDBG_DEEP
+    Bool IsIslandLoop(Uint32 off, Bool variant) const;
+    Uint32 IslandProof(Uint16 base);
+    // Phase 0: delay PLOT in pipeline, R15=base (taken BPL / slice).
+    // Phase 1: MERGE dispatched in Step (fetch advanced, PLOT done).
+    // Phase 2: MERGE in pipeline at slice entry, R15=base+1.
+    Int32 RunIslandLoop(Int32 remaining, Uint32 clock, Uint16 base, Bool variant,
+                        Uint32 phase = 0);
+#endif
+#if SNGSU_LDW_KERNEL && !SNDBG_DEEP
+    Bool IsLdwLoop(Uint32 off) const;
+    // Entry phase 0: pipeline is the LOOP delay slot (INC R10), R15=R13.
+    // Entry phase 1: pipeline is LDW, R15=R13+1, prefix already clean.
+    Int32 RunLdwLoop(Int32 remaining, Uint32 clock, Uint32 phase);
+#endif
+#if SNGSU_FILL_EDGE_KERNEL && !SNDBG_DEEP
+    Bool IsFillEdgeLoop(Uint32 off) const;
+    // Entry: ADD dispatched in Step (fetch charged), BCC in pipeline,
+    // R15=base+1. Runs whole iterations; exits at the ADD boundary,
+    // at the fall-through after the final delay INC R1, or refuses.
+    Int32 RunFillEdgeLoop(Int32 remaining, Uint32 clock, Uint16 base);
+#endif
+#if SNGSU_DOOM_PLOT_KERNEL && !SNDBG_DEEP
+    Bool IsDoomPlotLoop(Uint32 off) const;
+    // Entry: LOOP delay PLOT (0x4C) in pipeline, R15=R13, clean prefix.
+    Int32 RunDoomPlotLoop(Int32 remaining, Uint32 clock);
+#endif
 #if SNGSU_ROM_COPY_KERNEL && !SNDBG_DEEP
     Bool IsRomCopyLoop(Uint32 off) const;
     Int32 RunRomCopyLoop(Int32 remaining, Uint32 clock);
@@ -555,6 +729,12 @@ private:
     Int32 RunEdgeLoop(Int32 remaining, Uint32 clock);
 #endif
     Int32  RunExactPlotKernel(Int32 remaining, Uint32 clock, Bool slotFirst);
+#if SNGSU_PLOT_SPAN_KERNEL && !SNDBG_DEEP
+    // Cached loop: k PLOT, LOOP, delay PLOT (k>=1). Returns k or 0.
+    Uint32 PlotSpanLoopWidth(Uint32 off) const;
+    // Entry: LOOP delay PLOT in pipeline, R15=R13, R12>=2, clean prefix.
+    Int32  RunPlotSpanKernel(Int32 remaining, Uint32 clock, Uint32 bodyPlots);
+#endif
     Int32  RunCachedWideLoop(Int32 remaining);
     Int32  RunCachedStoreLoop(Int32 remaining, const Uint8 *code, Uint32 width, Uint32 clock);
 #if SNGSU_LOCAL_PIPELINE
@@ -565,7 +745,9 @@ private:
 #if SNDBG_LOG
     void ReportWatchdog();
 #endif
-    Bool   Step(Int32 &remaining, Uint32 &retired, Uint32 &fused, Int32 cacheClocks);           // executes one or more clock-bounded opcodes; false only on STOP
+    Bool   Step(Int32 &remaining, Uint32 &retired, Uint32 &fused,
+                Int32 cacheClocks);
+    Bool   StepOnce(Int32 &remaining, Uint32 &retired, Uint32 &fused, Int32 cacheClocks);           // executes one or more clock-bounded opcodes; false only on STOP
 };
 
 #endif

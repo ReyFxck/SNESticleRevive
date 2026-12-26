@@ -56,9 +56,9 @@ static void state(const SNGSU &g, const Uint8 *ram, size_t n)
     FIELD(m_CFGR); FIELD(m_SCBR); FIELD(m_CLSR);
     FIELD(m_SCMR); FIELD(m_VCR); FIELD(m_ConfigVCR);
     FIELD(m_CBR); FIELD(m_RomBuffer); FIELD(m_RomBufValid);
-    FIELD(m_RomPendingBank); FIELD(m_RomPendingAddr); FIELD(m_RomDelay);
+    FIELD(m_RomPendingBank); FIELD(m_RomPendingAddr); {const Int32 normalized=(Int32)g.m_RomDelay; digest(&normalized,sizeof(normalized));}
     FIELD(m_RamBufValid); FIELD(m_RamPendingAddr); FIELD(m_RamPendingData);
-    FIELD(m_RamDelay); FIELD(m_PipelineFetchClocks); FIELD(m_LastStepClocks);
+    {const Int32 normalized=(Int32)g.m_RamDelay; digest(&normalized,sizeof(normalized));} FIELD(m_PipelineFetchClocks); FIELD(m_LastStepClocks);
     FIELD(m_nCycleBudget); FIELD(m_LastClockSelect); FIELD(m_MasterClockRemainder);
     // Retirement/watchdog counters exist for diagnostics only. Retain them
     // for same-mode A/B tests; omit them when comparing build modes.

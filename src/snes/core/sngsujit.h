@@ -23,7 +23,50 @@ namespace GsuJit {
 #ifndef SNGSU_JIT_CONDITIONAL_CHAIN
 #define SNGSU_JIT_CONDITIONAL_CHAIN 0
 #endif
-enum { MaxBytes=32, MaxOps=32, MaxWords=384 };
+#ifndef SNGSU_JIT_PLOT_MID
+#define SNGSU_JIT_PLOT_MID 0
+#endif
+#ifndef SNGSU_JIT_LINK
+#define SNGSU_JIT_LINK 0
+#endif
+#ifndef SNGSU_JIT_FALLTHROUGH
+#define SNGSU_JIT_FALLTHROUGH 0
+#endif
+#ifndef SNGSU_JIT_LAYOUT
+#define SNGSU_JIT_LAYOUT 0
+#endif
+#ifndef SNGSU_JIT_AGG
+#define SNGSU_JIT_AGG 0
+#endif
+#ifndef SNGSU_JIT_FULL
+#define SNGSU_JIT_FULL 0
+#endif
+#ifndef SNGSU_JIT_FULL_MIN_COUNT
+#define SNGSU_JIT_FULL_MIN_COUNT 1
+#endif
+#ifndef SNGSU_JIT_FULL_TERMINAL
+#define SNGSU_JIT_FULL_TERMINAL (SNGSU_JIT_FULL?127:0)
+#endif
+// The leaf compiler is cold: it runs on admission, not per slice. Keep
+// its ~44 KiB out of the interpreter/dispatcher working set.
+#if SNGSU_JIT_LAYOUT && defined(__GNUC__)
+#define GSU_JIT_COLD_N(name) __attribute__((section(".text.unlikely.sngsu_" #name),cold,noinline))
+#else
+#define GSU_JIT_COLD_N(name)
+#endif
+// FULL widens leaves/traces: 64 ops/bytes, budget classes to 512.
+// AGG traces: MaxOps ops/bytes per leaf, chained/direct-joined across
+// branches (branch/LDW/STW/PLOT/GETB inside, prefix folded at compile
+// time, registers pinned by allocator). 128 ops once crashed the EE:
+// the cold compiler's Plan/Compiler/scan frames overflowed its stack;
+// those frames now live in static cold storage (single-threaded
+// admission), so MAX_OPS can be A/B'd past 64.
+#ifndef SNGSU_JIT_AGG_MAX_OPS
+#define SNGSU_JIT_AGG_MAX_OPS 64
+#endif
+enum { MaxBytes=SNGSU_JIT_AGG?SNGSU_JIT_AGG_MAX_OPS:(SNGSU_JIT_FULL?64:32),
+       MaxOps=SNGSU_JIT_AGG?SNGSU_JIT_AGG_MAX_OPS:(SNGSU_JIT_FULL?64:32),
+       MaxWords=SNGSU_JIT_AGG?(SNGSU_JIT_AGG_MAX_OPS>64?1152:768):(SNGSU_JIT_FULL?768:384) };
 enum { ZS=1, CY=2, OV=4, AllFlags=7 };
 // Every repeatable native leaf has a positive cost of at least three
 // clocks. Precompute the unsigned reciprocal when compiling the leaf,
@@ -51,20 +94,23 @@ struct Plan {
     Uint16 pc;
     Uint8 count, bytes, next, flow;
     bool usesRam, writesRam, usesRom, usesPlot, writesR14;
-    Uint8 pendingEnd, romPendingEnd;
+    Uint8 pendingEnd, romPendingEnd, plotCount;
     bool romManaged, romStarted;
+    // FULL terminal side effect, applied by the dispatcher after the leaf:
+    // 1 STOP, 2 CACHE, 3 LJMP, 4 RAMB, 5 ROMB, 6 RPIX, 7 write R15.
+    Uint8 terminal, terminalArg;
     Uint16 target;
     Uint16 cost, last;
 };
 inline bool Eligible(Uint8 op) {
-    return op==1 || (op>=3 && op<=0x0f) || (op>=0x30 && op<=0x3c) || (op>=0x10 && op<=0x2f) ||
+    return ((SNGSU_JIT_FULL_TERMINAL&3) && (op==0 || op==2)) || op==1 || (op>=3 && op<=0x0f) || (op>=0x30 && op<=0x3c) || (op>=0x10 && op<=0x2f) ||
         (op>=0x3d && op<=0x3f) || (op>=0x40 && op<=0x4c) || (op>=0x4d && op<=0x4f) ||
         (op>=0x50 && op<=0x8f) || (op>=0x90 && op<=0x97) ||
         (op>=0x98 && op<=0x9f) || (op>=0xa0 && op<=0xad) ||
         (op>=0xb0 && op<=0xdd) || op==0xdf || op==0xef || (op>=0xe0 && op<=0xed) ||
         (op>=0xf0 && op<=0xfd) || (SNGSU_JIT_WIDE && (op==0xae || op==0xde || op==0xee || op==0xfe));
 }
-inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
+GSU_JIT_COLD_N(decode) inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
                    Uint16 pc, Prefix pre, unsigned initial, unsigned fetch,
                    unsigned budget, unsigned clock, bool fastMult, bool ramReady, bool romReady, bool storeReady, unsigned maxOps, unsigned initialPending=0, bool immutableCode=false,
                    bool manageRom=false, unsigned initialRomPending=0)
@@ -72,7 +118,8 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
     p.count=p.bytes=p.cost=p.last=p.flow=0; p.target=0; p.usesRam=p.writesRam=p.usesRom=p.usesPlot=p.writesR14=false;
     unsigned pos=0, span=0, pending=initialPending;
     if(initialPending){p.usesRam=p.writesRam=true;}
-    p.pendingEnd=0; p.romManaged=manageRom; p.romStarted=false;
+    p.pendingEnd=0; p.plotCount=0; p.terminal=p.terminalArg=0; p.romManaged=manageRom; p.romStarted=false;
+    bool xyDirty=false; // R1/R2 written by a non-PLOT op in this leaf
     unsigned romPending=initialRomPending; p.romPendingEnd=0;
     while (pos<available && p.count<MaxOps && p.count<maxOps && p.cost<budget) {
         if (!Eligible(op)) break;
@@ -80,18 +127,22 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         Op o={op,pre.s,pre.d,pre.a1,pre.a2,pre.b,0,0,0,(Uint16)(pc+pos),0,0};
         Prefix after=pre;
         unsigned operands=0, extra=0;
+        unsigned term=0, termArg=0; // publish only if this op is admitted
         bool prefix=false, writeDest=false, flow=false, ram=false, writing=false, writeR14=false;
-        if (op>=5 && op<=0x0f) {
+        if ((SNGSU_JIT_FULL_TERMINAL&3) && (op==0 || op==2)) {
+            term=op==0?1:2; flow=true; o.imm=(Uint16)(pc+pos+1);
+        } else if (op>=5 && op<=0x0f) {
             operands=1; flow=true; prefix=true; // branch preserves prefixes
             if (pos+operands>=available) break;
             o.imm=(Uint16)(pc+pos+1+(Int8)bytes[pos]);
         } else if (op==0x3c) {
             o.flags=ZS; flow=true;
         } else if (op>=0x98 && op<=0x9d) {
-            if(pre.a1)break; // LJMP changes PBR/CBR/cache
+            if(pre.a1 && !(SNGSU_JIT_FULL_TERMINAL&4))break; // LJMP changes PBR/CBR/cache
+            if(pre.a1){term=3;termArg=n;}
             flow=true;
         } else if (hi==1) {
-            if (pre.b) { if(n>=15 || (n==14 && !SNGSU_JIT_WIDE)) break; writeR14=n==14; }
+            if (pre.b) { if((n>=15 && !((SNGSU_JIT_FULL_TERMINAL&64) && n==15)) || (n==14 && !SNGSU_JIT_WIDE && !SNGSU_JIT_FULL)) break; writeR14=n==14; if(n==15)term=7; }
             else { after.d=n; prefix=true; }
         } else if (hi==2) { after.s=after.d=n; after.b=1; prefix=true; }
         else if (hi==0xb) {
@@ -100,11 +151,11 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         } else if (op>=0x3d && op<=0x3f) {
             after.b=0; after.a1|=op&1; after.a2|=(op>>1)&1; prefix=true;
         } else if (hi==0xa || hi==0xf) {
-            if (n>=15 || (n==14 && !SNGSU_JIT_WIDE) || (pre.a1 && !ramReady) || (!pre.a1 && pre.a2 && !storeReady)) break;
+            if ((n>=15 && !((SNGSU_JIT_FULL_TERMINAL&64) && n==15 && !(!pre.a1 && pre.a2))) || (n==14 && !SNGSU_JIT_WIDE && !SNGSU_JIT_FULL) || (pre.a1 && !ramReady) || (!pre.a1 && pre.a2 && !storeReady)) break;
             operands=hi==0xa?1:2;
             if (pos+operands>=available) break;
             ram=pre.a1 || pre.a2; writing=!pre.a1 && pre.a2;
-            writeR14=n==14 && !writing;
+            writeR14=n==14 && !writing; if(n==15 && !writing)term=7;
             if(pre.a1)extra=2*(4+clock);
             else if(writing)extra=4+clock;
             o.imm=operands==1 ? (ram ? (Uint16)(bytes[pos]*2) : (Uint16)(Int16)(Int8)bytes[pos]) :
@@ -112,19 +163,33 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         } else if ((op>=0x30 && op<=0x3b) || op==0x90) {
             if(!storeReady)break;
             ram=writing=true;
-            if(op==0x90 || !pre.a1)extra=4+clock;
+            // STW/SBK wait one bus latency for the first byte; STB only
+            // queues its byte (SBK ignores ALT1 and stays a word store).
+            extra=(op!=0x90 && pre.a1)?0:4+clock;
         } else if (op>=0x40 && op<=0x4b) {
             if(!ramReady)break;
             ram=true;writeDest=true;extra=(pre.a1?1:2)*(4+clock);
         } else if(op==0x4c) {
-            // Only entry PLOT can be guarded using live guest coordinates.
-            // Flush and RPIX use the reference path.
-            if(p.count || pre.a1 || fetch!=clock)break;
+            // Entry PLOT is guarded using live guest coordinates. With
+            // PLOT_MID, later/multiple PLOTs are admitted only while R1/R2
+            // are untouched by other ops, so the entry guard can prove the
+            // whole run stays in the already-open 8-pixel line without
+            // completing it (no flush, no line move). RPIX stays reference.
+            if(pre.a1) {
+                if(!(SNGSU_JIT_FULL_TERMINAL&32))break;
+                term=6;termArg=pre.d;flow=true;
+            } else {
+                if(fetch!=clock || xyDirty)break;
+                if(p.count && !SNGSU_JIT_PLOT_MID && !SNGSU_JIT_FULL)break;
+                if(p.plotCount>=8)break;
+            }
         } else if (op==0xef) {
             if(!romReady)break;
             writeDest=true;
         } else if (op==0xdf) {
-            if(pre.a2 || !romReady)break; // RAMB/ROMB use the interpreter
+            if(pre.a2 && !(SNGSU_JIT_FULL_TERMINAL&24))break; // RAMB/ROMB: FULL terminal
+            if(pre.a2){term=pre.a1?5:4;termArg=pre.s;flow=true;}
+            else if(!romReady)break;
         } else if (op==0x4e) { /* COLOR / CMODE */ }
         else if (hi==0xd || hi==0xe) {
             o.flags=ZS; writeR14=n==14;
@@ -143,11 +208,20 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
             else if (!fastMult) extra=clock;
         } else if (op>=0x91 && op<=0x94) { /* LINK */ }
         else if (op!=1) break;
-        if (writeDest && (pre.d>=15 || (pre.d==14 && !SNGSU_JIT_WIDE))) break;
+        if (writeDest && pre.d>=15 && !(SNGSU_JIT_FULL_TERMINAL&64)) break;
+        if (writeDest && pre.d==14 && !SNGSU_JIT_WIDE && !SNGSU_JIT_FULL) break;
+        if (writeDest && pre.d==15) term=7;
         writeR14|=writeDest && pre.d==14;
         // The region has a single immutable ROM data mapping and no RAM
         // or pixel events. Bank-changing instructions are never admitted.
         if(manageRom && (ram || op==0x4c))break;
+        // Reading R15 after the first op would see the entry PC, not the
+        // live prefetch PC; end the leaf before such an op.
+        if(p.count && (pre.s==15 || ((hi==0xb || hi==1) && n==15 && !pre.b)))break;
+        // A terminal after a buffered store would double-charge the
+        // write latency (Decode extra + terminal sync/drain); end the
+        // leaf before the terminal and let Step retire it.
+        if(term && p.writesRam)break;
         const unsigned fetchCost=(p.count?fetch:initial)+operands*fetch;
         // A write starts its latency at opcode completion. Cached fetches
         // and ALU clocks can retire it; a later bus access waits only for
@@ -159,6 +233,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         unsigned cost=fetchCost+extra+wait+romWait;
         // No overshoot from JIT; leave the last partial opcode to Step.
         if (p.cost+cost>budget) break;
+        p.terminal=(Uint8)term; p.terminalArg=(Uint8)termArg;
         pre=prefix ? after : Prefix{0,0,0,0,0};
         if(pending) {
             pending=pending>elapsed+wait?pending-elapsed-wait:0;
@@ -173,7 +248,20 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
             else if(romPending)romPending-=cost;
             if(writeR14){o.romStart=1;p.romStarted=true;romPending=clock+4;}
         }
-        p.ops[p.count++]=o; p.usesRam|=ram;p.writesRam|=writing;p.usesPlot|=op==0x4c;p.usesRom|=(op==0xef || op==0xdf);
+        p.ops[p.count++]=o; p.usesRam|=ram;p.writesRam|=writing;p.usesPlot|=op==0x4c && !o.a1;p.usesRom|=(op==0xef || op==0xdf);
+        if(op==0x4c && !o.a1)++p.plotCount;
+        else {
+            // Use the entry-prefix snapshot in o: pre was already reset
+            // above, so pre.d/pre.b would miss prefixed R1/R2 writes.
+            unsigned dest=16;
+            if(writeDest)dest=o.d;
+            else if(hi==1 && o.b)dest=n;
+            else if(hi==0xd || hi==0xe)dest=n;
+            else if((hi==0xa || hi==0xf) && !writing)dest=n;
+            else if(op>=0x91 && op<=0x94)dest=11;
+            // LMULT also writes R4, but dest (o.d) is the XY-relevant write.
+            if(dest==1 || dest==2)xyDirty=true;
+        }
         p.cost+=cost; p.last=cost;
         pos+=operands+1; op=bytes[pos-1];
         if(pos>span)span=pos;
@@ -182,8 +270,9 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         // End the native leaf here; the dispatcher publishes that event
         // after advancing the exact preceding fetch/RAM clocks.
         if(writeR14 && !manageRom) { p.writesR14=true; break; }
+        if(p.terminal) { p.flow=(Uint8)(0x80+p.terminal); p.target=o.imm; break; }
         if(flow) {
-            p.flow=o.op;p.target=o.imm;
+            p.flow=p.terminal?(Uint8)(0x80+p.terminal):o.op;p.target=o.imm;
             // An unconditional forward branch has a statically known
             // target and a prefetched delay slot. Follow it inside the
             // validated cached byte window. The slot fetch itself uses
@@ -207,7 +296,7 @@ inline bool Decode(Plan &p, Uint8 op, const Uint8 *bytes, unsigned available,
         Op &o=p.ops[i]; o.live=o.flags&live;
         live=(live&~o.flags)|o.reads;
     }
-    return p.count>=3;
+    return p.count>=(SNGSU_JIT_FULL?1u:3u);
 }
 
 // Encodings are standard MIPS integer opcodes, supported on R5900.
@@ -245,18 +334,20 @@ struct Compiler : Asm {
     int guest[8];
     unsigned age[8], seq=0, slots=8, latency=6;
     Uint16 touched=0;
-    bool dirty[8], carryLoaded=false, carryDirty=false, ramRegs=false, zsDirty=false;
+    bool dirty[8], pinned[8], carryLoaded=false, carryDirty=false, ramRegs=false, zsDirty=false;
     bool romStarted=false, romCompleted=false;
     explicit Compiler(Layout v):l(v) {
-        for(unsigned i=0;i<8;++i){guest[i]=-1;age[i]=0;dirty[i]=false;}
+        for(unsigned i=0;i<8;++i){guest[i]=-1;age[i]=0;dirty[i]=false;pinned[i]=false;}
     }
     unsigned slot(unsigned n,bool loadOld) {
         touched|=(Uint16)(1u<<n);
-        unsigned k=0;
+        int k=-1;
         for(unsigned i=0;i<slots;++i) {
             if(guest[i]==(int)n){age[i]=++seq;return i+8;}
-            if(guest[i]<0 || age[i]<age[k])k=i;
+            // Pinned (repeat-resident) slots are never eviction victims.
+            if(!pinned[i] && (k<0 || guest[i]<0 || age[i]<age[k]))k=(int)i;
         }
+        if(k<0){ok=false;return 8;}
         if(dirty[k])store(0x29,k+8,l.regs+guest[k]*2);
         guest[k]=n;age[k]=++seq;dirty[k]=false;
         if(loadOld)load(0x25,k+8,l.regs+n*2);
@@ -289,7 +380,7 @@ struct Compiler : Asm {
             for(unsigned i=0;i<slots;++i)if(guest[i]==(int)n){mov(d,i+8);return;}
         load(0x25,d,l.regs+n*2);
     }
-    void loadRam(bool byte,unsigned dest) {
+    void loadRam(bool byte,unsigned dest) GSU_JIT_COLD_N(loadRam) {
         // A is the unmodified guest address. RAM base lives in r15.
         store(0x29,A,l.lastRam);
         if(byte)mov(T,A);else andi(T,A,0xfffe);
@@ -306,7 +397,7 @@ struct Compiler : Asm {
         }
         set(dest,T);
     }
-    void storeRam(bool byte,bool updateLast) {
+    void storeRam(bool byte,bool updateLast) GSU_JIT_COLD_N(storeRam) {
         // No incoming events; the plan advances any previous store first.
         // A = address, B = value; STW commits low byte and buffers high.
         if(updateLast)store(0x29,A,l.lastRam);
@@ -324,7 +415,7 @@ struct Compiler : Asm {
             i(9,A,A,1);shift(2,B,B,8);
         }
         store(0x2b,A,l.ramAddr);store(0x28,B,l.ramData);
-        li(T,latency);store(0x2b,T,l.ramDelay);
+        li(T,latency);store(0x29,T,l.ramDelay); // sh: adjacent Int16 delays
         li(T,1);store(0x28,T,l.ramValid);
     }
     void drainRam(unsigned action) {
@@ -335,9 +426,9 @@ struct Compiler : Asm {
             else {load(0x23,B,l.ramMask);r(0x24,A,A,B);}
             r(0x21,A,A,15);
             load(0x24,B,l.ramData);i(0x28,B,A,0);
-            store(0x2b,0,l.ramDelay);store(0x28,0,l.ramValid);
+            store(0x29,0,l.ramDelay);store(0x28,0,l.ramValid);
         } else {
-            li(A,action-1);store(0x2b,A,l.ramDelay);
+            li(A,action-1);store(0x29,A,l.ramDelay);
         }
     }
     void colorWrite() {
@@ -350,7 +441,7 @@ struct Compiler : Asm {
         shift(2,T,T,4);r(0x25,T,T,B);andi(F,V,4);r(0x0b,A,T,F);
         store(0x28,A,l.color);
     }
-    void plotInterior(unsigned pc) {
+    void plotInterior(unsigned pc) GSU_JIT_COLD_N(plotInterior) {
         // Native non-flushing PLOT. C++ validates the geometry before
         // entry; transparency and dither depend on live POR/SCMR/COLOR.
         get(A,1,pc);(void)slot(2,true);load(0x24,B,l.color);load(0x24,V,l.por);
@@ -374,12 +465,12 @@ struct Compiler : Asm {
         code[skip]=(code[skip]&0xffff0000u)|(Uint16)(size-skip-1);
         i(9,A,A,1);andi(A,A,0xffff);set(1,A);
     }
-    void emitBody(const Op &o) {
+    void emitBody(const Op &o) GSU_JIT_COLD_N(emitBody) {
         drainRam(o.drain);
         unsigned op=o.op,n=op&15,hi=op>>4,live=o.live;
-        if(op==1 || hi==2 || (op>=0x3d && op<=0x3f) ||
+        if(op==0 || op==2 || op==1 || hi==2 || (op>=0x3d && op<=0x3f) ||
             (op>=5 && op<=0x0f) || (op>=0x98 && op<=0x9d))return;
-        if(op==0x4c){plotInterior(o.pc);return;}
+        if(op==0x4c){if(!o.a1)plotInterior(o.pc);return;}
         if(op==0x3c) {
             unsigned h=slot(12,true);i(9,h,h,-1);andi(h,h,0xffff);dirty[h-8]=true;
             if(live&ZS)zeroSign(h);
@@ -415,6 +506,7 @@ struct Compiler : Asm {
             set(o.d,T);return;
         }
         if(op==0xdf || op==0x4e) {
+            if(op==0xdf && o.a2)return; // RAMB/ROMB terminal
             if(op==0xdf)load(0x24,A,l.romByte);else get(A,o.s,o.pc);
             if(op==0x4e && o.a1){andi(A,A,31);store(0x28,A,l.por);}
             else {andi(T,A,255);colorWrite();}
@@ -506,16 +598,36 @@ struct Compiler : Asm {
         // Retain the live guest register until completion or final exit.
         romStarted|=o.romStart!=0;
     }
-    void commit() {
-        for(unsigned i=0;i<8;++i)if(dirty[i])store(0x29,i+8,l.regs+guest[i]*2);
-        if(carryDirty)store(0x28,C,l.cy);
-        if(zsDirty)store(0x2b,Aux,l.zs);
+    // Commit stores as words so one can fill a branch/jr delay slot.
+    // Partial (repeat back-edge) commits skip pinned registers, carry and
+    // ZS: they stay resident in host registers across iterations and are
+    // stored once by the final commit after the loop.
+    unsigned commitWords(bool final,Uint32 *out) {
+        unsigned n=0;
+        for(unsigned i=0;i<8;++i)if(dirty[i] && (final || !pinned[i])) {
+            const unsigned off=l.regs+guest[i]*2;
+            if(off>32767)ok=false;
+            out[n++]=(0x29u<<26)|(4u<<21)|((i+8)<<16)|(Uint16)off;
+        }
+        if(final && carryDirty)out[n++]=(0x28u<<26)|(4u<<21)|(C<<16)|(Uint16)l.cy;
+        if(final && zsDirty)out[n++]=(0x2bu<<26)|(4u<<21)|(Aux<<16)|(Uint16)l.zs;
+        return n;
     }
-    void exitPC(const Plan &p) {
+    // Emit commit stores; if reserveDelay, hold back the last store and
+    // return it for the caller to place in a delay slot (0 = none, NOP).
+    Uint32 commit(bool final=true,bool reserveDelay=false) {
+        Uint32 words[10];const unsigned n=commitWords(final,words);
+        const unsigned emit=reserveDelay && n?n-1:n;
+        for(unsigned i=0;i<emit;++i)put(words[i]);
+        return reserveDelay && n?words[n-1]:0;
+    }
+    void exitPC(const Plan &p) GSU_JIT_COLD_N(exitPC) {
         // Select the architectural next prefetch PC; the latched successor
         // remains the delay slot. Dirty mapped registers are still live.
         li(T,p.pc);
-        if(p.flow>=5 && p.flow<=0x0f) {
+        if(p.terminal==7) getCommitted(T,15);
+        else if(p.terminal==3) getCommitted(T,p.ops[p.count-1].s);
+        else if(p.flow>=5 && p.flow<=0x0f) {
             li(U,p.target);
             switch(p.flow) {
                 case 5:mov(T,U);break;
@@ -538,8 +650,8 @@ struct Compiler : Asm {
         } else if(p.flow>=0x98 && p.flow<=0x9d)
             getCommitted(T,p.flow&15);
     }
-    bool finish(const Plan &p,unsigned memLatency,bool repeat=false,
-                const Plan *sideExit=nullptr,unsigned predictedPc=0) {
+    bool finish(const Plan &p,unsigned memLatency,unsigned repeat=0,
+                const Plan *sideExit=nullptr,unsigned predictedPc=0) GSU_JIT_COLD_N(finish) {
         latency=memLatency;
         if(p.romManaged) {
             if(p.usesRam || repeat || sideExit)return false;
@@ -570,16 +682,41 @@ struct Compiler : Asm {
         const unsigned counter=p.usesRam?(ramRegs?13:14):15;
         if(repeat) {
             slots=p.usesRam?(ramRegs?5:6):7;mov(counter,6);
-            Compiler scan(l);scan.slots=slots;scan.latency=memLatency;scan.ramRegs=ramRegs;
+            static Compiler scan(l);scan=Compiler(l);scan.slots=slots;scan.latency=memLatency;scan.ramRegs=ramRegs;
             for(unsigned i=0;i<p.count && scan.ok;++i)scan.emit(p.ops[i]);
             if(scan.ok && __builtin_popcount((unsigned)scan.touched)<=slots) {
                 retained=true;
                 unsigned k=0;
                 for(unsigned n=0;n<16;++n)if(scan.touched&(1u<<n)) {
-                    guest[k]=n;age[k]=++seq;
+                    guest[k]=n;age[k]=++seq;pinned[k]=true;
                     load(0x25,k+8,l.regs+n*2);++k;
                 }
                 // Flag carry can also survive the back edge in host C.
+                if(scan.carryLoaded){load(0x24,C,l.cy);carryLoaded=true;}
+            } else if(scan.ok && slots>=4) {
+                // Partial pinning: the hottest guest registers stay resident
+                // across the back edge; two rotating slots serve the rest.
+                // Pinned values are committed once, after the loop.
+                unsigned freq[16]={};
+                for(unsigned i=0;i<p.count;++i) {
+                    const Op &o=p.ops[i];
+                    ++freq[o.s];++freq[o.d];
+                    const unsigned hi=o.op>>4;
+                    if(hi==0xd || hi==0xe || (hi==1 && o.b) ||
+                       ((hi==0xa || hi==0xf) && !(o.a2 && !o.a1)))
+                        freq[o.op&15]+=2;
+                }
+                const unsigned pinCount=slots-2;
+                for(unsigned k=0;k<pinCount;++k) {
+                    int best=-1;
+                    for(unsigned n=0;n<16;++n)
+                        if((scan.touched&(1u<<n)) && freq[n] &&
+                           (best<0 || freq[n]>freq[best]))best=(int)n;
+                    if(best<0)break;
+                    freq[best]=0;
+                    guest[k]=best;age[k]=++seq;pinned[k]=true;
+                    load(0x25,k+8,l.regs+best*2);
+                }
                 if(scan.carryLoaded){load(0x24,C,l.cy);carryLoaded=true;}
             }
         }
@@ -591,18 +728,49 @@ struct Compiler : Asm {
                 // registers and flags live; otherwise commit A only.
                 exitPC(*sideExit);
                 li(U,predictedPc);
-                const unsigned guard=size;this->i(4,U,T,0);put(0);
-                commit();store(0x29,T,l.regs+15*2);
-                li(A,0);r(8,0,31,0);put(0);
+                // Delay slot: first commit store (runs on both paths,
+                // storing the same value the fallthrough would store).
+                Uint32 words[10];const unsigned nw=commitWords(true,words);
+                const unsigned guard=size;this->i(4,U,T,0);put(nw?words[0]:0);
+                for(unsigned w=1;w<nw;++w)put(words[w]);
+                store(0x29,T,l.regs+15*2);
+                r(8,0,31,0);li(A,0); // jr ra; li in delay slot
                 if(!ok)return false;
                 code[guard]=(code[guard]&0xffff0000u)|(Uint16)(size-guard-1);
             }
             emit(p.ops[i]);
         }
-        if(retained) {
+        if(repeat==3) {
+            // Conditional self-loop: iterate in native code while the
+            // terminal Bcc is taken back to the leaf entry and the
+            // iteration budget (a2) lasts. Returns the remaining
+            // iteration count in A; the dispatcher derives how many
+            // iterations actually retired. R15/prefix/pipeline are the
+            // same on both exits (branch preserves prefixes and the
+            // delay-slot opcode is the leaf's first op again).
+            const Uint32 delay=commit(false,true);
+            exitPC(p); // T = architectural next PC
+            li(U,p.target);
+            const unsigned guard=size;
+            i(5,T,U,0); // bne T,U,exit (condition failed)
+            put((9u<<26)|(counter<<21)|(counter<<16)|0xffffu); // counter-- in delay slot
+            const int displacement=(int)loopStart-(int)size-1;
+            i(5,0,counter,displacement);put(delay);
+            code[guard]=(code[guard]&0xffff0000u)|(Uint16)(size-guard-1);
+            commit(true);
+            mov(A,counter);
+            r(8,0,31,0);
+            store(0x29,T,l.regs+15*2); // R15 store in jr delay slot
+            return ok;
+        }
+        if(repeat) {
+            // Back edge: commit only non-resident state, fill the bne
+            // delay slot with the last such store, publish R15/prefix
+            // once after the loop instead of every iteration.
+            const Uint32 delay=commit(false,true);
             i(9,counter,counter,-1);
             const int displacement=(int)loopStart-(int)size-1;
-            i(5,0,counter,displacement);put(0);
+            i(5,0,counter,displacement);put(delay);
         }
         if(p.romManaged) {
             if(romStarted) {
@@ -610,19 +778,14 @@ struct Compiler : Asm {
                 load(0x24,A,l.romBank);store(0x28,A,l.romPendingBank);
             }
             if(romCompleted){li(A,1);store(0x28,A,l.romValid);}
-            li(A,p.romPendingEnd);store(0x2b,A,l.romDelay);
+            li(A,p.romPendingEnd);store(0x29,A,l.romDelay); // sh: adjacent Int16 delays
             li(A,p.romPendingEnd!=0);store(0x28,A,l.romRead);
         }
-        commit();
+        commit(true);
         exitPC(p);
-        store(0x29,T,l.regs+15*2);
-        if(repeat && !retained) {
-            i(9,counter,counter,-1);
-            const int displacement=(int)loopStart-(int)size-1;
-            i(5,0,counter,displacement);put(0); // bne r15,zero,body
-        }
         if(sideExit)li(A,1);
-        r(8,0,31,0);put(0); // jr ra / delay slot
+        r(8,0,31,0);
+        store(0x29,T,l.regs+15*2); // R15 store in jr delay slot
         return ok;
     }
 };
@@ -633,7 +796,14 @@ inline Uint32 ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned
 {
     Uint32 r[32]={},lo=0; r[5]=0x10000000u; r[6]=iterations;
     Uint8 *mem=(Uint8*)base;
-    for(unsigned pc=0;pc<count;++pc) {
+    // MIPS delay slots: the instruction after a branch/jr always executes
+    // before the transfer. Nested control flow in a delay slot is invalid
+    // in emitted leaves and aborts here.
+    Int32 pending=-1; // -1 none, -2 return, >=0 target pc
+    for(unsigned pc=0;pc<count;) {
+        const bool inDelay=pending!=-1;
+        const Int32 afterDelay=pending;pending=-1;
+        unsigned nextPc=pc+1;
         Uint32 w=code[pc],op=w>>26,rs=(w>>21)&31,rt=(w>>16)&31,rd=(w>>11)&31,
             sh=(w>>6)&31,f=w&63,imm=w&65535;
         Int32 si=(Int16)imm;
@@ -643,7 +813,7 @@ inline Uint32 ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned
             case 2:r[rd]=r[rt]>>sh;break;
             case 3:r[rd]=(Uint32)((Int32)r[rt]>>sh);break;
             case 4:r[rd]=r[rt]<<(r[rs]&31);break;
-            case 8:if(rs!=31 || pc+1>=count || code[pc+1])abort();return r[2];
+            case 8:if(rs!=31 || inDelay || pc+1>=count)abort();pending=-2;break;
             case 0x0a:if(!r[rt])r[rd]=r[rs];break;
             case 0x0b:if(r[rt])r[rd]=r[rs];break;
             case 0x12:r[rd]=lo;break;
@@ -658,12 +828,12 @@ inline Uint32 ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned
             default:abort();
             }
         } else if(op==4 || op==5) {
-            if(pc+1>=count || code[pc+1])abort();
+            if(inDelay || pc+1>=count)abort();
+            const Int32 target=(Int32)pc+1+si;
             if((r[rs]!=r[rt])==(op==5)) {
-                const Int32 target=(Int32)pc+1+si;
                 if(target<0 || (unsigned)target>=count)abort();
-                pc=(unsigned)target-1;
-            } else ++pc;
+                pending=target;
+            } else pending=(Int32)pc+2;
         } else if(op==9)r[rt]=r[rs]+(Uint32)si;
         else if(op==0xb)r[rt]=r[rs]<(Uint32)si;
         else if(op==0xc)r[rt]=r[rs]&imm;
@@ -698,6 +868,10 @@ inline Uint32 ExecuteWords(const Uint32 *code,unsigned count,void *base,unsigned
             } else abort();
         }
         r[0]=0;
+        if(inDelay) {
+            if(afterDelay==-2)return r[2];
+            pc=(unsigned)afterDelay;
+        } else pc=nextPc;
     }
     abort();
 }

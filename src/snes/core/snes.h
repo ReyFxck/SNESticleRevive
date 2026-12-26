@@ -262,6 +262,7 @@ private:
 	void	ExecuteTimedSlice(Int32 nCycles, Int32 &nIRQCycles, Int32 &nLineClock);
     void    ExecuteWithIRQ(Int32 nCycles, Int32 &nIRQCycles);
     Bool    TryExecuteGSUPoll();
+    Bool    TryExecuteGSUBitPoll();
     Bool    TryFastForwardSCPUPoll();
     Bool    TryFastForwardSA1ROMPoll(Uint32 pc, const SNCpuBankT &bank);
     Bool    TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank);
