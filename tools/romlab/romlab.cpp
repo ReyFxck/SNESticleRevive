@@ -35,6 +35,7 @@ extern "C" {
 #include "sndbglog.h"
 #include "snppurender.h"
 #include "snppuoptcache.h"
+#include "snppubglinecache.h"
 #include "snstate.h"
 
 #include "input_movie.h"
@@ -67,6 +68,8 @@ extern Uint64 g_RomLabSCPUPollExecuted;
 extern Bool SnesPPUCheckOffset8Row();
 extern Bool g_RomLabOptCache;
 extern Bool g_RomLabEarlyBGCache;
+extern Bool g_RomLabBGBorrowPixels;
+extern Uint32 g_RomLabBGPixelCopies, g_RomLabBGBorrowHits;
 extern Uint32 g_RomLabEarlyBGHits, g_RomLabBGMapReloads;
 extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits, g_RomLabOptMapHits, g_RomLabOptMapBypass;
 
@@ -102,6 +105,7 @@ struct RunResult
     std::unique_ptr<SnesStateT> FinalState;
     std::vector<uint8_t> LastVideo;
     uint64_t CoreNanoseconds = 0;
+    uint32_t BGPixelCopies = 0, BGBorrowHits = 0, BGMapReloads = 0;
     bool Diverged = false;
     uint64_t DivergenceIndex = 0;
     std::string Difference;
@@ -409,6 +413,7 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
     RomLabHooks::Reset();
     RomLabHooks::SetMainCpu(system.GetCpu());
     movie.Reset();
+    g_RomLabBGPixelCopies = g_RomLabBGBorrowHits = g_RomLabBGMapReloads = 0;
 
     const uint64_t totalFrames = options.Warmup + options.Frames;
     for (uint64_t relativeFrame = 0; relativeFrame < totalFrames;
@@ -479,6 +484,9 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
             }
         }
     }
+    result.BGPixelCopies = g_RomLabBGPixelCopies;
+    result.BGBorrowHits = g_RomLabBGBorrowHits;
+    result.BGMapReloads = g_RomLabBGMapReloads;
     return result;
 }
 
@@ -509,6 +517,8 @@ static void PrintRunSummary(const Options &options, const RunResult &result,
            result.Records.size(), fps,
            Percentile(durations, 0.50), Percentile(durations, 0.95),
            Percentile(durations, 1.00));
+    printf("BG pixels: copies=%u borrowed=%u map-reloads=%u\n",
+           result.BGPixelCopies, result.BGBorrowHits, result.BGMapReloads);
     printf("Last: frame=%u CPU=%06X SPC=%04X APU cpu->spc="
            "%02X/%02X/%02X/%02X spc->cpu=%02X/%02X/%02X/%02X\n",
            last.EmulatedFrame, last.CpuPC, last.SpcPC,
@@ -1713,14 +1723,17 @@ static bool CheckEarlyNormalRendering()
     unsigned totalHits = 0;
     unsigned modeHits[8] = {};
     unsigned mapReloads[2] = {};
+    unsigned borrowHits[2] = {};
     size_t checked = 0;
     for (unsigned large : {0u, 1u})
     for (unsigned maps : {0u, 3u})
     {
         std::vector<uint8_t> expected;
-        for (unsigned pass=0;pass<3;++pass)
+        for (unsigned pass=0;pass<5;++pass)
         {
-            g_RomLabEarlyBGCache = pass == 1;
+            g_RomLabEarlyBGCache = pass == 1 || pass == 3;
+            g_RomLabBGBorrowPixels = pass == 2 || pass == 3;
+            g_RomLabBGBorrowHits = 0;
             g_RomLabEarlyBGHits = 0;
             g_RomLabBGMapReloads = 0;
             SnesPPU ppu;
@@ -1776,7 +1789,7 @@ static bool CheckEarlyNormalRendering()
                         *ppu.GetVramPtr(addr)^=0x5432;
                         render.UpdateVRAM(addr);
                     }
-                    if(pass==2) render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
+                    if(pass==4) render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
                     render.RenderLine(line);
                     const uint8_t *pixels=surface.GetLinePtr(line-1);
                     if(pass==0) expected.insert(expected.end(),pixels,pixels+1024);
@@ -1784,6 +1797,7 @@ static bool CheckEarlyNormalRendering()
                         fprintf(stderr,"Early normal BG mismatch pass=%u large=%u maps=%u frame=%u line=%u\n",pass,large,maps,frame,line);
                         render.EndRender();
                         g_RomLabEarlyBGCache=TRUE;
+                        g_RomLabBGBorrowPixels=TRUE;
                         return false;
                     }
                     pos+=1024;
@@ -1794,13 +1808,19 @@ static bool CheckEarlyNormalRendering()
             }
             if(pass<2) mapReloads[pass]+=g_RomLabBGMapReloads;
             if(pass==1) totalHits+=g_RomLabEarlyBGHits;
+            if(pass==2 || pass==3) borrowHits[pass-2]+=g_RomLabBGBorrowHits;
         }
     }
     g_RomLabEarlyBGCache=TRUE;
+    g_RomLabBGBorrowPixels=TRUE;
+#if SNPPU_BG_CACHE && SNPPU_BG_CACHE_BORROW_PIXELS
+    if(!borrowHits[0] || !borrowHits[1]) { fprintf(stderr,"BG borrow path not exercised\n"); return false; }
+#endif
 #if SNPPU_BG_CACHE
     if(!modeHits[0] || !modeHits[1] || !modeHits[3] || !totalHits || mapReloads[1]>=mapReloads[0]) { fprintf(stderr,"Early normal BG did not reduce map reloads\n"); return false; }
 #endif
     printf("Early normal BG map bypass: PASS (%zu exact warm/cold lines, %u early hits; map reloads %u -> %u; Mode 0/1/3 hits %u/%u/%u)\n",checked,totalHits,mapReloads[0],mapReloads[1],modeHits[0],modeHits[1],modeHits[3]);
+    printf("BG pixel borrow: PASS (late/early paths %u/%u hits)\n",borrowHits[0],borrowHits[1]);
     return true;
 }
 
@@ -3097,6 +3117,12 @@ int main(int argc, char **argv)
     const char *disablePlainWords = getenv("ROMLAB_DISABLE_PLAIN_WORDS");
     if (disablePlainWords && strcmp(disablePlainWords, "1") == 0)
         g_RomLabPlainWords = FALSE;
+    const char *disableBGBorrow = getenv("ROMLAB_DISABLE_BG_BORROW");
+    if (disableBGBorrow && strcmp(disableBGBorrow, "1") == 0)
+        g_RomLabBGBorrowPixels = FALSE;
+    const char *disableEarlyBG = getenv("ROMLAB_DISABLE_EARLY_BG");
+    if (disableEarlyBG && strcmp(disableEarlyBG, "1") == 0)
+        g_RomLabEarlyBGCache = FALSE;
     const char *disableWRAMPoll = getenv("ROMLAB_DISABLE_WRAM_POLL");
     if (disableWRAMPoll && strcmp(disableWRAMPoll, "1") == 0)
         g_RomLabWRAMPollFastPath = FALSE;

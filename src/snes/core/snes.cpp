@@ -348,6 +348,7 @@ Uint32 g_DbgBGChrCacheBypasses = 0;
 Uint32 g_DbgBGChrCacheInvalidations = 0;
 Uint32 g_DbgBGLineCacheHits = 0;
 Uint32 g_DbgBGLineEarlyHits = 0;
+Uint32 g_DbgBGLineBorrowed = 0;
 Uint32 g_DbgMode2Cache[2][4] = {};
 Uint32 g_DbgOptMapHits = 0, g_DbgOptMapBypass = 0;
 Uint32 g_DbgBGLineCacheMisses = 0;
@@ -585,6 +586,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgBGChrCacheInvalidations = 0;
 	g_DbgBGLineCacheHits = 0;
 	g_DbgBGLineEarlyHits = 0;
+	g_DbgBGLineBorrowed = 0;
 	memset(g_DbgMode2Cache, 0, sizeof(g_DbgMode2Cache));
     g_DbgOptMapHits = g_DbgOptMapBypass = 0;
 	g_DbgBGLineCacheMisses = 0;
@@ -5230,12 +5232,12 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgBGChrCacheBypasses,
 				(unsigned)g_DbgBGChrCacheInvalidations);
 			DLog("[snes-bg-line-epoch] hits=0 enabled=0");
-			DLog("[snes-bg-line-cache] hit/miss/bypass=%u/%u/%u scroll=%u early-normal=%u",
+			DLog("[snes-bg-line-cache] hit/miss/bypass=%u/%u/%u scroll=%u early-normal=%u borrowed=%u",
 				(unsigned)g_DbgBGLineCacheHits,
 				(unsigned)g_DbgBGLineCacheMisses,
 				(unsigned)g_DbgBGLineCacheBypasses,
 				(unsigned)g_DbgBGLineCacheScrolls,
-				(unsigned)g_DbgBGLineEarlyHits);
+				(unsigned)g_DbgBGLineEarlyHits, (unsigned)g_DbgBGLineBorrowed);
 			DLog("[snes-mode2-cache] enabled=%u normal-enabled=%u hit/store/skip/unsupported=%u/%u/%u/%u OPT=%u/%u/%u/%u",
                 (unsigned)(SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT),
                 (unsigned)(SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT && SNPPU_BG_CACHE_MODE2_NORMAL),

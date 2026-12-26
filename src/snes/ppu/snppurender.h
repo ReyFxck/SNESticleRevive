@@ -207,6 +207,7 @@ struct SnesRender8pInfoT
 
 	SNMaskT BGPlanes[4][SNPPU_BGPLANE_NUM]; // this is the fetched raw BG data from each bglayer
 	Uint8 BGMaskClass[4]; // exact class of the resident BGPlanes mask, 0 = unknown
+	Uint8 BGBorrowedMask; // no resident pixels for these layers; descriptors remain valid
 
 //    Uint8   CacheLines[8][SNPPU_BGPLANE_SIZE] _ALIGN(16);
 	SnesRenderTileT Tiles[4][34];
@@ -259,7 +260,7 @@ private:
 	void RenderLine8Planar(Int32 iLine, SnesRender8pInfoT *pRenderInfo);
 	void FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRenderInfo,
 	    SnesBGInfoT *BGInfo, const SnesPPURegsT *pRegs, Uint8 uBGMode,
-	    Uint8 uFetchLayers, SNMaskT **composePlanes);
+	    Uint8 uFetchLayers, SNMaskT **composePlanes, const Uint8 **composePixels);
 	void RenderLine8(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);
 	void RenderLine8Mode7(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);
 

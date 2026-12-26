@@ -423,8 +423,8 @@ static void TestMode7Compose()
         _FinishMode7Layers((Uint8*)bg1,&bg1[SNPPU_BGPLANE_PRI],&bg1[SNPPU_BGPLANE_OPAQUE],en2?bg2:NULL,mosaic);
         if (backdrop) SNMaskSet(&math);
         Bool rendered=FALSE;
-        if (en2) _RenderBG8(pixels,output,bg2,clip2?&w2:NULL,7,&math,math2,NULL,NULL,4,rendered,0,0);
-        if (en1) _RenderBG8(pixels,output,bg1,clip1?&w1:NULL,8,&math,math1,NULL,NULL,ext?8:7,rendered,0,0);
+        if (en2) _RenderBG8(pixels,output,bg2,(const Uint8*)bg2,clip2?&w2:NULL,7,&math,math2,NULL,NULL,4,rendered,0,0);
+        if (en1) _RenderBG8(pixels,output,bg1,(const Uint8*)bg1,clip1?&w1:NULL,8,&math,math1,NULL,NULL,ext?8:7,rendered,0,0);
         if (!rendered) memset(pixels,0,256);
         unsigned size=(mosaic>>4)+1;
         for (unsigned x=0;x<256;++x)
@@ -501,17 +501,18 @@ static void TestRound12()
         for(unsigned r=0;r<16;++r) Check(actual[r]==((bits>>(4*r))&15),"sparse GIF row coverage");
     }
     // Full-mask fast path at every fine X, overlay/first layer, all pixel bytes.
-    for(unsigned fine=0;fine<8;++fine) for(unsigned overlay=0;overlay<2;++overlay) {
+    for(unsigned fine=0;fine<8;++fine) for(unsigned overlay=0;overlay<2;++overlay) for(unsigned borrowed=0;borrowed<2;++borrowed) {
         SNMaskT bg[SNPPU_BGPLANE_NUM]={}, screen[SNPPU_BGPLANE_NUM]={}, math={};
-        Uint8 *src=(Uint8*)bg; Uint8 dst[256] _ALIGN(16);
+        Uint8 external[272] _ALIGN(16);
+        Uint8 *src=borrowed?external:(Uint8*)bg; Uint8 dst[256] _ALIGN(16);
         for(unsigned i=0;i<264;++i) src[i]=(Uint8)Next();
         SNMaskSet(&bg[SNPPU_BGPLANE_OPAQUE]);
         memset(dst,0xCC,256); Bool rendered=overlay;
-        _RenderBG8(dst,screen,bg,NULL,4,&math,1,NULL,NULL,0,rendered,fine,0);
+        _RenderBG8(dst,screen,bg,src,NULL,4,&math,1,NULL,NULL,0,rendered,fine,0);
         Check(!memcmp(dst,src+fine,256),"fully opaque BG copy");
         Check(rendered && math.uMask64[0]==~0ull && math.uMask64[3]==~0ull,"full BG math");
     }
-    std::puts("Round12 direct colors: 12288; sparse rows: 65536; opaque BG: 16 PASS");
+    std::puts("Round12 direct colors: 12288; sparse rows: 65536; opaque BG: 32 PASS (resident/borrowed)");
 }
 int main() {
     TestOptDependencies();
