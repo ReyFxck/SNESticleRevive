@@ -983,8 +983,10 @@ void CVideoScreen::Input(Uint32 buttons, Uint32 trigger)
                 DLogCaptureGetPath(logPath, sizeof(logPath));
                 if (result == 0)
                     MainLoopInfoPrintf(60 * 4,
-                                       "Diagnostic logging ON\n%s\n64 KB buffered writes",
-                                       logPath);
+                                       "Diagnostic logging ON\n%s\n%s",
+                                       logPath, DLogCaptureIsMenuBuffered()
+                                           ? "RAM capture; return to menu to save"
+                                           : "64 KB buffered writes");
                 else
                     MainLoopModalPrintf(60 * 5,
                                         "Diagnostic logging failed (%d)\n%s\nNo fallback path was tried",
@@ -993,10 +995,10 @@ void CVideoScreen::Input(Uint32 buttons, Uint32 trigger)
             else
             {
                 char logPath[320];
+                int result = DLogCaptureStopAndSave(logPath, sizeof(logPath));
                 unsigned int bytes = DLogCaptureBytes();
                 unsigned int dropped = DLogCaptureDroppedBytes();
                 unsigned int flushes = DLogCaptureFlushCount();
-                int result = DLogCaptureStopAndSave(logPath, sizeof(logPath));
                 if (result == 0)
                     MainLoopInfoPrintf(60 * 5,
                                        "Diagnostic logging OFF\n%s\n%u KB, %u flushes, %u bytes dropped",

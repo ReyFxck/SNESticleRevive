@@ -28,27 +28,42 @@ ELF path still resolves after SNESticle's IOP reset. This is important for the
 shared `massN:` namespace: it prevents a stale unit number from silently
 creating the log on another mounted device.
 
-## Buffered streaming
+## Buffered capture
 
-`DLog()` itself never performs filesystem I/O. While logging is On it only
-copies complete diagnostic lines into a 512 KiB EE-RAM staging buffer.
+`DLog()` itself never performs filesystem I/O. While logging is On it
+copies complete diagnostic lines into the existing 512 KiB EE-RAM staging
+buffer. Physical storage (USB, MX4SIO, HDD, MMCE) and HostFS use different
+flush policies:
 
-When at least 64 KiB has accumulated, `MainLoopProcess()` performs one large
-write after frame/profiler accounting. The file is kept open and the explicit
-stdio buffer is disabled, so each pump is a real block write instead of many
-small writes. The final partial block is flushed when logging is switched Off
-or when the application exits normally.
+- **Physical storage:** no automatic filesystem write during gameplay.
+  After the menu is displayed, each pump may write one block of at most
+  16 KiB. Switching the option Off or a normal exit drains the remainder
+  in bounded chunks and closes the file. While physical capture is active,
+  duplicate synchronous EE-SIO output is disabled; the file holds the
+  full retained records.
+- **HostFS:** preserves 64 KiB threshold streaming, including during
+  gameplay, and simultaneous EE-SIO output for the PCSX2/Android lab.
 
-This design gives two useful properties:
+This avoids initiating a blocking USB/IOP file operation at an arbitrary
+gameplay frame. On 2026-12-26 a physical PS2 USB tester reported a freeze
+about 20 seconds after enabling capture in Super Mario World. The older
+64 KiB pump is a credible explanation, not a reproduced physical failure.
+A private portable-core Diag1 replay of 2,340 frames matched both its
+second pass and the non-diagnostic replay; it does not exercise the IOP.
 
-1. normal diagnostic timing is not polluted by a filesystem call on every
-   `DLog()` record;
-2. most of the log already exists on storage if the console crashes, with at
-   most the current unflushed block/staging tail at risk.
+The trade-off is that physical capture data written since the last menu
+flush may be lost if the console hard-freezes or loses power. During a
+long uninterrupted session, excess **complete records** are dropped
+and dropped bytes are reported when capture stops. Return to the menu
+periodically on long captures, and turn capture Off to write the final
+partial block. A faulty device may still stall an explicit save or
+menu flush; no filesystem operation can be guaranteed to complete.
 
-If one frame somehow generates more than the 512 KiB staging capacity before
-the next pump, excess bytes are counted as dropped and reported when logging
-is stopped.
+Host regression `bash tools/diagtest/test_capture.sh`: exercises the
+actual logging code against controlled storage and SIO sinks, including
+1,200 simulated gameplay iterations beyond 64 KiB (zero writes), 16 KiB
+menu writes, partial-write recovery, buffer overflow, strict origin,
+HostFS streaming and diagnostics-disabled builds.
 
 ## Usage
 
@@ -60,5 +75,6 @@ is stopped.
 6. Return to the option and change it back to **Off**.
 7. Copy `emulog.txt` from the same directory as the ELF.
 
-The existing EE-SIO diagnostics remain unchanged, so NetherSX2 / PCSX2 and
-ps2link logging continue to work in parallel.
+EE-SIO diagnostics remain unchanged when capture is Off or the file
+destination is HostFS. With a physical file destination, turn capture
+Off to resume the serial mirror.

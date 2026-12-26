@@ -23,8 +23,9 @@
 
    On real PS2 hardware diagnostic builds may also mirror complete DLog lines
    to a RAM staging buffer. DLog() itself never touches the filesystem.
-   MainLoopProcess() calls DLogCapturePump() after frame/profiler accounting;
-   that routine writes a large block to the single emulog.txt beside the ELF.
+   On physical storage, only the menu or explicit Stop may write blocks.
+   HostFS retains streaming for emulator labs. While capturing to physical
+   storage, avoid duplicating the records through the synchronous SIO port.
  */
 static int  _sio_inited = 0;
 /* Universal SNES records carry several named counters. Keep one complete
@@ -32,10 +33,11 @@ static int  _sio_inited = 0;
 
 
 #if SNDBG_LOG
-/* Flush once 64 KiB has accumulated. Keep a much larger staging area so a
-   deep-capture frame can finish producing diagnostics before MainLoopProcess
-   reaches the safe pump point. This memory exists only in diagnostic builds. */
-#define DLOG_FLUSH_THRESHOLD   (64u * 1024u)
+/* HostFS keeps the existing 64 KiB streaming threshold. Physical devices
+   are serviced only in the menu or on explicit stop and in smaller chunks.
+   No extra EE heap or worker threads are needed. */
+#define DLOG_HOST_THRESHOLD    (64u * 1024u)
+#define DLOG_DEVICE_BLOCK      (16u * 1024u)
 #define DLOG_STAGING_BYTES     (512u * 1024u)
 
 static unsigned char _capture_buf[DLOG_STAGING_BYTES];
@@ -44,6 +46,7 @@ static unsigned int  _capture_dropped = 0;
 static unsigned int  _capture_flushes = 0;
 static unsigned int  _capture_total = 0;
 static int           _capture_enabled = 0;
+static int           _capture_menu_only = 0;
 static int           _capture_pending = 0;
 static int           _capture_in_io = 0;
 static int           _capture_io_error = 0;
@@ -147,28 +150,31 @@ static int _DLogVerifyExactOrigin(void)
     return stat(_capture_boot_path, &st) == 0 && !S_ISDIR(st.st_mode);
 }
 
+static unsigned int _DLogThreshold(void)
+{
+    return _capture_menu_only ? DLOG_DEVICE_BLOCK : DLOG_HOST_THRESHOLD;
+}
+
 static void _DLogCaptureAppend(const char *data, unsigned int bytes)
 {
     unsigned int room;
-    unsigned int copy;
 
     if (!_capture_enabled || _capture_in_io || !data || !bytes)
         return;
 
     room = DLOG_STAGING_BYTES - _capture_size;
-    copy = bytes < room ? bytes : room;
-    if (copy)
+    /* Preserve complete records even if a long uninterrupted gameplay
+       capture fills the buffer. Report the dropped whole-line bytes. */
+    if (bytes > room)
     {
-        memcpy(_capture_buf + _capture_size, data, copy);
-        _capture_size += copy;
-        _capture_total += copy;
+        _capture_dropped += bytes;
+        return;
     }
-    if (copy < bytes)
-    {
-        _capture_dropped += bytes - copy;
-    }
+    memcpy(_capture_buf + _capture_size, data, bytes);
+    _capture_size += bytes;
+    _capture_total += bytes;
 
-    if (_capture_size >= DLOG_FLUSH_THRESHOLD)
+    if (_capture_size >= _DLogThreshold())
         _capture_pending = 1;
 }
 
@@ -184,6 +190,8 @@ static int _DLogFlushBuffered(int force)
         return 0;
 
     bytes = _capture_size;
+    if (_capture_menu_only && bytes > DLOG_DEVICE_BLOCK)
+        bytes = DLOG_DEVICE_BLOCK;
     _capture_in_io = 1;
     BgmIOBegin();
 
@@ -194,7 +202,7 @@ static int _DLogFlushBuffered(int force)
        without duplicating the prefix that already reached disk. */
     if (wrote > 0)
     {
-        unsigned int remain = bytes - (unsigned int)wrote;
+        unsigned int remain = _capture_size - (unsigned int)wrote;
         if (remain)
             memmove(_capture_buf, _capture_buf + wrote, remain);
         _capture_size = remain;
@@ -203,7 +211,7 @@ static int _DLogFlushBuffered(int force)
     if (wrote == bytes)
     {
         _capture_flushes++;
-        _capture_pending = _capture_size >= DLOG_FLUSH_THRESHOLD ? 1 : 0;
+        _capture_pending = _capture_size >= _DLogThreshold() ? 1 : 0;
         /* setvbuf(_IONBF) makes fwrite the real transaction. fflush is still
            used as an explicit commit point, but a flush error must not cause
            us to replay an already-written block and duplicate log records. */
@@ -250,12 +258,6 @@ void DLog(const char *fmt, ...)
     int n;
     char _dlog_buf[512];
 
-    if (!_sio_inited)
-    {
-        sio_init(38400, 0, 0, 0, 0);
-        _sio_inited = 1;
-    }
-
     va_start(ap, fmt);
     /* Leave one byte for a forced newline and one for the terminator. */
     n = vsnprintf(_dlog_buf, sizeof(_dlog_buf) - 1, fmt, ap);
@@ -272,7 +274,17 @@ void DLog(const char *fmt, ...)
 
 #if SNDBG_LOG
     _DLogCaptureAppend(_dlog_buf, (unsigned int)n);
+    /* The physical capture already owns this record. Serial output can
+       busy-wait on the EE, especially in bursts at 38400 baud. Keep SIO
+       unchanged on HostFS and when file capture is not active. */
+    if (_capture_enabled && _capture_menu_only)
+        return;
 #endif
+    if (!_sio_inited)
+    {
+        sio_init(38400, 0, 0, 0, 0);
+        _sio_inited = 1;
+    }
     sio_putsn(_dlog_buf);
 }
 
@@ -305,6 +317,15 @@ int DLogCaptureIsEnabled(void)
 {
 #if SNDBG_LOG
     return _capture_enabled;
+#else
+    return 0;
+#endif
+}
+
+int DLogCaptureIsMenuBuffered(void)
+{
+#if SNDBG_LOG
+    return _capture_enabled && _capture_menu_only;
 #else
     return 0;
 #endif
@@ -359,6 +380,7 @@ int DLogCaptureStart(void)
        staging. Each pump's fwrite is therefore the storage transaction. */
     (void)setvbuf(_capture_fp, NULL, _IONBF, 0);
 
+    _capture_menu_only = !_DLogStartsWith(_capture_boot_dir, "host:");
     _capture_size = 0;
     _capture_dropped = 0;
     _capture_flushes = 0;
@@ -368,14 +390,15 @@ int DLogCaptureStart(void)
     _capture_io_error = 0;
     _capture_enabled = 1;
 
-    /* A tiny header is written immediately so a crash before the first 64 KiB
-       still leaves evidence that file logging was enabled. */
+    /* Write a header immediately, while the user enables capture in the
+       menu, so even an unsaved session records its origin and policy. */
     _capture_in_io = 1;
     BgmIOBegin();
     if (fprintf(_capture_fp,
-                "[snes-file-log] streaming=1 block=%u staging=%u path=%s\n",
-                (unsigned int)DLOG_FLUSH_THRESHOLD,
-                (unsigned int)DLOG_STAGING_BYTES,
+                "[snes-file-log] streaming=%u block=%u staging=%u mode=%s path=%s\n",
+                (unsigned int)!_capture_menu_only,
+                _DLogThreshold(), (unsigned int)DLOG_STAGING_BYTES,
+                _capture_menu_only ? "menu-buffered" : "host-streaming",
                 _capture_log_path) < 0 ||
         fflush(_capture_fp) != 0)
     {
@@ -389,8 +412,9 @@ int DLogCaptureStart(void)
     BgmIOEnd();
     _capture_in_io = 0;
 
-    DLog("[snes-file-log] capture started path=%s block=%u",
-         _capture_log_path, (unsigned int)DLOG_FLUSH_THRESHOLD);
+    DLog("[snes-file-log] capture started path=%s block=%u mode=%s",
+         _capture_log_path, _DLogThreshold(),
+         _capture_menu_only ? "menu-buffered" : "host-streaming");
 
     return 0;
 #else
@@ -398,12 +422,18 @@ int DLogCaptureStart(void)
 #endif
 }
 
-void DLogCapturePump(void)
+void DLogCapturePump(int menuActive)
 {
 #if SNDBG_LOG
     if (!_capture_enabled || _capture_io_error || !_capture_pending)
         return;
+    /* A blocking IOP filesystem call must never be initiated by the
+       gameplay frame loop on physical storage (USB/MX4SIO/MMCE/HDD). */
+    if (_capture_menu_only && !menuActive)
+        return;
     (void)_DLogFlushBuffered(0);
+#else
+    (void)menuActive;
 #endif
 }
 
@@ -426,8 +456,15 @@ int DLogCaptureStopAndSave(char *outPath, int outPathBytes)
 
     /* Retry once even after an earlier streaming error, then close. */
     _capture_io_error = 0;
-    if (_DLogFlushBuffered(1) < 0)
-        result = -5;
+    while (_capture_fp && _capture_size)
+    {
+        const unsigned int before = _capture_size;
+        if (_DLogFlushBuffered(1) < 0 || _capture_size >= before)
+        {
+            result = -5;
+            break;
+        }
+    }
 
     _capture_enabled = 0;
     _capture_pending = 0;

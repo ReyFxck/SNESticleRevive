@@ -1,11 +1,10 @@
 /*
  * Runtime diagnostic capture for real PS2 hardware.
  *
- * DLog() always keeps its historical EE-SIO output. Diagnostic builds
- * (SNES_DIAGNOSTICS > 0 -> SNDBG_LOG=1) can additionally stream the same
- * records to emulog.txt beside the running ELF. The hot DLog() path never
- * performs filesystem I/O: it only appends to an EE-RAM staging buffer.
- * MainLoopProcess() flushes that buffer in large blocks between iterations.
+ * Diagnostic builds can capture records to emulog.txt beside the ELF.
+ * DLog() never performs filesystem I/O. Physical capture appends to RAM
+ * without duplicate synchronous SIO; HostFS and capture-off keep SIO.
+ * MainLoopProcess() allows physical writes only with the menu active.
  */
 #ifndef _AUDIO_LOG_H
 #define _AUDIO_LOG_H
@@ -28,16 +27,17 @@ void DLogCaptureSetBootPath(const char *bootPath, const char *bootDir);
 int          DLogCaptureDestinationIsAllowed(void);
 int          DLogCaptureGetPath(char *outPath, int outPathBytes);
 int          DLogCaptureIsEnabled(void);
+int          DLogCaptureIsMenuBuffered(void);
 unsigned int DLogCaptureBytes(void);
 unsigned int DLogCaptureDroppedBytes(void);
 unsigned int DLogCaptureFlushCount(void);
 
 /* Start truncates/opens <ELF-dir>/emulog.txt. Pump performs at most one
- * buffered block write and is intended to be called outside frame timing.
- * Stop forces the final partial block and closes the file.
+ * block write; physical storage requires menuActive. Stop writes all
+ * remaining chunks and closes the file (explicit menu action or exit).
  */
 int          DLogCaptureStart(void);
-void         DLogCapturePump(void);
+void         DLogCapturePump(int menuActive);
 int          DLogCaptureStopAndSave(char *outPath, int outPathBytes);
 
 #ifdef __cplusplus

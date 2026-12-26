@@ -731,10 +731,9 @@ Bool MainLoopProcess()
     #endif
 
 #if SNDBG_LOG
-    /* File logging is intentionally pumped after frame/profiler accounting.
-       DLog() itself only appends to RAM; this is the single gameplay-time
-       storage write point, in blocks of at least 64 KiB. */
-    DLogCapturePump();
+    /* Never issue physical file writes in gameplay. Menus can drain the
+       diagnostic RAM buffer; HostFS retains the emulator-lab streaming path. */
+    DLogCapturePump(_bMenu ? 1 : 0);
 #endif
 
     return MainLoopGetSystemAction() == MAINLOOP_SYSTEM_NONE ? TRUE : FALSE;

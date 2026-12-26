@@ -262,6 +262,9 @@ jobs:
       - name: Verify GS presentation and blank-span packets
         run: bash tools/videotest/test_screen_blit.sh
 
+      - name: Verify bounded diagnostic file capture and HostFS streaming
+        run: bash tools/diagtest/test_capture.sh
+
       - name: Verify PPU hot-path equivalence
         run: bash tools/pputest/test_hotpath.sh
 
