@@ -34,6 +34,7 @@
 #endif
 
 #if SNESTICLE_ROMLAB
+extern void SnesRomLabTraceCpuSlice(SNCpuT *pCpu);
 extern void SnesRomLabTraceCpuOpcode(SNCpuT *pCpu, Uint32 uPC,
 	Uint8 uOpcode);
 extern void SnesRomLabUnimplementedCpuOpcode(SNCpuT *pCpu, Uint32 uPC,
@@ -1042,6 +1043,9 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 	}
 #endif
 
+#if SNESTICLE_ROMLAB
+    SnesRomLabTraceCpuSlice(pCpu);
+#endif
 	// registerize registers
 	rPC			= pCpu->Regs.rPC;
 

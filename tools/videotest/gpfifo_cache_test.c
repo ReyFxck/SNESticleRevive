@@ -64,6 +64,15 @@ int main(void)
     inline_regs(3); GPFifoFlush();
     assert(kicks==6 && range==3 && full==3);
     assert(drains==8 && syncs==6 && invalid==6);
+    // PPU End now resumes with an empty list: the frontend queue owns
+    // the draw-state restore. A subsequent flush must only drain gsKit.
+    inline_regs(5); GPFifoPause();
+    GSListBegin(privateList,12,NULL); GSDmaCntOpen(); inline_regs(1);
+    GSDmaCntClose(); GSDmaEnd(); GSListEnd();
+    GPFifoResume();
+    const unsigned k=kicks, r=range, f=full, v=invalid, d=drains, s=syncs;
+    GPFifoFlush();
+    assert(kicks==k && range==r && full==f && invalid==v && drains==d+1 && syncs==s);
     puts("GIF FIFO cache policy: empty / inline range / REF / NEXT / raw / builder handoff PASS");
     return 0;
 }

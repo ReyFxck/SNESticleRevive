@@ -63,10 +63,10 @@ def hook(cpu,address,size,data):
 uc.hook_add(UC_HOOK_CODE,hook)
 banks=b''.join(struct.pack('<IIIBBBB',BASE,0,0,8,255,0,0) for _ in range(SIZE//8192))
 rng=random.Random(713);zero=bytes(SIZE)
-def check(op,mode=0,p=0x34,dp=0x100,pc=0x018000,cycles=1,core="SNCPUExecute_ASM_Plain",traps=False,operand=0x34,program=None,extra=None,stack=0x1ff,acc=0x1234,index=0x17,trap_timing=False,abort_traps=False):
+def check(op,mode=0,p=0x34,dp=0x100,pc=0x018000,cycles=1,core="SNCPUExecute_ASM_Plain",traps=False,operand=0x34,program=None,extra=None,stack=0x1ff,acc=0x1234,index=0x17,trap_timing=False,abort_traps=False,yindex=0x21):
  global trace,trap_events,abort_writes
  abort_writes=abort_traps
- state=bytearray(60);a=acc;x=index;y=0x21;s=stack
+ state=bytearray(60);a=acc;x=index;y=yindex;s=stack
  struct.pack_into('<HHHHBBHII',state,0,a,x,y,s,p,mode,dp,pc,0x020000)
  struct.pack_into('<iIIII',state,20,cycles,100,100,100,100);state[49]=1;state[52]=0x75;struct.pack_into('<I',state,56,1000)
  uc.mem_write(BASE,zero);ctypes.memset(mem,0,SIZE)
@@ -218,6 +218,25 @@ if __name__=='__main__':
    result=check(0x8d,p=0x04,traps=True,core=core,cycles=budget,
                 trap_timing=True,abort_traps=True);n+=1
    if result:fails.append(result);print(json.dumps({'case':'abort-word-trap','core':core,**result}),flush=True)
+ # Native plain entry: trapped opcode fetches, transitions between mapped
+ # and trapped pages (bus-dependent callbacks), and zero/negative budgets.
+ for pc,program in [(0x002000,b'\x9f\x00\x00\x00'),
+                    (0x001fff,b'\xea\x00\x00\x00'),
+                    (0x003fff,b'\x9f\xea\xea\xea')]:
+  for budget in [-1,0,1,14,25,40]:
+   result=check(program[0],pc=pc,cycles=budget,program=program,traps=True,trap_timing=True);n+=1
+   if result:fails.append(result);print(json.dumps({'case':'plain-entry-trap',**result}),flush=True)
+ # Index wrap, sign, zero and preservation of other flags in both widths.
+ for op in [0x88,0xca,0xc8,0xe8]:
+  for e,p in [(0,0x05),(0,0x35),(1,0x35)]:
+   for index in [0,1,0x7f,0x80,0xff,0x7fff,0x8000,0xffff]:
+    result=check(op,mode=e,p=p,index=index if op in [0xca,0xe8] else 0x17,
+                 yindex=index if op in [0x88,0xc8] else 0x21);n+=1
+    if result:fails.append(result);print(json.dumps({'case':'plain-index-wrap',**result}),flush=True)
+ for pc in [0x018000,0x019fff,0x01ffff]:
+  result=check(0xea,pc=pc,cycles=1);n+=1
+  if result:fails.append(result);print(json.dumps({'case':'plain-entry-count',**result}),flush=True)
+  print('plain mapped one NOP',hex(pc),'Unicorn instruction trace',len(trace),flush=True)
  # Gilyon CPU regressions: (dp,X), RTL and indexed-indirect JSR.
  # Use deliberately different bytes at the wrapped and nonwrapped pointers.
  for core in ['SNCPUExecute_ASM_Plain','SNCPUExecute_ASM']:

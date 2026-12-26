@@ -2741,9 +2741,18 @@ SNCPU_ASM_EXECUTE:
 
         // setup PC
 		lwu		R_PC, SNCPU_rPC
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+        /* The architectural PC is already normalized on entry. Skip the
+           invalid-cursor probe and operand-fetch round trip. */
+        blez    R_Cycles,_SNCPUExecute_DoneNoRewind
+        sw      zr,SP_PCBank
+        b       _SNCPU_ExecuteMapPC
+        srl     t0,R_PC,SNCPU_BANK_SHIFT
+#else
 		sw		zr,SP_PCBank
         move	R_PCCycles,zr
 		lui		R_PCCount,0xC000							// invalidate PCCount
+#endif
 
 #if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
         /* SA-1 often enters for only one or two instructions. Map the
@@ -2779,6 +2788,9 @@ _SNCPUExecute_Loop:
 		lwu		t1,SP_PCBank
 		subu	R_Addr,R_PC,t1
 #endif
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+_SNCPU_ExecuteMappedOpcode:
+#endif
 		lbu		R_Data,0(R_PC)
 
 		blez	R_Cycles, _SNCPUExecute_Done
@@ -2813,8 +2825,34 @@ _SNCPUExecute_Loop:
 _SNCPU_ExecuteFetchUpdate:
         blez R_Cycles,_SNCPUExecute_DoneNoRewind
         nop
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+        /* Normalize only at a page crossing or an invalidated cursor.
+           PB must not change at the $ffff -> $0000 boundary. */
+        lwu     t0,SP_PCBank
+        subu    R_PC,R_PC,t0
+        sh      R_PC,SNCPU_rPC
+        lwu     R_PC,SNCPU_rPC
+        srl     t0,R_PC,SNCPU_BANK_SHIFT
+_SNCPU_ExecuteMapPC:
+        sll     t0,t0,4
+        addu    t0,t0,R_pCpu
+        lw      t1,SNCPU_pMem(t0)
+        lbu     R_PCCycles,SNCPU_uBankCycle(t0)
+        beq     t1,zr,_SNCPU_ExecuteFetchTrapped
+        sw      t1,SP_PCBank
+        andi    R_PCCount,R_PC,SNCPU_BANK_MASK
+        xori    R_PCCount,R_PCCount,SNCPU_BANK_MASK
+        addu    R_PC,R_PC,t1
+        j       _SNCPU_ExecuteMappedOpcode
+        addiu   R_PCCount,R_PCCount,-1
+_SNCPU_ExecuteFetchTrapped:
+        /* Preserve the original observable read callback and its clocks. */
+        jal     _SNCPU_Fetch8Trap
+        nop
+#else
         jal _SNCPU_Fetch8Update
         nop
+#endif
 
 		sll		t0, R_Data, 2							// R_Data = opcode * 4
         addu	t0, t0, R_pOpTable  					// t0 = OpTable + opcode * 4

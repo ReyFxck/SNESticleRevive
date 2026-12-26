@@ -50,10 +50,14 @@ static size_t gRingCount = 0;
 static uint64_t *gPCCounts = nullptr;
 static uint64_t gOpCounts[256] = {};
 static uint8_t *gPCOps = nullptr;
+static uint64_t gMappedSlices = 0, gTrappedSlices = 0, gEmptySlices = 0;
 
 static void ReportCPUProfile()
 {
     if (!gPCCounts) return;
+    fprintf(stderr, "cpu-profile slices mapped=%llu trapped=%llu empty=%llu\n",
+            (unsigned long long)gMappedSlices, (unsigned long long)gTrappedSlices,
+            (unsigned long long)gEmptySlices);
     std::vector<std::pair<uint64_t, uint32_t>> rows;
     for (uint32_t pc = 0; pc < 0x1000000; ++pc)
         if (gPCCounts[pc]) rows.emplace_back(gPCCounts[pc], pc);
@@ -101,6 +105,15 @@ static void TraceCpuOpcode(SNCpu_t *cpu, Uint32 pc, Uint8 opcode, bool dispatche
         ++gFrame.Sa1Instructions;
         Push(pc & 0xFFFFFFu, opcode, EVENT_SA1);
     }
+}
+
+extern "C" void SnesRomLabTraceCpuSlice(SNCpu_t *cpu)
+{
+    if (!gPCCounts || cpu != gMainCpu) return;
+    if (cpu->Cycles <= 0) ++gEmptySlices;
+    else if (cpu->Bank[(cpu->Regs.rPC & 0xffffffu) >> SNCPU_BANK_SHIFT].pMem)
+        ++gMappedSlices;
+    else ++gTrappedSlices;
 }
 
 extern "C" void SnesRomLabTraceCpuOpcode(SNCpu_t *cpu, Uint32 pc, Uint8 opcode)

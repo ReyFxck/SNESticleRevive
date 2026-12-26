@@ -525,11 +525,10 @@ void GSK_ResetFrame(int opaqueScreen)
        XYOFFSET_1 must be restored here because the SNES per-scanline
        blender (snppublend_gs.cpp) overwrites it on every Exec() call
        with a line-specific value (0x8000, 0x8000 - iLine*16).  The
-       blender's End() restores it through the GPFifo chain, but that
-       chain is dispatched *after* gsKit's queue has already drained
-       (see GPFifoPause → GSK_DrainAndWait ordering).  Any gsKit
-       textured prim queued between End() and GPFifoFlush therefore
-       draws with the blender's stale XYOFFSET, which shifts the
+       old End() restore through GPFifo reached GIF only *after*
+       gsKit's queue drained (see GPFifoPause → GSK_DrainAndWait).
+       The redundant raw restore is now omitted; without this reset,
+       textured prims would draw with stale XYOFFSET, which shifts the
        sprite hundreds of pixels off-screen — the visible symptom is a
        permanently frozen menu image because the game output never
        lands inside the visible framebuffer area.

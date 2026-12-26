@@ -316,12 +316,10 @@ void SNPPUBlendGS::End()
 
     GPFifoResume();
 
-    GSGifTagOpenAD();
-    // reset frame register
-	GSGifRegAD(GS_REG_FRAME_1, GS_GetFrameReg());
-	GSGifRegAD(GS_REG_XYOFFSET_1, GS_GetOffsetReg());
-    GSGifRegAD(GS_REG_SCISSOR_1, GS_GetScissorReg());
-    GSGifTagCloseAD();
+    /* MainLoopRender restores FRAME/XYOFFSET/SCISSOR in GSK_ResetFrame
+       before queuing any frontend draw. The old raw restore reached GIF
+       only AFTER that queue, adding an unnecessary DMA and cache flush.
+       Keep the builder handoff, raw DMA wait and texture invalidate. */
 
     /* The blender has just uploaded final pixels into _OutTex via raw GIF
        DMA (BITBLTBUF.DBP = uOutAddr). The next gsKit textured prim that

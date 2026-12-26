@@ -289,85 +289,141 @@ SNCPU_OP(0x4ba)
 	// DEX_x0
 SNCPU_OP(0x0ca)
 SNCPU_OP(0x2ca)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_X,R_X,-1
+	andi R_X,R_X,0xFFFF
+	sll R_fZ,R_X,0
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_X16(R_t1)
 	SNCPU_SUBI(R_t1,1)
 	SNCPU_SET_X16(R_t1)
 	SNCPU_SETFLAG_Z16(R_t1)
 	SNCPU_SETFLAG_N16(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// DEX_x1
 SNCPU_OP(0x1ca)
 SNCPU_OP(0x3ca)
 SNCPU_OP(0x4ca)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_X,R_X,-1
+	andi R_X,R_X,0xFF
+	sll R_fZ,R_X,8
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_X8(R_t1)
 	SNCPU_SUBI(R_t1,1)
 	SNCPU_SET_X8(R_t1)
 	SNCPU_SETFLAG_Z8(R_t1)
 	SNCPU_SETFLAG_N8(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// DEY_x0
 SNCPU_OP(0x088)
 SNCPU_OP(0x288)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_Y,R_Y,-1
+	andi R_Y,R_Y,0xFFFF
+	sll R_fZ,R_Y,0
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_Y16(R_t1)
 	SNCPU_SUBI(R_t1,1)
 	SNCPU_SET_Y16(R_t1)
 	SNCPU_SETFLAG_Z16(R_t1)
 	SNCPU_SETFLAG_N16(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// DEY_x1
 SNCPU_OP(0x188)
 SNCPU_OP(0x388)
 SNCPU_OP(0x488)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_Y,R_Y,-1
+	andi R_Y,R_Y,0xFF
+	sll R_fZ,R_Y,8
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_Y8(R_t1)
 	SNCPU_SUBI(R_t1,1)
 	SNCPU_SET_Y8(R_t1)
 	SNCPU_SETFLAG_Z8(R_t1)
 	SNCPU_SETFLAG_N8(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// INX_x0
 SNCPU_OP(0x0e8)
 SNCPU_OP(0x2e8)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_X,R_X,1
+	andi R_X,R_X,0xFFFF
+	sll R_fZ,R_X,0
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_X16(R_t1)
 	SNCPU_ADDI(R_t1,1)
 	SNCPU_SET_X16(R_t1)
 	SNCPU_SETFLAG_Z16(R_t1)
 	SNCPU_SETFLAG_N16(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// INX_x1
 SNCPU_OP(0x1e8)
 SNCPU_OP(0x3e8)
 SNCPU_OP(0x4e8)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_X,R_X,1
+	andi R_X,R_X,0xFF
+	sll R_fZ,R_X,8
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_X8(R_t1)
 	SNCPU_ADDI(R_t1,1)
 	SNCPU_SET_X8(R_t1)
 	SNCPU_SETFLAG_Z8(R_t1)
 	SNCPU_SETFLAG_N8(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// INY_x0
 SNCPU_OP(0x0c8)
 SNCPU_OP(0x2c8)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_Y,R_Y,1
+	andi R_Y,R_Y,0xFFFF
+	sll R_fZ,R_Y,0
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_Y16(R_t1)
 	SNCPU_ADDI(R_t1,1)
 	SNCPU_SET_Y16(R_t1)
 	SNCPU_SETFLAG_Z16(R_t1)
 	SNCPU_SETFLAG_N16(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// INY_x1
 SNCPU_OP(0x1c8)
 SNCPU_OP(0x3c8)
 SNCPU_OP(0x4c8)
+#if defined(SNCPU_ASM_VARIANT_PLAIN)
+	addiu R_Y,R_Y,1
+	andi R_Y,R_Y,0xFF
+	sll R_fZ,R_Y,8
+	move R_fN,R_fZ
+#else
 	SNCPU_GET_Y8(R_t1)
 	SNCPU_ADDI(R_t1,1)
 	SNCPU_SET_Y8(R_t1)
 	SNCPU_SETFLAG_Z8(R_t1)
 	SNCPU_SETFLAG_N8(R_t1)
+#endif
 	SNCPU_ENDOP(1)
 
 	// addr_dp_ix_indirect_read_ADC_m0
