@@ -579,8 +579,34 @@ Bool MainLoopProcess()
         vr.Session = g_DbgSessionId;
         vr.HostHz = g_DbgHostRefreshHz;
     }
+    /* One settings fingerprint per session/change, not another periodic
+       report. Real PS2 vs emulator comparisons need the same presentation
+       mode and overlays as well as the same ROM and build. */
+    struct VideoSettingsT {
+        int session, hz, mode, standard, filter, scanlines, wide, overscan;
+        int offsetX, offsetY, frameskip, hud;
+    };
+    static VideoSettingsT previousVideo;
+    static Bool videoKnown;
+    if (!bSnesDisplay) videoKnown = FALSE;
     if (bSnesDisplay)
     {
+        const VideoSettingsT currentVideo = {
+            (int)g_DbgSessionId, GSK_GetRefreshHz(), GSK_GetActiveVideoMode(),
+            g_GskTvStandard, g_GskTextureFilter, g_GskScanlines,
+            g_GskWidescreen, g_GskOverscan, g_GskDispOffX, g_GskDispOffY,
+            MainLoopSafeFrameskipIsEnabled(), MainLoopFPSGetMode()
+        };
+        if (!videoKnown || memcmp(&previousVideo, &currentVideo, sizeof(currentVideo)))
+        {
+            previousVideo = currentVideo;
+            videoKnown = TRUE;
+            DLog("[ps2-video-settings] session=%d hz=%d mode=%d standard=%d filter=%d scanlines=%d wide=%d overscan=%d offset=%d/%d frameskip=%d hud=%d",
+                currentVideo.session, currentVideo.hz, currentVideo.mode,
+                currentVideo.standard, currentVideo.filter, currentVideo.scanlines,
+                currentVideo.wide, currentVideo.overscan, currentVideo.offsetX,
+                currentVideo.offsetY, currentVideo.frameskip, currentVideo.hud);
+        }
         if (vr.HavePrev)
         {
             const Uint32 before = _MainLoop_DiagVRBefore - vr.PrevAfter;

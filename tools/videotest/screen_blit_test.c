@@ -113,6 +113,75 @@ static void test_snes_carrier(void)
            SNES_CARRIER_WIDTH,SNES_CARRIER_PSM,count);
 }
 
+static int intersectionArea(RasterRect a, RasterRect b)
+{
+    int x0 = a.x0 > b.x0 ? a.x0 : b.x0;
+    int y0 = a.y0 > b.y0 ? a.y0 : b.y0;
+    int x1 = a.x1 < b.x1 ? a.x1 : b.x1;
+    int y1 = a.y1 < b.y1 ? a.y1 : b.y1;
+    return x1 > x0 && y1 > y0 ? (x1-x0)*(y1-y0) : 0;
+}
+
+static void checkClearComplement(ScreenBlitRect game, int w, int h)
+{
+    RasterRect border[4], full = {0, 0, w, h};
+    RasterRect sprite = {game.x, game.y, game.x+game.width, game.y+game.height};
+    unsigned n = ScreenBlitClearRects(&game, w, h, border);
+    assert(n <= 4);
+    int cleared = 0;
+    u64 packet[21] = {0};
+    unsigned regs = ScreenClearRegisterCount(n);
+    packet[regs*2] = 0xabcdef;
+    ScreenClearRegisters(packet,border,n,0x8000,0x8000);
+    assert(packet[regs*2] == 0xabcdef);
+    if (n)
+    {
+        assert(packet[1] == GS_REG_PRIM && (packet[0] & 0x57) == 6);
+        assert(packet[3] == GS_REG_RGBAQ && (packet[2] & 0xffffffffu) == 0);
+    }
+    for (unsigned i=0; i<n; ++i)
+    {
+        RasterRect b = border[i];
+        int area = (b.x1-b.x0)*(b.y1-b.y0);
+        assert(area > 0 && intersectionArea(b,full) == area);
+        assert(intersectionArea(b,sprite) == 0);
+        for (unsigned j=0; j<i; ++j)
+            assert(intersectionArea(b,border[j]) == 0);
+        assert(packet[5+4*i] == GS_REG_XYZ2 && packet[7+4*i] == GS_REG_XYZ2);
+        assert((packet[4+4*i] & 65535) == (unsigned)(0x8000+b.x0*16));
+        assert(((packet[4+4*i]>>16) & 65535) == (unsigned)(0x8000+b.y0*16));
+        assert((packet[6+4*i] & 65535) == (unsigned)(0x8000+b.x1*16));
+        assert(((packet[6+4*i]>>16) & 65535) == (unsigned)(0x8000+b.y1*16));
+        cleared += area;
+    }
+    assert(cleared + intersectionArea(sprite,full) == w*h);
+}
+
+static void test_clear_complement(void)
+{
+    unsigned count=0;
+    const unsigned widths[]={256,640}, heights[]={240,480}, lines[]={224,239,240};
+    for (unsigned mode=0; mode<2; ++mode)
+    for (unsigned n=0; n<3; ++n)
+    for (int overscan=0; overscan<=100; overscan+=10)
+    for (int wide=0; wide<=1; ++wide)
+    for (int x=-64; x<=64; x+=8)
+    for (int y=-64; y<=64; y+=8) {
+        GameViewport v=DisplayGameViewport(widths[mode], heights[mode],
+            overscan,wide,x,y,4,4,mode);
+        ScreenBlitRect r=ScreenBlitGeometryViewport(v.x,v.y,v.width,v.height,256,0,lines[n]);
+        checkClearComplement(r,widths[mode],heights[mode]);
+        ++count;
+    }
+    ScreenBlitRect outside={-500,-400,10,20,0,0,0,0};
+    checkClearComplement(outside,640,480);
+    ScreenBlitRect standard=ScreenBlitGeometry(640,480,256,1,224);
+    RasterRect exact[4];
+    assert(ScreenBlitClearRects(&standard,640,480,exact)==2);
+    assert(exact[0].y1==16 && exact[1].y0==464);
+    printf("Opaque gameplay clear: %u viewport cases PASS, 307200 -> 20480 clear pixels (480i, 224 lines)\n",count+1);
+}
+
 static void test_game_viewport(void)
 {
     const GameViewport normal = DisplayGameViewport(640,480,0,0,0,0,4,4,1);
@@ -147,6 +216,7 @@ int main(void)
 {
     test_snes_carrier();
     test_game_viewport();
+    test_clear_complement();
     test_black_spans();
     unsigned parityCases = 0;
     for (int start=30; start<=90; ++start)

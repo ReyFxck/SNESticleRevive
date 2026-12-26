@@ -28,6 +28,8 @@ Uint128 *GSListGetUncachedPtr();
 Uint128 *GSListGetStart();
 Int32 GSListGetSize();
 Int32 GSListGetSpace();
+/* True if a DMA tag references data outside the list or raw words were exposed. */
+Bool GSListHasExternalDma(void);
 
 void GSDmaCntOpen();
 void GSDmaCntClose();

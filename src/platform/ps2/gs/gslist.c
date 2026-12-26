@@ -24,6 +24,7 @@ typedef struct
     Uint64    *pGifData;    // pointer to 64-bit gifdata stream
 
     GSListFlushFuncT pFlushFunc;
+    Bool bExternalDma;  // unknown or externally referenced DMA payload
 } GSListT;
 
 static GSListT _GSList_List;
@@ -63,6 +64,7 @@ void GSListBegin(Uint128 *pMem, Uint32 nQwords, GSListFlushFuncT pFlushFunc)
     pList->pBegin       = pMem;
     pList->pEnd         = pMem + nQwords;
     pList->pFlushFunc   = pFlushFunc;
+    pList->bExternalDma = FALSE;
 
 	pList->pDmaCnt  	= NULL;
 	pList->pGifTag  	= NULL;
@@ -98,6 +100,7 @@ Uint128 *GSListGetPtr()
 Uint128 *GSListGetUncachedPtr()
 {
     GSListT *pList = &_GSList_List;
+    pList->bExternalDma = TRUE; // external pointer can rewrite a chain tag
     return (Uint128 *)PS2MEM_UNCACHED(pList->pPtr);
 }
 
@@ -111,6 +114,7 @@ void GSListSetPtr(Uint128 *pPtr)
 {
     GSListT *pList = &_GSList_List;
     GSAssert(pPtr < pList->pEnd);
+    pList->bExternalDma = TRUE; // caller emitted raw words
     pList->pPtr = pPtr;
 }
 
@@ -124,6 +128,11 @@ Int32 GSListGetSize()
 {
     GSListT *pList = &_GSList_List;
     return (Int32)(pList->pPtr - pList->pBegin);
+}
+
+Bool GSListHasExternalDma(void)
+{
+    return _GSList_List.bExternalDma;
 }
 
 void GSDmaCntOpen()
@@ -170,6 +179,7 @@ void GSDmaRef(Uint128 *pRefAddr, Uint32 nQwords)
     DmaTagT *pTag;
 
     GSAssert(!pList->pDmaCnt);
+    pList->bExternalDma = TRUE;
 
     pTag = (DmaTagT *)pList->pPtr++;
 
@@ -187,6 +197,7 @@ void GSDmaNext(Uint128 *pNext)
     DmaTagT *pTag;
 
     GSAssert(!pList->pDmaCnt);
+    pList->bExternalDma = TRUE;
 
     pTag = (DmaTagT *)pList->pPtr++;
     pTag->addr   = (Uint32)pNext;

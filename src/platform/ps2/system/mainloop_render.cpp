@@ -453,27 +453,14 @@ void MainLoopRender()
     if (!_bMenu && !_MainLoop_BlackScreen && snesCarrier)
         GSK_RasterReport(firstLine, lines);
 #endif
-    GSK_ResetFrame();
+    GSK_ResetFrame(!_bMenu && !_MainLoop_BlackScreen && _pSystem);
 
     // render frame
     GPPrimDisableZBuf();
 
-    /* Per-frame full-screen clear to black.
-     *
-     * MainLoopRender historically NEVER cleared the framebuffer: it
-     * relied on the full-screen _OutTex blit below to repaint every
-     * pixel.  But that blit is (a) skipped entirely when
-     * _MainLoop_BlackScreen is set (boot log + menus) and (b) even when
-     * drawn it starts at dy=8, so the top rows are never touched.  With
-     * DoubleBuffering=ON each draw goes to the alternate buffer, so any
-     * row we don't repaint shows stale content from two frames ago --
-     * which appears as a fixed-position horizontal "faixa"/stripe
-     * through the text (worst in the log and menus, where nothing
-     * covers the background).  Clearing to black first costs a single
-     * sprite and removes the band entirely.  GSK_ResetFrame now clears
-     * the complete PHYSICAL framebuffer, including any overscan borders.
-     * Keep the Poly state reset here, but do not queue a duplicate
-     * logical-canvas clear. */
+    /* ResetFrame clears menus/black screens. For opaque gameplay the
+       final blit clears only the uncovered physical borders instead,
+       including stale pixels from overlays in either draw buffer. */
     PolyTexture(NULL);
     PolyBlend(FALSE);
     PolyColor4f(0.0f, 0.0f, 0.0f, 1.0f);

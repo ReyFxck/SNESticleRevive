@@ -5,6 +5,7 @@
  */
 
 #include <stdio.h>
+#include <stdint.h>
 
 #include <tamtypes.h>
 #include <kernel.h>
@@ -54,17 +55,44 @@ void GPFifoPause(void)
     /* Make sure gsKit isn't mid-transfer on the GIF channel. */
     GSK_DrainAndWait();
 
+    /* Resume always opens one CNT tag. An otherwise empty list has
+       no GS side effects and needs neither a DMA kick nor cache traffic.
+       End the builder anyway: the PPU temporarily uses its own lists. */
+    const Bool external = GSListHasExternalDma();
+    if (!external && GSListGetSize() == 1)
+    {
+        GSDmaCntClose();
+        GSListEnd();
+        return;
+    }
+
     /* close current dma cnt */
     GSDmaCntClose();
 
     /* add end tag */
     GSDmaEnd();
 
-    /* end list */
+    /* Retain the actual used extent before ending the builder. */
+    Uint128 *start = GSListGetStart();
+    Uint128 *end = GSListGetPtr();
     GSListEnd();
 
-    /* flush cache */
-    FlushCache(0);
+    /* Normal render BEGIN/END lists carry only a handful of inline
+       GS register writes. Write back their exact range instead of
+       requesting a whole EE data-cache flush twice per frame.
+       REF/NEXT/raw lists may reference other cached RAM; keep their
+       historical full-cache fallback. */
+    if (external)
+        FlushCache(0);
+    else
+    {
+        /* PS2SDK masks both range endpoints down to 64-byte boundaries.
+           Round the exclusive end up first so a partial last line cannot
+           be missed by an implementation that uses an exclusive end. */
+        uintptr_t lo = (uintptr_t)start & ~(uintptr_t)63u;
+        uintptr_t hi = ((uintptr_t)end + 63u) & ~(uintptr_t)63u;
+        SyncDCache((void *)lo, (void *)hi);
+    }
 
     /* wait for previous dma to finish */
     DmaSyncGIF();

@@ -494,11 +494,23 @@ static ScreenBlitRect _GskScreenRect(GSGLOBAL *gs, unsigned width, unsigned firs
     return ScreenBlitGeometryViewport(v.x, v.y, v.width, v.height, width, first, lines);
 }
 
-void GSK_ResetFrame(void)
+static int _gsk_deferred_clear;
+
+static void _GskClearFull(GSGLOBAL *gs)
+{
+    u8 previous_alpha = gs->PrimAlphaEnable;
+    gs->PrimAlphaEnable = GS_SETTING_OFF;
+    gsKit_clear(gs, 0);
+    gs->PrimAlphaEnable = previous_alpha;
+    _gsk_deferred_clear = 0;
+}
+
+void GSK_ResetFrame(int opaqueScreen)
 {
     GSGLOBAL *gs;
     u64 *p_data;
 
+    _gsk_deferred_clear = 0;
     if (!_gsk_initialised || !_pGsGlobal) {
         return;
     }
@@ -578,14 +590,12 @@ void GSK_ResetFrame(void)
     *p_data++ = GS_GetScissorReg();
     *p_data++ = GS_REG_SCISSOR_1;
 
-    /* Clear the complete PHYSICAL framebuffer, not only the transformed
-       256x240 canvas, so overscan borders never retain stale pixels. */
-    {
-        u8 previous_alpha = gs->PrimAlphaEnable;
-        gs->PrimAlphaEnable = GS_SETTING_OFF;
-        gsKit_clear(gs, 0);
-        gs->PrimAlphaEnable = previous_alpha;
-    }
+    /* The game blit is opaque (ABE=0, full FB mask). Avoid painting
+       its interior twice, but never defer for menus, black screens
+       or a test state that could discard pixels of the blit. */
+    _gsk_deferred_clear = opaqueScreen && !gs->Test->ATE && !gs->Test->DATE;
+    if (!_gsk_deferred_clear)
+        _GskClearFull(gs);
 }
 
 void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
@@ -594,21 +604,40 @@ void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
     GSGLOBAL *gs = _pGsGlobal;
     u64 *p;
     ScreenBlitRect r;
+    RasterRect clear[4];
+    unsigned clearCount = 0, clearRegs, totalRegs;
 
-    if (!_gsk_initialised || !gs || !lines || lines > 240 ||
-        firstLine > 256 - lines || (width != 256 && width != 512))
+    if (!_gsk_initialised || !gs)
         return;
+    if (!lines || lines > 240 || firstLine > 256 - lines ||
+        (width != 256 && width != 512))
+    {
+        if (_gsk_deferred_clear) _GskClearFull(gs);
+        return;
+    }
     r = _GskScreenRect(gs, width, firstLine, lines);
+    if (_gsk_deferred_clear)
+        clearCount = ScreenBlitClearRects(&r, gs->Width, gs->Height, clear);
+    clearRegs = ScreenClearRegisterCount(clearCount);
+    totalRegs = SCREEN_BLIT_REGS + clearRegs;
     /* Preserve the gsKit filter bookkeeping for subsequent UI primitives.
        TEX0/UV/XYZ are emitted directly so the exclusive UV endpoint is
        never shortened by a generic texture helper. Region clamp prevents
        filtering from mixing unused rows or the opposite texture edge. */
     gsKit_set_texfilter(gs, linear ? GS_FILTER_LINEAR : GS_FILTER_NEAREST);
-    p = (u64 *)gsKit_heap_alloc(gs, SCREEN_BLIT_REGS, SCREEN_BLIT_REGS * 16, GIF_AD);
+    p = (u64 *)gsKit_heap_alloc(gs, totalRegs, totalRegs * 16, GIF_AD);
     if (!p)
+    {
+        if (_gsk_deferred_clear) _GskClearFull(gs);
         return;
-    *p++ = GIF_TAG_AD(SCREEN_BLIT_REGS);
+    }
+    *p++ = GIF_TAG_AD(totalRegs);
     *p++ = GIF_AD;
+    /* One packet guarantees the complement and the game sprite are
+       queued together. The existing texture/filter/overlay path follows. */
+    ScreenClearRegisters(p, clear, clearCount, gs->OffsetX, gs->OffsetY);
+    p += clearRegs * 2;
+    _gsk_deferred_clear = 0;
     ScreenBlitRegisters(p, &r, gs->OffsetX, gs->OffsetY, tbp, width,
                         psm, linear, firstLine, lines, rgba);
     _gsk_invalidate_pending = 0;

@@ -126,7 +126,10 @@ void GSK_SyncFlip(void);
    the gpfifo chain, so any gsKit prim queued before gpfifo dispatch
    draws with the blender's stale offset — shifting the sprite
    hundreds of pixels off-screen (the frozen-menu symptom). */
-void GSK_ResetFrame(void);
+/* If opaqueScreen is true, defer the clear until DrawScreen so the
+   opaque game rectangle can be excluded from the clear. Menus and
+   black screens continue to clear the complete framebuffer. */
+void GSK_ResetFrame(int opaqueScreen);
 
 /* Final game/background texture: explicit fixed-point UV and independent
    game geometry. Default 480i duplicates each source row exactly twice. */

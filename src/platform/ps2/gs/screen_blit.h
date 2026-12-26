@@ -2,6 +2,7 @@
 #define SNESTICLE_SCREEN_BLIT_H
 
 #include "gs.h"
+#include "raster_rect.h"
 
 /* Pure geometry for the final GS sprite. GS raster pixel centres are at
    integer XY, while texel centres are at n+0.5. UV endpoints are exclusive
@@ -45,6 +46,38 @@ static inline ScreenBlitRect ScreenBlitGeometry(unsigned dstWidth,
     unsigned fbHeight, unsigned texWidth, unsigned firstLine, unsigned lines)
 {
     return ScreenBlitGeometryViewport(0, 0, dstWidth, fbHeight, texWidth, firstLine, lines);
+}
+
+/* Rectangles use half-open pixel bounds, exactly like the screen sprite.
+   Clear the complement every frame (including HUD/status remnants), not
+   just when the viewport changes: the framebuffer is double-buffered. */
+static inline unsigned ScreenBlitClearRects(const ScreenBlitRect *r,
+    int width, int height, RasterRect out[4])
+{
+    RasterRect game = {r->x, r->y, r->x + r->width, r->y + r->height};
+    return RasterBorders(out, width, height, game);
+}
+
+static inline unsigned ScreenClearRegisterCount(unsigned count)
+{
+    return count ? 2u + 2u * count : 0u;
+}
+
+/* Flat untextured, unblended zero-RGBA sprites, with the same integer
+   GS coordinates as the opaque blit. No register changes if no border. */
+static inline void ScreenClearRegisters(u64 *p, const RasterRect *r,
+    unsigned count, unsigned offsetX, unsigned offsetY)
+{
+    if (!count) return;
+    *p++ = GS_SET_PRIM(6, 0, 0, 0, 0, 0, 1, 0, 0); *p++ = GS_REG_PRIM;
+    *p++ = 0x3f80000000000000ULL; *p++ = GS_REG_RGBAQ;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        *p++ = GS_SET_XYZ((offsetX + r[i].x0 * 16), (offsetY + r[i].y0 * 16), 0);
+        *p++ = GS_REG_XYZ2;
+        *p++ = GS_SET_XYZ((offsetX + r[i].x1 * 16), (offsetY + r[i].y1 * 16), 0);
+        *p++ = GS_REG_XYZ2;
+    }
 }
 
 #define SCREEN_BLIT_REGS 11
