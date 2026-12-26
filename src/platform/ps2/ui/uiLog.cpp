@@ -105,13 +105,16 @@ static const struct { const char *text; Bool heading; } s_CreditLines[] = {
     { "LICENSE:", TRUE },
     { "GPL v3+ / original MIT / NOTICE", FALSE },
 };
-enum { CREDIT_ROWS=11, CREDIT_COUNT=sizeof(s_CreditLines)/sizeof(s_CreditLines[0]) };
+enum { CREDIT_ROWS=10, CREDIT_COUNT=sizeof(s_CreditLines)/sizeof(s_CreditLines[0]) };
 
 void CLogScreen::DrawCredits()
 {
     UiChromeHeader(I18nTranslate("CREDITS"), TRUE);
-    UiIconsDrawLogo(36,27,144,40);
-    UiIconsDrawMesenLogo(188,31,32);
+    // Make the primary logo a little smaller, with both full wordmarks
+    // centered below it. Keep the title and all credits on the same page.
+    UiIconsDrawLogo(67,24,122,28);
+    UiIconsDrawMesenLogo(41,55,82,27);
+    UiIconsDrawEclipseLogo(145,53,66,33);
     FontSelect(0);
     if (m_iCreditScroll < 0) m_iCreditScroll=0;
     if (m_iCreditScroll > CREDIT_COUNT-CREDIT_ROWS) m_iCreditScroll=CREDIT_COUNT-CREDIT_ROWS;
@@ -122,9 +125,9 @@ void CLogScreen::DrawCredits()
             FontColorExact4f(0,1,1,1);
         else
             FontColor4f(1,1,1,1);
-        _MenuPrintAlignCenter(128,74+i*11,line);
+        _MenuPrintAlignCenter(128,88+i*11,line);
     }
-    UiChromeScroll(m_iCreditScroll>0,m_iCreditScroll+CREDIT_ROWS<CREDIT_COUNT,242,73,184);
+    UiChromeScroll(m_iCreditScroll>0,m_iCreditScroll+CREDIT_ROWS<CREDIT_COUNT,242,87,184);
     UiChromeHint(UI_ICON_UP,UI_ICON_DOWN,22,198,I18nTranslate("Scroll"));
     UiChromeHint(UI_ICON_SQUARE,UI_ICON_COUNT,129,198,I18nTranslate("Back to log"));
 }

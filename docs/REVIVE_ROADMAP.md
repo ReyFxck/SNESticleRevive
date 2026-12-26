@@ -21,7 +21,7 @@ an unchecked implementation item from October as an absent feature today.
 | P1 | CX4 | HLE arithmetic, command bounds, header detection and versioned state reviewed; synthetic vectors and bus tests pass. Still verify real X2/X3 gameplay, sprite priority and DMA/busy timing on hardware. See [CX4 audit](CX4_AUDIT_2026-12-26.md). |
 | P2 | Other cartridge hardware | DSP-3, ST010/ST011/ST018, SPC7110 and Sufami Turbo now have host integration coverage; verify actual hardware/game behavior. Review DSP-1/2, OBC1, S-DD1, S-RTC and any remaining unsupported hardware. DSP-4 is out of scope for optimization. |
 | P2 | Peripherals | Standard pads, multitap, Mouse on both ports, Scope, Justifier, NTT and experimental Twin Tap exist; inventory edge-case/specific-game protocols and verify on target. |
-| P2 | Saves and credits | HostFS opt-in SRAM/state routing and Mesen credits artwork are implemented. Verify HostFS write/load using compatible emulator/ps2link; Eclipse Blade Studio artwork still requires an authorized asset. |
+| P2 | Saves and credits | HostFS opt-in SRAM/state routing implemented; verify HostFS write/load using compatible emulator/ps2link. Supplied Mesen and Eclipse Blade Studio wordmarks are packed into the existing IIF1 credits atlas; verify display on physical PS2. |
 | P2 | Release closure | Restore the private headless PCSX2 executable when unavailable, verify physical console with matched captures; preserve checks and incremental CI cache. No ROMs/BIOS in Git. |
 
 There is no evidence-based universal completion percentage or guarantee of

@@ -109,12 +109,15 @@ void UiIconsDraw(UiIconE eIcon, Int32 x, Int32 y, Int32 size)
     PolyTexture(NULL);
 }
 
-void UiIconsDrawLogo(Int32 x, Int32 y, Int32 width, Int32 height)
+// All credit artwork lives in the same embedded texture. Linear filtering
+// is local to logos; restore nearest filtering for button icons afterward.
+static void _UiIconsDrawArtwork(Int32 x, Int32 y, Int32 width, Int32 height,
+                                Int32 u, Int32 v, Int32 tw, Int32 th)
 {
     if (!s_UiIconsReady || width <= 0 || height <= 0) return;
     TextureSetFilter(&s_UiIconsTex, 1);
     PolyTexture(&s_UiIconsTex);
-    PolyUV(2,34,252,57);
+    PolyUV(u,v,tw,th);
     PolyColor4f(1.0f,1.0f,1.0f,1.0f);
     PolyBlend(TRUE);
     PolyRect(x,y,width,height);
@@ -122,18 +125,17 @@ void UiIconsDrawLogo(Int32 x, Int32 y, Int32 width, Int32 height)
     TextureSetFilter(&s_UiIconsTex, 0);
 }
 
-
-// MesenCE's original icon, converted offline into an unused atlas region.
-// Source and licence: assets/credits/NOTICE.md. No extra VRAM or PNG decode.
-void UiIconsDrawMesenLogo(Int32 x, Int32 y, Int32 size)
+void UiIconsDrawLogo(Int32 x, Int32 y, Int32 width, Int32 height)
 {
-    if (!s_UiIconsReady || size <= 0) return;
-    TextureSetFilter(&s_UiIconsTex, 1);
-    PolyTexture(&s_UiIconsTex);
-    PolyUV(144,0,32,32);
-    PolyColor4f(1.0f,1.0f,1.0f,1.0f);
-    PolyBlend(TRUE);
-    PolyRect(x,y,size,size);
-    PolyTexture(NULL);
-    TextureSetFilter(&s_UiIconsTex, 0);
+    _UiIconsDrawArtwork(x,y,width,height,2,34,252,57);
+}
+
+void UiIconsDrawMesenLogo(Int32 x, Int32 y, Int32 width, Int32 height)
+{
+    _UiIconsDrawArtwork(x,y,width,height,144,1,100,32);
+}
+
+void UiIconsDrawEclipseLogo(Int32 x, Int32 y, Int32 width, Int32 height)
+{
+    _UiIconsDrawArtwork(x,y,width,height,2,93,77,34);
 }

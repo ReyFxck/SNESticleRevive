@@ -26,7 +26,8 @@ typedef enum
 
 Uint32 UiIconsGetVramSize();
 Bool UiIconsInit(Uint32 uVramTBP);
-void UiIconsDrawMesenLogo(Int32 x, Int32 y, Int32 size);
+void UiIconsDrawMesenLogo(Int32 x, Int32 y, Int32 width, Int32 height);
+void UiIconsDrawEclipseLogo(Int32 x, Int32 y, Int32 width, Int32 height);
 void UiIconsDrawLogo(Int32 x, Int32 y, Int32 width, Int32 height);
 void UiIconsDraw(UiIconE eIcon, Int32 x, Int32 y, Int32 size);
 
