@@ -110,7 +110,8 @@ enum { CREDIT_ROWS=11, CREDIT_COUNT=sizeof(s_CreditLines)/sizeof(s_CreditLines[0
 void CLogScreen::DrawCredits()
 {
     UiChromeHeader(I18nTranslate("CREDITS"), TRUE);
-    UiIconsDrawLogo(46,25,164,46);
+    UiIconsDrawLogo(36,27,144,40);
+    UiIconsDrawMesenLogo(188,31,32);
     FontSelect(0);
     if (m_iCreditScroll < 0) m_iCreditScroll=0;
     if (m_iCreditScroll > CREDIT_COUNT-CREDIT_ROWS) m_iCreditScroll=CREDIT_COUNT-CREDIT_ROWS;

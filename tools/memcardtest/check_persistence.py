@@ -60,8 +60,17 @@ int fileXioFormat(const char *, const char *, const void *, int);
 extern "C" void DLog(const char *, ...) {}
 static bool transient, rejectStdio, unformatted;
 static int mkdirResult, nativeWrites;
+static bool rejectHostRelative;
+extern "C" int MainBuildHostIOPath(const char *path, char *out, int cap) {
+ if(strncmp(path,"host:SNESticle/",15)) return 0;
+ return snprintf(out,cap,"mapped:%s",path+5)<cap;
+}
+extern "C" int MainHostOpenDirectory(const char *path) {
+ return fileXioDopen(path);
+}
 extern "C" FILE *__real_fopen(const char *, const char *);
 extern "C" FILE *__wrap_fopen(const char *path, const char *mode) {
+ if (rejectHostRelative && !strncmp(path,"host:",5)) { errno=ENOENT; return nullptr; }
  if (rejectStdio && !strncmp(path,"mc",2)) { errno=ENOSYS; return nullptr; }
  return __real_fopen(path,mode);
 }
@@ -127,6 +136,20 @@ int main() {
  unsigned char read[sizeof(config)] = {};
  assert(MemCardReadFile(path,read,sizeof(read)));
  assert(!memcmp(config,read,sizeof(read)));
+ // Real stdio operations on a HostFS-shaped path and SAF open fallback.
+ assert(MemCardEnsureSaveDirectory("host:SNESticle"));
+ assert(MemCardEnsureSaveDirectory("host:SNESticle/SNES"));
+ char hostPath[]="host:SNESticle/SNES/game.srm";
+ assert(MemCardWriteFile(hostPath,config,sizeof(config)));
+ memset(read,0,sizeof(read));
+ assert(MemCardReadFile(hostPath,read,sizeof(read)) && !memcmp(config,read,sizeof(read)));
+ assert(!mkdir("mapped:SNESticle",0777));
+ assert(!mkdir("mapped:SNESticle/SNES",0777));
+ rejectHostRelative=true;
+ assert(MemCardWriteFile(hostPath,config,sizeof(config)));
+ memset(read,0,sizeof(read));
+ assert(MemCardReadFile(hostPath,read,sizeof(read)) && !memcmp(config,read,sizeof(read)));
+ rejectHostRelative=false;
  // Native file I/O when the POSIX open trampoline fails.
  rejectStdio=true;
  assert(MemCardWriteFile(path,config,sizeof(config)));

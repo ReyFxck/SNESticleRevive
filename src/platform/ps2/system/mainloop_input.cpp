@@ -65,6 +65,7 @@ const char *_MainLoopSnesInputModeName()
 	switch (_MainLoop_eSnesInputMode)
 	{
 	case MAINLOOP_SNES_INPUT_MOUSE: return "SNES Mouse (port 1)";
+    case MAINLOOP_SNES_INPUT_MOUSE2: return "SNES Mouse (port 2)";
 	case MAINLOOP_SNES_INPUT_SUPERSCOPE: return "Super Scope (port 2)";
 	case MAINLOOP_SNES_INPUT_JUSTIFIER: return "Konami Justifier (port 2)";
 	case MAINLOOP_SNES_INPUT_NTT: return "NTT Data Keypad (port 1)";
@@ -137,8 +138,35 @@ void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
                 ((b&PAD_CROSS?SNESIO_JOY_B:0)|(b&PAD_CIRCLE?SNESIO_JOY_Y:0));
         }
     }
-    else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MOUSE)
+    else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MOUSE ||
+             _MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MOUSE2)
     {
+        const Bool bPort2 = _MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MOUSE2;
+        if (bPort2)
+        {
+            const Bool bSecondPad = InputIsPadConnected(1);
+            if (bSecondPad)
+            {
+                uAnalog = InputGetPadAnalog(1);
+                uLX = (Uint8)(uAnalog >> 16);
+                uLY = (Uint8)(uAnalog >> 24);
+                uButtons = InputGetPadData(1);
+                if ((uButtons & (PAD_L2|PAD_R2)) || _MainLoop_bSuppressGameInputUntilRelease)
+                    uButtons = 0;
+            }
+            else
+            {
+                // One physical pad controls the mouse, not both SNES ports.
+                if (pInput->uPad[0] != EMUSYS_DEVICE_DISCONNECTED)
+                    pInput->uPad[0] = 0;
+            }
+        }
+        if (_MainLoop_bSuppressGameInputUntilRelease ||
+            ((bPort2 && InputIsPadConnected(1) ? InputGetPadData(1) : InputGetPadData(0))
+             & (PAD_L2|PAD_R2)))
+        {
+            uLX = uLY = 128;
+        }
 		Int8 iDX = _MainLoopSnesMouseAxis(uLX);
 		Int8 iDY = _MainLoopSnesMouseAxis(uLY);
 		Uint16 uMouseButtons = 0;
@@ -151,7 +179,7 @@ void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
 		/* uPad[4] is a tag; special peripherals and multitap are mutually
 		   exclusive on real hardware. Payload remains inside the historical
 		   five-word SysInputT so movies/save states keep their binary size. */
-		pInput->uPad[4] = EMUSYS_SNES_SPECIAL_MOUSE;
+		pInput->uPad[4] = bPort2 ? EMUSYS_SNES_SPECIAL_MOUSE2 : EMUSYS_SNES_SPECIAL_MOUSE;
 		pInput->uPad[2] =
 			(Uint16)(Uint8)iDX | ((Uint16)(Uint8)iDY << 8);
 		pInput->uPad[3] = uMouseButtons;

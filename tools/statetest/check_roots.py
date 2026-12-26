@@ -4,6 +4,7 @@ import subprocess, tempfile
 root = Path(__file__).resolve().parents[2]
 state = (root / 'src/platform/ps2/system/mainloop_state.cpp').read_text()
 menu = (root / 'src/platform/ps2/system/mainloop_menu.cpp').read_text()
+browser = (root / 'src/platform/ps2/ui/uiBrowser.cpp').read_text()
 def extract(source, start):
     first = source.index(start)
     end = source.index('{', first) + 1
@@ -19,10 +20,21 @@ parts = ['''#include <cassert>
 #include <string>
 #include "mainloop_state.h"
 #include "embedded_irx.h"
-static Char _RomPath[1024];
+static Char _RomPath[1024], _RomName[512];
+static Char _SramPath[] = "mc0:/SNESticle";
+namespace Emu { struct System {
+ enum class StringE { STRING_SRAMEXT };
+ const Char *GetString(StringE) { return "srm"; }
+}; }
+static Emu::System nes,snes;
+static Emu::System *_pNes=&nes,*_pSystem=&snes;
+static Bool s_SramHostFs;
+
 static Uint32 _MainLoop_StateRootHint;
 static int usb=1, sd=0, mmce=3, hdd=1, usbEnabled=1, sdEnabled=0;
 static int usbLoads, sdLoads;
+static int host=1;
+int HostFsSupportIsEnabled() { return host; }
 int UsbBdmIsLoaded() { return usb; }
 int Mx4sioIsLoaded() { return sd; }
 int MassStorageIsEnabled() { return usbEnabled; }
@@ -45,6 +57,16 @@ for fn in ['void MainLoopStateSetPreferredRoot(', 'Bool MainLoopStateDeviceAvail
            'static Bool _MainLoopStateIsMMCERoot(', 'static Bool _MainLoopStateGetHddRoot(',
            'static void _MainLoopStateAddRoot(', 'static Int32 _MainLoopStateBuildRoots(']:
     parts.append(extract(state, fn))
+for fn in ['static Uint32 _PathCalcHash(', 'void PathTruncFileName(',
+           'int PathGetMaxFileNameLength(', 'static const Char *_MainLoopSramRoot(',
+           'static void _MainLoopSaveLeaf(', 'static const Char *_MainLoopSramGetSystemDirectoryName(',
+           'static void _MainLoopSramBuildPath(', 'static void _MainLoopStateBuildBankPathEx(']:
+    if fn.startswith('static void _MainLoopStateBuildBankPathEx'):
+        # The directory function has a forward declaration; select its definition.
+        parts.append(extract(state[state.index('static Bool _MainLoopStateEnsureOneDir(const Char *pPath)\n{'):],
+                            'static void _MainLoopStateBuildDirectory('))
+    parts.append(extract(state, fn))
+parts.append(extract(browser, 'static Bool BrowserIsStateManagerBasePath('))
 parts += [extract(menu, 'enum MainLoopStateManagerStorageE')+';',
           extract(menu, 'struct MainLoopStateManagerStorageT')+';',
           extract(menu, 'static const MainLoopStateManagerStorageT _MainLoop_StateManagerStorage[]')+';',
@@ -81,6 +103,51 @@ int main() {
   assert(roots[0].bMemCard==(device==MAINLOOP_STATEDEVICE_MEMCARD || device==MAINLOOP_STATEDEVICE_MMCE));
  }
  assert(MAINLOOP_STATE_ROOT_HINT_MC0==4 && MAINLOOP_STATE_ROOT_HINT_HDD==8);
+ assert(MAINLOOP_STATE_ROOT_HINT_HOSTFS==23 && MAINLOOP_STATEDEVICE_HOSTFS==5);
+ assert(MainLoopStateDeviceAvailable(MAINLOOP_STATEDEVICE_HOSTFS));
+ assert(_MainLoopStateManagerStorageAvailable(MAINLOOP_STATEMANAGER_HOSTFS));
+ assert(_MainLoopStateManagerStorageDevice(MAINLOOP_STATEMANAGER_HOSTFS)==MAINLOOP_STATEDEVICE_HOSTFS);
+ MainLoopStateSetPreferredRoot("host:SNESticle/");
+ assert(_MainLoop_StateRootHint == MAINLOOP_STATE_ROOT_HINT_HOSTFS);
+ count=_MainLoopStateBuildRoots(MAINLOOP_STATEDEVICE_HOSTFS,roots);
+ assert(count==1 && !strcmp(roots[0].Root,"host:") && !roots[0].bMemCard);
+ char path[1024], sanitized[256], ordinary[256];
+ strcpy(_RomName,"host:demo");
+ s_SramHostFs=TRUE;
+ _MainLoopSramBuildPath(path,sizeof(path),FALSE);
+ assert(!strcmp(path,"host:SNESticle/SNES/demo.srm"));
+ _MainLoopStateBuildBankPathEx(&roots[0],1,1,FALSE,path,sizeof(path));
+ assert(!strcmp(path,"host:SNESticle/SNES/demo.s2b"));
+ _pSystem=_pNes;
+ _MainLoopSramBuildPath(path,sizeof(path),FALSE);
+ assert(!strcmp(path,"host:SNESticle/NES/demo.srm"));
+ _MainLoopStateBuildBankPathEx(&roots[0],0,0,FALSE,path,sizeof(path));
+ assert(!strcmp(path,"host:SNESticle/NES/demo.n1a"));
+ strcpy(_RomName,"demo?test");
+ _MainLoopSaveLeaf(sanitized,252,TRUE);
+ strcpy(_RomName,"demo_test");
+ _MainLoopSaveLeaf(ordinary,252,TRUE);
+ assert(strcmp(sanitized,ordinary) && !strchr(sanitized,'?'));
+ memset(_RomName,'x',sizeof(_RomName)-1); _RomName[sizeof(_RomName)-1]=0;
+ _MainLoopSaveLeaf(sanitized,252,TRUE);
+ assert(strlen(sanitized)<=252);
+ s_SramHostFs=FALSE; _pSystem=&snes;
+ strcpy(_RomName,"demo");
+ _MainLoopSramBuildPath(path,sizeof(path),FALSE);
+ assert(!strcmp(path,"mc0:/SNESticle/SNES/demo.srm"));
+ _MainLoopSramBuildPath(path,sizeof(path),TRUE);
+ assert(!strcmp(path,"mc0:/SNESticle/demo.srm"));
+ assert(BrowserIsStateManagerBasePath("host:SNESticle/"));
+ assert(BrowserIsStateManagerBasePath("mc0:/SNESticle/"));
+ assert(!BrowserIsStateManagerBasePath("host:SNESticle/SNES/"));
+
+ strcpy(_RomPath,"host:game.sfc");
+ count=_MainLoopStateBuildRoots(MAINLOOP_STATEDEVICE_AUTO,roots);
+ for(int i=0;i<count;i++) assert(strcmp(roots[i].Root,"host:"));
+ host=0;
+ assert(!MainLoopStateDeviceAvailable(MAINLOOP_STATEDEVICE_HOSTFS));
+ assert(!_MainLoopStateManagerStorageAvailable(MAINLOOP_STATEMANAGER_HOSTFS));
+ assert(_MainLoopStateBuildRoots(MAINLOOP_STATEDEVICE_HOSTFS,roots)==0);
  // No driver may be started by root enumeration.
  assert(usbLoads==0 && sdLoads==0);
  usb=sd=0; usbEnabled=0; sdEnabled=1;
@@ -93,7 +160,7 @@ int main() {
  MainLoopStateSetPreferredRoot("smb:");
  count=_MainLoopStateBuildRoots(MAINLOOP_STATEDEVICE_AUTO,roots);
  assert(count==MAINLOOP_MEMCARD_UNITS);
- puts("state roots: PASS (16 roots, native mc0/mc1, hidden old MC preferences, exact preferences, legacy IDs, MX4SIO-only, read-only enumeration)");
+ puts("state roots: PASS (16 roots, native mc0/mc1, hidden old MC preferences, exact preferences, legacy IDs, MX4SIO-only, read-only enumeration, explicit/disabled HostFS, SNES/NES paths and filename handling)");
 }
 ''')
 with tempfile.TemporaryDirectory(prefix='state-roots-') as directory:

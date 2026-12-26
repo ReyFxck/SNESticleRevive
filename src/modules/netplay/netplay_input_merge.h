@@ -20,6 +20,7 @@
 static inline Bool NetPlayIsSnesSpecial(Uint16 uTag)
 {
     return uTag == EMUSYS_SNES_SPECIAL_MOUSE ||
+           uTag == EMUSYS_SNES_SPECIAL_MOUSE2 ||
            uTag == EMUSYS_SNES_SPECIAL_SUPERSCOPE ||
            uTag == EMUSYS_SNES_SPECIAL_JUSTIFIER ||
            uTag == EMUSYS_SNES_SPECIAL_JUSTIFIERS ||

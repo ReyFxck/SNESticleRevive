@@ -163,6 +163,12 @@ static void mergeTests()
           "mouse payload owns port 1");
     check(!std::memcmp(before,peers,sizeof(peers)), "no peer mutation");
 
+    peers[2] = frame(0x5550, 0, 0xFB07, 3, EMUSYS_SNES_SPECIAL_MOUSE2);
+    NetPlayMergeInputs(&out, peers, TRUE);
+    check(out.uPad[0]==0x1110 && out.uPad[2]==0xFB07 && out.uPad[3]==3 &&
+          out.uPad[4]==EMUSYS_SNES_SPECIAL_MOUSE2,
+          "mouse port2 leaves port1 pad independent");
+
     peers[2]=frame(0x5550, 0x9990, 0x7B4D, 0x000F,
                    EMUSYS_SNES_SPECIAL_SUPERSCOPE);
     NetPlayMergeInputs(&out, peers, TRUE);

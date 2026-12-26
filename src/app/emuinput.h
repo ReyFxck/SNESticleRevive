@@ -22,6 +22,7 @@ namespace Emu {
 #define EMUSYS_SNES_SPECIAL_JUSTIFIER   0x0003
 #define EMUSYS_SNES_SPECIAL_JUSTIFIERS  0x0004
 #define EMUSYS_SNES_SPECIAL_NTT         0x0005 // uPad[2] carries keypad bits 16-31
+#define EMUSYS_SNES_SPECIAL_MOUSE2      0x0006 // mouse on port 2, pad stays on port 1
 
 #define EMUSYS_SNES_MOUSE_LEFT          0x0001
 #define EMUSYS_SNES_MOUSE_RIGHT         0x0002

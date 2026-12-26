@@ -8,6 +8,7 @@
 #define _MEMCARD_H
 
 #include "types.h"
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,8 @@ int MemCardGetLastSaveError(void);
 Bool MemCardCheckNewCard(void);
 MemCardStatusE MemCardGetStatus(Int32 iPort);
 Bool MemCardFormat(Int32 iPort);
+FILE *MemCardOpenSaveFile(const char *path, const char *mode);
+int MemCardRemoveSaveFile(const char *path);
 Bool MemCardReadFile(char *pPath, Uint8 *pData, Uint32 nBytes);
 Bool MemCardWriteFile(const char *pPath, const Uint8 *pData, Uint32 nBytes);
 

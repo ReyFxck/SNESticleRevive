@@ -103,6 +103,50 @@ int PathGetMaxFileNameLength(const char *pPath)
     return 256;
 }
 
+/* Capture the SRAM target when a cartridge is loaded, not when the
+   quick-save location changes mid-game. Never overwrite a different
+   device's existing battery save with the RAM from this session. */
+static Bool s_SramHostFs = FALSE;
+
+static const Char *_MainLoopSramRoot()
+{
+    return s_SramHostFs ? "host:SNESticle" : _SramPath;
+}
+
+static void _MainLoopSaveLeaf(Char *pOut, Int32 nMax, Bool bHost)
+{
+    if (!bHost)
+    {
+        PathTruncFileName(pOut, _RomName, nMax);
+        return;
+    }
+    const Char *pName = _RomName;
+    if (!strncmp(pName, "host:", 5)) pName += 5;
+    Char Safe[256];
+    Int32 n = 0;
+    Bool bChanged = FALSE;
+    while (*pName && n < (Int32)sizeof(Safe) - 1)
+    {
+        const unsigned char c = (unsigned char)*pName++;
+        if (c < 32 || strchr("<>:\"/\\|?*", c))
+        {
+            Safe[n++] = '_';
+            bChanged = TRUE;
+        }
+        else Safe[n++] = (Char)c;
+    }
+    Safe[n] = 0;
+    if (bChanged)
+    {
+        // Sanitized names get a stable suffix rather than colliding with
+        // an ordinary filename or another sanitized ROM name.
+        const Int32 room = nMax - 9;
+        PathTruncFileName(pOut, Safe, room);
+        snprintf(pOut + strlen(pOut), 10, "_%08X", (unsigned)_PathCalcHash(_RomName));
+    }
+    else PathTruncFileName(pOut, Safe, nMax);
+}
+
 static const Char *_MainLoopSramGetSystemDirectoryName()
 {
     return _pSystem == _pNes ? "NES" : "SNES";
@@ -119,19 +163,16 @@ static void _MainLoopSramBuildPath(Char *pPath, Int32 nPathBytes,
 
     if (bLegacyRoot)
     {
-        snprintf(Directory, sizeof(Directory), "%s", _SramPath);
+        snprintf(Directory, sizeof(Directory), "%s", _MainLoopSramRoot());
     }
     else
     {
-        snprintf(Directory, sizeof(Directory), "%s/%s", _SramPath,
+        snprintf(Directory, sizeof(Directory), "%s/%s", _MainLoopSramRoot(),
                  _MainLoopSramGetSystemDirectoryName());
     }
 
-    PathTruncFileName(
-        SaveName,
-        _RomName,
-        PathGetMaxFileNameLength(Directory) - nSuffixBytes
-    );
+    _MainLoopSaveLeaf(SaveName,
+        PathGetMaxFileNameLength(Directory) - nSuffixBytes, s_SramHostFs);
     snprintf(pPath, nPathBytes, "%s/%s.%s", Directory, SaveName, pExtension);
 }
 
@@ -139,9 +180,10 @@ static Bool _MainLoopSramEnsureSystemDirectory()
 {
     Char Directory[512];
 
-    snprintf(Directory, sizeof(Directory), "%s/%s", _SramPath,
+    snprintf(Directory, sizeof(Directory), "%s/%s", _MainLoopSramRoot(),
              _MainLoopSramGetSystemDirectoryName());
-    return MemCardEnsureSaveDirectory(_SramPath) &&
+    return (!s_SramHostFs || HostFsSupportIsEnabled()) &&
+           MemCardEnsureSaveDirectory(_MainLoopSramRoot()) &&
            MemCardEnsureSaveDirectory(Directory);
 }
 
@@ -255,14 +297,15 @@ void _MainLoopLoadSRAM()
         ML_TRACE("SRAM load begin: rom='%s' bytes=%d", _RomName, (int)nSramBytes);
         ML_TRACE("SRAM load path: %s", Path);
 
-        Bool bOk = pSRAM ? MemCardReadFile(Path, pSRAM, nSramBytes) : FALSE;
+        Bool bOk = pSRAM && (!s_SramHostFs || HostFsSupportIsEnabled())
+            ? MemCardReadFile(Path, pSRAM, nSramBytes) : FALSE;
         printf("[SRAM] MemCardReadFile -> %d\n", (int)bOk);
 
         /* v1.0.3 and early v1.0.4 builds stored SNES SRAM directly in
            mc?:/SNESticle. Read that file only as a fallback. It is never
            deleted; marking SRAM dirty migrates a copy to SNES/ the next
            time the user opens the in-game menu. NES had no old SRAM. */
-        if (!bOk && pSRAM && _pSystem == _pSnes)
+        if (!bOk && pSRAM && !s_SramHostFs && _pSystem == _pSnes)
         {
             Char LegacyPath[1024];
             _MainLoopSramBuildPath(LegacyPath, sizeof(LegacyPath), TRUE);
@@ -540,6 +583,7 @@ enum MainLoopStateRootHintE
     MAINLOOP_STATE_ROOT_HINT_MC5,
     MAINLOOP_STATE_ROOT_HINT_MC6,
     MAINLOOP_STATE_ROOT_HINT_MC7,
+    MAINLOOP_STATE_ROOT_HINT_HOSTFS,
 
     MAINLOOP_STATE_ROOT_HINT_NUM
 };
@@ -618,6 +662,7 @@ void MainLoopStateOnRomChanged()
     {
         _MainLoopStateLoadSettingsFromRomDevice();
     }
+    s_SramHostFs = _pSystem && _MainLoop_StateDevice == MAINLOOP_STATEDEVICE_HOSTFS;
 }
 
 Int32 MainLoopStateGetSlot()
@@ -638,6 +683,7 @@ const Char *MainLoopStateGetDeviceName()
         case MAINLOOP_STATEDEVICE_MEMCARD: return "Memory Card";
         case MAINLOOP_STATEDEVICE_MMCE:    return "MMCE";
         case MAINLOOP_STATEDEVICE_HDD:     return "Internal HDD";
+        case MAINLOOP_STATEDEVICE_HOSTFS:  return "HostFS";
         default:                           return "Auto";
     }
 }
@@ -699,6 +745,7 @@ void MainLoopStateSetPreferredRoot(const Char *pRoot)
             Hint = MAINLOOP_STATE_ROOT_HINT_MC2 + pRoot[2] - '2';
         else if (!strncmp(pRoot, "mmce0:", 6)) Hint = MAINLOOP_STATE_ROOT_HINT_MMCE0;
         else if (!strncmp(pRoot, "mmce1:", 6)) Hint = MAINLOOP_STATE_ROOT_HINT_MMCE1;
+        else if (!strncmp(pRoot, "host:", 5)) Hint = MAINLOOP_STATE_ROOT_HINT_HOSTFS;
         else if (!strncmp(pRoot, "hdd0:", 5) || !strncmp(pRoot, "pfs0:", 5))
             Hint = MAINLOOP_STATE_ROOT_HINT_HDD;
     }
@@ -725,6 +772,9 @@ Bool MainLoopStateDeviceAvailable(MainLoopStateDeviceE eDevice)
         case MAINLOOP_STATEDEVICE_HDD:
             return HddSupportIsEnabled() &&
                    (HddIsMounted() || !strncmp(_RomPath, "hdd0:", 5));
+
+        case MAINLOOP_STATEDEVICE_HOSTFS:
+            return HostFsSupportIsEnabled() ? TRUE : FALSE;
 
         default:
             return FALSE;
@@ -782,11 +832,10 @@ static Bool _MainLoopStateConfigPathIsWritable(const Char *pPath)
         return FALSE;
     }
 
-    /* host: is a development filesystem and smb:/cdfs: are intentionally
-       read-only in this frontend. Never pick one as the sole persistence
-       location for the user's quick-save default. */
-    return strncmp(pPath, "host:", 5) &&
-           strncmp(pPath, "smb:", 4) &&
+    /* HostFS is opt-in; SMB and CDFS remain read-only. */
+    if (!strncmp(pPath, "host:", 5))
+        return HostFsSupportIsEnabled() ? TRUE : FALSE;
+    return strncmp(pPath, "smb:", 4) &&
            strncmp(pPath, "cdfs:", 6) &&
            strncmp(pPath, "cdrom", 5) &&
            strncmp(pPath, "rom", 3);
@@ -808,6 +857,9 @@ static Bool _MainLoopStatePathDeviceReady(const Char *pPath, Bool bStart)
     {
         return FALSE;
     }
+
+    if (!strncmp(pPath, "host:", 5))
+        return HostFsSupportIsEnabled() ? TRUE : FALSE;
 
     if (!strncmp(pPath, "mass", 4))
     {
@@ -887,7 +939,7 @@ static Bool _MainLoopStateConfigRead(
         return FALSE;
     }
 
-    pFile = fopen(MappedPath, "rb");
+    pFile = MemCardOpenSaveFile(MappedPath, "rb");
     if (!pFile)
     {
         return FALSE;
@@ -930,7 +982,7 @@ static Bool _MainLoopStateConfigWrite(
 
     if (!_MainLoopStateConfigEnsureParent(MappedPath))
         return FALSE;
-    pFile = fopen(MappedPath, "wb");
+    pFile = MemCardOpenSaveFile(MappedPath, "wb");
     if (!pFile)
     {
         return FALSE;
@@ -984,6 +1036,10 @@ static Bool _MainLoopStateConfigBuildRomPath(Char *pPath, Int32 nPathBytes)
         return FALSE;
     }
 
+    if (!strncmp(_RomPath, "host:", 5))
+        return HostFsSupportIsEnabled() &&
+            snprintf(pPath, nPathBytes, "host:SNESticle/state.cfg") < nPathBytes;
+
     if (!strncmp(_RomPath, "hdd0:/", 6))
     {
         pPartitionEnd = strchr(_RomPath + 6, '/');
@@ -1010,7 +1066,7 @@ static Bool _MainLoopStateConfigBuildRomPath(Char *pPath, Int32 nPathBytes)
     }
     else
     {
-        /* cdfs, smb and host are deliberately read-only/non-persistent. */
+        /* CDFS and SMB are deliberately read-only/non-persistent. */
         return FALSE;
     }
 
@@ -1094,6 +1150,11 @@ void MainLoopStateSettingsLoad()
         return;
     }
 
+    if (HostFsSupportIsEnabled() &&
+        _MainLoopStateConfigRead("host:SNESticle/state.cfg", &Config) &&
+        _MainLoopStateConfigApply(&Config))
+        return;
+
     if (MassStorageIsEnabled() || Mx4sioIsEnabled())
     {
         for (i = 0; pMassPaths[i]; i++)
@@ -1171,7 +1232,12 @@ Bool MainLoopStateSettingsSave()
         );
     }
 
+    if (!bSaved && _MainLoop_StateDevice == MAINLOOP_STATEDEVICE_HOSTFS &&
+        HostFsSupportIsEnabled())
+        bSaved = _MainLoopStateConfigWrite("host:SNESticle/state.cfg", &Config);
+
     if (!bSaved && _MainLoop_BootDir[0] &&
+        strncmp(_MainLoop_BootDir, "host:", 5) &&
         _MainLoopStateConfigPathIsWritable(_MainLoop_BootDir) &&
         snprintf(
             BootPath,
@@ -1239,17 +1305,20 @@ static void _MainLoopStateDeleteSettings()
     Int32 i;
 
     if (_MainLoop_StateConfigPath[0] &&
+        _MainLoopStateConfigPathIsWritable(_MainLoop_StateConfigPath) &&
         _MainLoopStateConfigMapPath(
             _MainLoop_StateConfigPath,
             MappedPath,
             sizeof(MappedPath)))
     {
-        remove(MappedPath);
+        MemCardRemoveSaveFile(MappedPath);
     }
     for (i = 0; pConfigPaths[i]; i++)
     {
         remove(pConfigPaths[i]);
     }
+    if (HostFsSupportIsEnabled())
+        MemCardRemoveSaveFile("host:SNESticle/state.cfg");
     _MainLoop_StateConfigPath[0] = 0;
 }
 
@@ -1605,6 +1674,15 @@ static Int32 _MainLoopStateBuildRoots(
     Bool bMassReady = UsbBdmIsLoaded() || Mx4sioIsLoaded();
     Int32 iMMCESlots = 0;
 
+    /* Explicit HostFS selection never falls through to another storage.
+       Keep Auto's old order: upgrading must not move existing saves. */
+    if (eDevice == MAINLOOP_STATEDEVICE_HOSTFS)
+    {
+        if (HostFsSupportIsEnabled())
+            _MainLoopStateAddRoot(pRoots, &nRoots, "host:", "HostFS", FALSE);
+        return nRoots;
+    }
+
     if ((bAuto || eDevice == MAINLOOP_STATEDEVICE_MMCE) &&
         MmceSupportIsEnabled())
     {
@@ -1809,6 +1887,9 @@ static void _MainLoopStateMigrateLegacyRoot(
     Char LegacyDir[512];
     int dfd;
 
+    // HostFS had no legacy supported save directory.
+    if (!strcmp(pRoot->Root, "host:"))
+        return;
     if (!_MainLoopStateEnsureRoot(pRoot))
         return;
 
@@ -1950,16 +2031,20 @@ static Bool _MainLoopStateEnsureRoot(const MainLoopStateRootT *pRoot)
         }
     }
 
-    snprintf(Path, sizeof(Path), "%s/SNESticle", pRoot->Root);
+    const Bool bHost = !strcmp(pRoot->Root, "host:");
+    if (bHost && !HostFsSupportIsEnabled())
+        return FALSE;
+    const Char *pSep = bHost ? "" : "/";
+    snprintf(Path, sizeof(Path), "%s%sSNESticle", pRoot->Root, pSep);
     if (!_MainLoopStateEnsureOneDir(Path))
         return FALSE;
 
     /* Save states now share the same system separation already used by SRAM.
        Create both folders so State Files can present NES/SNES immediately. */
-    snprintf(Path, sizeof(Path), "%s/SNESticle/SNES", pRoot->Root);
+    snprintf(Path, sizeof(Path), "%s%sSNESticle/SNES", pRoot->Root, pSep);
     if (!_MainLoopStateEnsureOneDir(Path))
         return FALSE;
-    snprintf(Path, sizeof(Path), "%s/SNESticle/NES", pRoot->Root);
+    snprintf(Path, sizeof(Path), "%s%sSNESticle/NES", pRoot->Root, pSep);
     if (!_MainLoopStateEnsureOneDir(Path))
         return FALSE;
 
@@ -1972,20 +2057,21 @@ static void _MainLoopStateBuildDirectory(
     Char *pDirectory,
     Int32 nDirectoryBytes)
 {
+    const Char *pSep = !strcmp(pRoot->Root, "host:") ? "" : "/";
     if (bLegacy)
     {
         if (pRoot->bMemCard)
-            snprintf(pDirectory, nDirectoryBytes, "%s/SNESticle", pRoot->Root);
+            snprintf(pDirectory, nDirectoryBytes, "%s%sSNESticle", pRoot->Root, pSep);
         else
-            snprintf(pDirectory, nDirectoryBytes, "%s/SNESticle/states", pRoot->Root);
+            snprintf(pDirectory, nDirectoryBytes, "%s%sSNESticle/states", pRoot->Root, pSep);
         return;
     }
 
     snprintf(
         pDirectory,
         nDirectoryBytes,
-        "%s/SNESticle/%s",
-        pRoot->Root,
+        "%s%sSNESticle/%s",
+        pRoot->Root, pSep,
         _MainLoopSramGetSystemDirectoryName()
     );
 }
@@ -2010,7 +2096,7 @@ static void _MainLoopStateBuildBankPathEx(
     );
 
     nMaxName = PathGetMaxFileNameLength(Directory) - 4;
-    PathTruncFileName(SaveName, _RomName, nMaxName);
+    _MainLoopSaveLeaf(SaveName, nMaxName, !strcmp(pRoot->Root, "host:"));
     snprintf(
         pPath,
         nPathBytes,
@@ -2050,7 +2136,7 @@ static Int32 _MainLoopStateReadHeader(
     Uint32 nExpectedPayloadBytes = _MainLoopStateGetPayloadBytes();
     Uint32 uExpectedSystem = _MainLoopStateGetSystemId();
 
-    pFile = fopen(pPath, "rb");
+    pFile = MemCardOpenSaveFile(pPath, "rb");
     if (!pFile)
     {
         return 0;
@@ -2115,7 +2201,7 @@ static Bool _MainLoopStateReadPayload(
     Uint8 *pStateData = _MainLoopStateGetPayloadData();
     Uint32 nStateBytes = _MainLoopStateGetPayloadBytes();
 
-    pFile = fopen(pPath, "rb");
+    pFile = MemCardOpenSaveFile(pPath, "rb");
     if (!pFile)
     {
         return FALSE;
@@ -2205,7 +2291,7 @@ static Bool _MainLoopStateWriteBank(
     PendingHeader = *pHeader;
     memset(PendingHeader.Magic, 0, sizeof(PendingHeader.Magic));
 
-    pFile = fopen(pPath, "wb");
+    pFile = MemCardOpenSaveFile(pPath, "wb");
     if (!pFile)
     {
         return FALSE;
@@ -2321,6 +2407,9 @@ static Int32 _MainLoopStateScanCandidates(
                 &nCandidates
             );
 
+            if (!strcmp(Roots[iRoot].Root, "host:"))
+                continue;
+
             /* Compatibility fallback for every pre-migration release.
                Keeping this reader means a failed copy can never make a user's
                existing state suddenly disappear after an update. */
@@ -2389,6 +2478,12 @@ Bool _MainLoopLoadState()
         return FALSE;
     }
 
+    if (_MainLoop_StateDevice == MAINLOOP_STATEDEVICE_HOSTFS &&
+        !HostFsSupportIsEnabled())
+    {
+        _MainLoopStateSetMessage("HostFS is disabled.");
+        return FALSE;
+    }
     if (_MainLoop_StateDevice == MAINLOOP_STATEDEVICE_USB &&
         !_MainLoopStateEnsureMassDriver())
     {
@@ -2527,6 +2622,12 @@ Bool _MainLoopSaveState()
         return FALSE;
     }
 
+    if (_MainLoop_StateDevice == MAINLOOP_STATEDEVICE_HOSTFS &&
+        !HostFsSupportIsEnabled())
+    {
+        _MainLoopStateSetMessage("HostFS is disabled.");
+        return FALSE;
+    }
     if (_MainLoop_StateDevice == MAINLOOP_STATEDEVICE_USB &&
         !_MainLoopStateEnsureMassDriver())
     {

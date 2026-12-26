@@ -31,6 +31,36 @@ static int s_saveError = 0;
 
 int MemCardGetLastSaveError(void) { return s_saveError; }
 
+extern "C" int MainBuildHostIOPath(const char *, char *, int);
+extern "C" int MainHostOpenDirectory(const char *);
+
+/* All HostFS save paths are relative to the guest root. Retry the same
+   generated path using the existing Android document-URI mapping only if
+   the original open failed. Never retry a partially completed write. */
+FILE *MemCardOpenSaveFile(const char *path, const char *mode)
+{
+    FILE *fp = fopen(path, mode);
+    if (!fp && !strncmp(path, "host:SNESticle/", 15))
+    {
+        char uri[1024];
+        if (MainBuildHostIOPath(path, uri, sizeof(uri)))
+            fp = fopen(uri, mode);
+    }
+    return fp;
+}
+
+int MemCardRemoveSaveFile(const char *path)
+{
+    int result = remove(path);
+    if (result != 0 && !strncmp(path, "host:SNESticle/", 15))
+    {
+        char uri[1024];
+        if (MainBuildHostIOPath(path, uri, sizeof(uri)))
+            result = remove(uri);
+    }
+    return result;
+}
+
 static Bool _MemCardIsPath(const char *path)
 {
     return path && strlen(path) >= 4 && path[0] == 'm' &&
@@ -207,6 +237,28 @@ static Bool _MemCardEnsureDirectory(const char *pDir)
 
     if (_MemCardDirectoryExists(pDir) || mkdir(pDir, 0777) == 0)
         return TRUE;
+    // HostFS bridges may lack POSIX stat/mkdir, but provide IOP dopen/mkdir.
+    if (!strcmp(pDir, "host:SNESticle") || !strncmp(pDir, "host:SNESticle/", 15))
+    {
+        int fd = MainHostOpenDirectory(pDir);
+        if (fd >= 0)
+        {
+            fileXioDclose(fd);
+            return TRUE;
+        }
+        if (fileXioMkdir(pDir, 0777) >= 0)
+            return TRUE;
+        char uri[1024];
+        if (MainBuildHostIOPath(pDir, uri, sizeof(uri)) &&
+            fileXioMkdir(uri, 0777) >= 0)
+            return TRUE;
+        fd = MainHostOpenDirectory(pDir);
+        if (fd >= 0)
+        {
+            fileXioDclose(fd);
+            return TRUE;
+        }
+    }
     const int error = errno;
     if (_MemCardDirectoryExists(pDir))
         return TRUE;
@@ -411,7 +463,7 @@ Bool MemCardWriteFile(const char *pPath, const Uint8 *pData, Uint32 nBytes)
         return FALSE;
     }
 
-    FILE *fp = fopen(pPath, "wb");
+    FILE *fp = MemCardOpenSaveFile(pPath, "wb");
     if (!fp)
     {
         s_saveError = errno ? -errno : -EIO;
@@ -476,7 +528,7 @@ Bool MemCardReadFile(char *pPath, Uint8 *pData, Uint32 nBytes)
 		return FALSE;
 	}
 
-	fp = fopen(pPath, "rb");
+	fp = MemCardOpenSaveFile(pPath, "rb");
 	printf("MemCard: fopen-R('%s') -> %p\n", pPath, fp);
 	if (!fp)
 	{

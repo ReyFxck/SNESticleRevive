@@ -206,6 +206,22 @@ static void CheckSpecialPeripherals()
 	io.WriteSerial(0);
 	Check("mouse sensitivity status", ReadSerialBits0(io, 16), 0x00D1);
 
+    /* The same mouse protocol may be attached to $4017. Keep the
+       independent standard controller on $4016, including auto-read. */
+    io.Reset();
+    input.uPad[0]=0xA010;
+    input.uPad[4]=EMUSYS_SNES_SPECIAL_MOUSE2;
+    io.LatchInput(&input);io.WriteSerial(1);io.WriteSerial(0);
+    Check("mouse port2 pad1 preserved",ReadSerialBits0(io,16),0xA010);
+    Check("mouse port2 32-bit report",ReadSerialBits1(io,32),0x00C10785u);
+    Check("mouse port2 serial tail",io.ReadSerial1()&1,1);
+    io.WriteSerial(1);(void)io.ReadSerial1();io.WriteSerial(0);
+    Check("mouse port2 sensitivity",ReadSerialBits1(io,16),0x00D1);
+    io.UpdateJoyPads();
+    Check("mouse port2 auto pad1",io.m_Regs.joy1.w,0xA010);
+    Check("mouse port2 auto mouse identification",io.m_Regs.joy2.w,0x00D1);
+    Check("mouse port2 remaining motion",ReadSerialBits1(io,16),0x0785);
+
     /* NTT keypad signature, extra buttons, and serial tail. */
     io.Reset();input.uPad[4]=EMUSYS_SNES_SPECIAL_NTT;
     input.uPad[0]=0x8010;input.uPad[1]=0x4000;input.uPad[2]=0x8123;

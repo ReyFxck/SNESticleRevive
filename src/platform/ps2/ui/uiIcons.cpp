@@ -121,3 +121,19 @@ void UiIconsDrawLogo(Int32 x, Int32 y, Int32 width, Int32 height)
     PolyTexture(NULL);
     TextureSetFilter(&s_UiIconsTex, 0);
 }
+
+
+// MesenCE's original icon, converted offline into an unused atlas region.
+// Source and licence: assets/credits/NOTICE.md. No extra VRAM or PNG decode.
+void UiIconsDrawMesenLogo(Int32 x, Int32 y, Int32 size)
+{
+    if (!s_UiIconsReady || size <= 0) return;
+    TextureSetFilter(&s_UiIconsTex, 1);
+    PolyTexture(&s_UiIconsTex);
+    PolyUV(144,0,32,32);
+    PolyColor4f(1.0f,1.0f,1.0f,1.0f);
+    PolyBlend(TRUE);
+    PolyRect(x,y,size,size);
+    PolyTexture(NULL);
+    TextureSetFilter(&s_UiIconsTex, 0);
+}

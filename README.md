@@ -132,11 +132,12 @@ Não é obrigatório, claro haha. 💚
   controls in the Video Config screen. Its stop/resume state is explicit, so
   menu and SNES audio no longer depend on opening a NES game after boot.
 - **SNES and NES cartridge save states** — five slots; USB, memory-card, MMCE
-  and internal-HDD storage; ROM and CRC validation; and two-bank writes that
+  internal-HDD and opt-in HostFS storage; ROM and CRC validation; and two-bank writes that
   preserve the previous valid state.
 - **Battery SRAM** — SNES and NES saves are separated under
   `mc0:/SNESticle/SNES/` and `mc0:/SNESticle/NES/`; old SNES saves in the
   v1.0.3 root layout are loaded and migrated without deleting the original.
+  Selecting HostFS for save states also selects HostFS SRAM on the next ROM load.
 - Controller / memory‑card / IRX bring‑up aligned to **Open‑PS2‑Loader** style.
 - **Storage**: USB (×2), external HDD/SSD and **MX4SIO** SD cards as
   `mass0:`/`mass1:`; the internal **HDD** (`hdd0:`); memory cards
@@ -174,6 +175,13 @@ frames later and reports completion without the old fixed one-second pause.
 | <img src="docs/controls/l2.svg" height="20" alt="L2"> + <img src="docs/controls/circle.svg" height="20" alt="Circle"> | Load state from the current slot |
 | <img src="docs/controls/l2.svg" height="20" alt="L2"> + <img src="docs/controls/r2.svg" height="20" alt="R2"> | Open the menu and flush changed SRAM |
 | L1 + L2 + R1 + R2 + Start + Select | Save changed SRAM and return cleanly to the PS2 Browser |
+
+**Special SNES controllers:** change the **SNES Input** entry in the menu.
+SNES Mouse supports either port. In port 2 mode a connected second PS2 pad
+controls the mouse while the first pad remains a standard SNES controller.
+With one PS2 pad it controls the mouse alone. Motion uses the left stick
+and Cross/Circle are mouse buttons. Existing peripheral modes are unchanged;
+port 2 requires manual selection. Both netplay peers should use the updated build.
 
 </details>
 
@@ -222,9 +230,9 @@ is written into `SNES/` on the next SRAM save; the old file is never deleted.
 
 The first in-game **L2 + Cross** press opens a small, temporary **Save State
 Location** screen. Select **Auto**, **USB**, **Memory Card**, **MMCE**, or
-**Internal HDD** and press Cross: the target is remembered, the first state is
+**Internal HDD**, or **HostFS** (when enabled) and press Cross: the target is remembered, the first state is
 saved, and the screen closes back to the game automatically. Press Circle to
-cancel. All five choices are always shown, so a removable device can be chosen
+cancel. The five existing choices are always shown, so a removable device can be chosen
 as the future default even when it is not inserted during setup. Saving to a
 currently unavailable target reports a normal error instead of silently
 changing the preference.
@@ -238,7 +246,8 @@ card the emulator can persist it beside a writable standalone ELF, then under
 an enabled MMCE slot. If a disc/ISO boot later opens a ROM from another local
 unit such as `mass2:` or an HDD partition, that ROM device is also used and its
 choice is recovered as soon as the ROM is opened. CDFS and SMB remain read-only
-and are never selected as configuration or state-write targets.
+and are never selected as configuration or state-write targets. An explicitly enabled
+HostFS can also store a default at `host:SNESticle/state.cfg`.
 
 **Auto** first tries the device that supplied the ROM, then the available
 `massN:`, `mc0:`/`mc1:` and enabled `mmce0:`/`mmce1:` devices. **USB** covers
@@ -250,6 +259,16 @@ time, but an actual HDD save requires the current ROM to have been opened from
 an enabled internal-HDD partition. Auto always uses quick-save slot 1; with
 only a PS2 memory card available it falls through to that card, preferring
 `mc0:`.
+
+**HostFS** is an explicit destination, not part of Auto. Enable **HostFS (Emu)**
+in Video Config, then select HostFS in **Save State Location** or **State Manager
+→ Storage**. Save states go to `host:SNESticle/SNES/` or `host:SNESticle/NES/`.
+Reload the ROM after changing the destination to use the same directory for
+battery SRAM (`.srm`). The SRAM destination is fixed for the current cartridge
+session to avoid accidentally overwriting a save from another storage device.
+Existing memory-card saves stay untouched; they are not moved automatically.
+The host implementation must provide writable files, directory creation and
+seeking; read-only or unsupported HostFS implementations report an error.
 
 If a selected PS2 memory card is present but unformatted, the emulator asks
 before formatting it. The safe **No / Cancel** option is selected by default,
@@ -264,16 +283,16 @@ screens and while a game is paused:
 | Option | Action |
 |--------|--------|
 | **Browse State Files** | Open the state folder for the selected storage device. The separate browser hides unrelated files; press Select to open the file menu and delete a state, or L1 to return. |
-| **Storage** | Cycle through `mass0:`, `mass1:`, the legacy `mass:` alias, `mc0:`, `mc1:`, enabled MMCE slots, and the enabled internal HDD. |
+| **Storage** | Cycle through `mass0:`, `mass1:`, the legacy `mass:` alias, `mc0:`, `mc1:`, enabled MMCE slots, the enabled internal HDD, and enabled HostFS. |
 | **Quick Slot** | Select quick-save slot 1–5 for an explicit device. Auto stays on slot 1. |
 | **Ask Save Location Again** | Forget the current target so the next L2 + Cross asks again. |
 
 Internal-HDD management first opens its APA partition list; enter the desired
 partition and then `SNESticle/states`. Each slot has an `a` and a `b` bank;
 SNES uses `.sNa`/`.sNb` and NES uses `.nNa`/`.nNb`. Deleting either matching
-file from the state browser removes both banks automatically. On a PS2 memory
-card these banks remain directly in `mcN:/SNESticle/`, as before; the `SNES/`
-and `NES/` subdirectories are for SRAM only.
+file from the state browser removes both banks automatically. Current banks are stored in the `SNES/` and `NES/` system subdirectories,
+separately from one another. Legacy banks directly in the memory-card root or
+other devices' `states/` directory remain compatible.
 
 Each slot keeps two banks. A new bank is committed only after its complete
 payload has been written, and every load checks the format version, ROM CRC,
@@ -736,7 +755,7 @@ tab enables that option automatically. Statuses such as **No SMB.CNF**,
 
 The browser deliberately disables copy, paste and delete on `smb:`. ROMs,
 ZIPs and their PNG artwork are read from the share; SRAM and save states still
-go to the configured local memory-card/USB destination. Configure the server
+go to the configured writable destination (not SMB). Configure the server
 share itself as read-only too. A minimal Samba share is:
 
 ```ini

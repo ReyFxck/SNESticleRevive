@@ -216,6 +216,8 @@ Uint8 SnesIO::ReadSerial1()
 {
 	Uint32 uData;
 
+	if (IsMouse2Mode())
+		return (Uint8)(ReadMouseSerial() | 0x1C);
 	if (IsJustifierMode())
 		return (Uint8)(ReadJustifierSerial() | 0x1C);
 	if (IsSuperScopeMode())
@@ -314,7 +316,7 @@ void SnesIO::WriteSerial(Uint8 uData)
 			}
 		}
 
-		if (IsMouseMode())
+		if (IsMouseMode() || IsMouse2Mode())
             LatchMouseSerial();
         if(IsNTTMode())
             m_uMouseSerial=(Uint32((m_Input.uPad[0]&0xfff0u)|4u)<<16)|(m_Input.uPad[2]&0xfffdu);
@@ -344,7 +346,7 @@ void SnesIO::UpdateJoyPads()
 	WriteSerial(1);
 	WriteSerial(0);
 
-	if (IsMouseMode() || IsNTTMode() || IsSuperScopeMode() || IsJustifierMode())
+	if (IsMouseMode() || IsMouse2Mode() || IsNTTMode() || IsSuperScopeMode() || IsJustifierMode())
 	{
 		m_Regs.joy1.w = 0;
 		m_Regs.joy2.w = 0;

@@ -204,6 +204,7 @@ enum MainLoopStateManagerStorageE
         MAINLOOP_STATEMANAGER_MC5,
         MAINLOOP_STATEMANAGER_MC6,
         MAINLOOP_STATEMANAGER_MC7,
+        MAINLOOP_STATEMANAGER_HOSTFS,
 
         MAINLOOP_STATEMANAGER_STORAGE_NUM
 };
@@ -237,7 +238,8 @@ static const MainLoopStateManagerStorageT _MainLoop_StateManagerStorage[] =
         { "mc4:", "mc4:/SNESticle/" },
         { "mc5:", "mc5:/SNESticle/" },
         { "mc6:", "mc6:/SNESticle/" },
-        { "mc7:", "mc7:/SNESticle/" }
+        { "mc7:", "mc7:/SNESticle/" },
+        { "HostFS", "host:SNESticle/" }
 };
 
 static Int32 _MainLoop_StateManagerStorageIndex =
@@ -281,6 +283,9 @@ static Bool _MainLoopStateManagerStorageAvailable(Int32 iStorage)
 
                 case MAINLOOP_STATEMANAGER_MMCE1:
                         return (MmceProbeAvailableSlots() & 2) ? TRUE : FALSE;
+
+                case MAINLOOP_STATEMANAGER_HOSTFS:
+                        return HostFsSupportIsEnabled() ? TRUE : FALSE;
 
                 case MAINLOOP_STATEMANAGER_HDD:
                         return HddSupportIsEnabled() ? TRUE : FALSE;
@@ -363,6 +368,9 @@ static MainLoopStateDeviceE _MainLoopStateManagerStorageDevice(Int32 iStorage)
                 case MAINLOOP_STATEMANAGER_HDD:
                         return MAINLOOP_STATEDEVICE_HDD;
 
+                case MAINLOOP_STATEMANAGER_HOSTFS:
+                        return MAINLOOP_STATEDEVICE_HOSTFS;
+
                 default:
                         return MAINLOOP_STATEDEVICE_AUTO;
         }
@@ -419,6 +427,8 @@ void _MainLoopStateMenuSyncStorage()
                 iStorage = MAINLOOP_STATEMANAGER_MMCE0;
         else if (!strncmp(Root, "mmce1:", 6))
                 iStorage = MAINLOOP_STATEMANAGER_MMCE1;
+        else if (!strncmp(Root, "host:", 5))
+                iStorage = MAINLOOP_STATEMANAGER_HOSTFS;
         else if (!strncmp(Root, "hdd0:", 5) ||
                  !strncmp(Root, "pfs0:", 5))
                 iStorage = MAINLOOP_STATEMANAGER_HDD;
@@ -491,7 +501,10 @@ void _MainLoopStateMenuRefresh()
         _MainLoop_pStateScreen->SetText(0, _MainLoop_StateManagerStatus);
         _MainLoop_pStateScreen->SetText(1, "X: open  SELECT: file menu");
         _MainLoop_pStateScreen->SetText(2, "Delete removes both state banks");
-        _MainLoop_pStateScreen->SetText(3, "HDD: choose partition first");
+        _MainLoop_pStateScreen->SetText(3,
+                _MainLoop_StateManagerStorageIndex == MAINLOOP_STATEMANAGER_HOSTFS
+                    ? "HostFS SRAM: reload game after choice"
+                    : "HDD: choose partition first");
 }
 
 int _MainLoopStateMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
@@ -564,7 +577,12 @@ int _MainLoopStateMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
 
                                 /* Prepare/migrate exactly the storage being browsed,
                                    even before a quick-save target has been chosen. */
-                                MainLoopStatePrepareBrowsePath(pStorage->pPath);
+                                if (!MainLoopStatePrepareBrowsePath(pStorage->pPath) &&
+                                    _MainLoop_StateManagerStorageIndex == MAINLOOP_STATEMANAGER_HOSTFS)
+                                {
+                                        MainLoopInfoPrintf(120, "HostFS save folder unavailable.");
+                                        break;
+                                }
                                 _MainLoopSetScreen(
                                         (CScreen *)_MainLoop_pStateBrowserScreen
                                 );
@@ -622,6 +640,7 @@ static char _MainLoop_StateDeviceUSBEntry[] = "USB / mass";
 static char _MainLoop_StateDeviceMCEntry[] = "Memory Card";
 static char _MainLoop_StateDeviceMMCEEntry[] = "MMCE";
 static char _MainLoop_StateDeviceHDDEntry[] = "Internal HDD";
+static char _MainLoop_StateDeviceHostEntry[] = "HostFS";
 static char *_MainLoop_StateDeviceEntries[MAINLOOP_STATEDEVICE_NUM + 1];
 static MainLoopStateDeviceE
         _MainLoop_StateDeviceMap[MAINLOOP_STATEDEVICE_NUM];
@@ -695,6 +714,11 @@ void _MainLoopStateDevicePromptOpen()
                 MAINLOOP_STATEDEVICE_HDD,
                 _MainLoop_StateDeviceHDDEntry
         );
+        if (HostFsSupportIsEnabled())
+                _MainLoopStateDeviceAddEntry(
+                        MAINLOOP_STATEDEVICE_HOSTFS,
+                        _MainLoop_StateDeviceHostEntry
+                );
         _MainLoop_StateDeviceEntries[
                 _MainLoop_StateDeviceEntryCount
         ] = NULL;

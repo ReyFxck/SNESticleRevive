@@ -108,8 +108,8 @@ static Bool BrowserIsStateManagerBasePath(const Char *pPath)
 	n = strlen(pPath);
 	while (n > 0 && (pPath[n - 1] == '/' || pPath[n - 1] == '\\'))
 		n--;
-	return n >= 10 &&
-	       !strncasecmp(pPath + n - 10, "/SNESticle", 10);
+	return (n == 14 && !strncasecmp(pPath, "host:SNESticle", 14)) ||
+	       (n >= 10 && !strncasecmp(pPath + n - 10, "/SNESticle", 10));
 }
 
 static Bool BrowserIsSmbPath(const Char *pPath)
@@ -1977,10 +1977,7 @@ Bool CBrowserScreen::IsStateManagerTop() const
 	if (!strcasecmp(path, "hdd0:"))
 		return TRUE;
 
-	n = strlen(path);
-	return n >= 10 &&
-	       !strncasecmp(path + n - 10, "/SNESticle", 10)
-		? TRUE : FALSE;
+	return BrowserIsStateManagerBasePath(path);
 }
 
 void CBrowserScreen::Chdir(const Char *pSubDir)
