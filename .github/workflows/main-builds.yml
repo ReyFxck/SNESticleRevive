@@ -234,6 +234,9 @@ jobs:
       - name: Validate exact Super FX kernels
         run: bash tools/superfxtest/test_exact_kernels.sh
 
+      - name: Verify live GSU cache signatures, fetch mutations and exact IRQ horizon
+        run: bash tools/superfxtest/test_cache_dispatch.sh
+
       - name: Verify GNU make parallelism and variant flag isolation
         run: python3 tools/ci/test_build_parallel.py
 
@@ -317,10 +320,11 @@ jobs:
 
       - name: Verify exact Super FX CPU scheduling and IRQ transitions
         run: |
-          ROMLAB_BUILD_TAG=gsu-reference ROMLAB_GSU_BIT_POLL=0 ROMLAB_GSU_IRQ_MASKED_QUANTUM=1 bash tools/romlab/build.sh
+          ROMLAB_BUILD_TAG=gsu-reference ROMLAB_GSU_BIT_POLL=0 ROMLAB_GSU_IRQ_MASKED_QUANTUM=1 ROMLAB_GSU_STOP_FREE_QUANTUM=0 ROMLAB_GSU_MOVE_PAIR=0 bash tools/romlab/build.sh
           ROMLAB_BUILD_TAG=gsu-opt ROMLAB_DIAGNOSTICS=1 bash tools/romlab/build.sh
           python3 tools/romlab/test_superfx_bit_poll.py tools/romlab/romlab-gsu-reference tools/romlab/romlab-gsu-opt --require-batch
           python3 tools/romlab/test_superfx_native_poll.py tools/romlab/romlab-gsu-reference tools/romlab/romlab-gsu-opt --require-batch
+          python3 tools/romlab/test_superfx_stop_free.py tools/romlab/romlab-gsu-reference tools/romlab/romlab-gsu-opt
 
       - name: Verify pinned Gilyon 65C816 Basic and Full ROMs
         run: python3 tools/romlab/test_gilyon_cpu.py

@@ -230,6 +230,9 @@ static inline void InvalidateJitCacheProof(const SNGSU *chip)
 #ifndef SNGSU_FETCH_RANGE
 #define SNGSU_FETCH_RANGE 0
 #endif
+#ifndef SNGSU_MOVE_PAIR
+#define SNGSU_MOVE_PAIR 1
+#endif
 #ifndef SNGSU_HOT_FETCH
 #define SNGSU_HOT_FETCH SNGSU_STRUCTURAL
 #endif
@@ -1782,21 +1785,42 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
     const auto publishPC=[]() {};
     const auto reloadPC=[]() {};
 #endif
-#if SNGSU_HOT_FETCH && !SNDBG_DEEP && !SNGSU_FETCH_RANGE
-    // Persistent line proof: loaded once per slice, published on exit.
-    // Bytes are read live; FlushCodeCache/BindProgramBank invalidate.
-    Uint32 provedLine = m_FetchProofLine;
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP
+    // Read live bytes, not a decoded copy. The proof survives scheduler
+    // slices and is invalidated by CACHE/LJMP, reset and bank rebinding.
+    // CLOCK may change in between slices: store only the latency delta.
     const Uint8 *lineBytes = m_FetchProofBytes;
+#if SNGSU_FETCH_RANGE
+    Uint32 proofBase = m_FetchProofLine;
+    Uint32 proofLength = proofBase <= 0xffffu
+        ? (Uint32)m_FetchProofDelta >> 3 : 0;
+    Int32 lineDelta = m_FetchProofDelta & 4;
+#else
+    Uint32 provedLine = m_FetchProofLine;
     Int32 lineDelta = m_FetchProofDelta;
 #endif
+#endif
     const auto publishState=[&]() { publishPC();publishDecoder();publishFlags();
-#if SNGSU_HOT_FETCH && !SNDBG_DEEP && !SNGSU_FETCH_RANGE
-        m_FetchProofLine=provedLine;m_FetchProofBytes=lineBytes;m_FetchProofDelta=lineDelta;
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP
+        m_FetchProofBytes=lineBytes;
+#if SNGSU_FETCH_RANGE
+        m_FetchProofLine=proofLength?proofBase:0x10000u;
+        m_FetchProofDelta=(Int32)(proofLength<<3)|lineDelta;
+#else
+        m_FetchProofLine=provedLine;m_FetchProofDelta=lineDelta;
+#endif
 #endif
     };
     const auto reloadState=[&]() { reloadPC();reloadDecoder();reloadFlags();
-#if SNGSU_HOT_FETCH && !SNDBG_DEEP && !SNGSU_FETCH_RANGE
-        provedLine=m_FetchProofLine;lineBytes=m_FetchProofBytes;lineDelta=m_FetchProofDelta;
+#if SNGSU_HOT_FETCH && !SNDBG_DEEP
+        lineBytes=m_FetchProofBytes;
+#if SNGSU_FETCH_RANGE
+        proofBase=m_FetchProofLine;
+        proofLength=proofBase<=0xffffu?(Uint32)m_FetchProofDelta>>3:0;
+        lineDelta=m_FetchProofDelta&4;
+#else
+        provedLine=m_FetchProofLine;lineDelta=m_FetchProofDelta;
+#endif
 #endif
     };
 #if SNDBG_DEEP
@@ -1804,15 +1828,10 @@ SNGSU_ALWAYS_INLINE Bool SNGSU::Step(Int32 &remaining, Uint32 &retired, Uint32 &
     GSU_PROFILE(GSUOpStage(pipeline));
 #endif
 #if SNGSU_HOT_FETCH && !SNDBG_DEEP
-    // A proof is local to a continuous interpreter invocation. CPU MMIO
-    // can only mutate the chip between invocations; CACHE/LJMP explicitly
-    // clear it. No global proof table, memory allocation or hash lookup.
+    // CPU cache MMIO changes bytes in place and may add validity, but
+    // cannot revoke a proven range except through FlushCodeCache.
 #if SNGSU_FETCH_RANGE
-    Uint16 proofBase=0;
-    Uint32 proofLength=0;
 #define GSU_INVALIDATE_FETCH_PROOF() (proofLength=0)
-    const Uint8 *lineBytes = nullptr;
-    Int32 lineClocks = 0;
 #else
 #define GSU_INVALIDATE_FETCH_PROOF() (provedLine=0x10000u)
 #endif
@@ -1857,9 +1876,9 @@ fetch_normal:
     if(delta<proofLength)
     {
         pipeline=lineBytes[delta];
-        pipelineClocks = lineClocks;
+        pipelineClocks = cacheClocks + lineDelta;
 #if SNDBG_LOG
-        if (lineClocks != cacheClocks) ++m_OutsideFetches;
+        if (lineDelta) ++m_OutsideFetches;
 #endif
 #else
     const Uint32 line = fetchPC >> 4;
@@ -1888,12 +1907,19 @@ fetch_normal:
                 unsigned start=off&~15u,length=16;
                 if(m_CacheValid==~0u) { start=0;length=512; }
                 else {
-                    const unsigned group=off&~63u;
-                    const Uint32 bits=15u<<(group>>4);
-                    if((m_CacheValid&bits)==bits){start=group;length=64;}
+                    // Choose a large proven interval without a per-line
+                    // scan or division. Never include an invalid line.
+                    const unsigned group=off&~255u;
+                    const Uint32 bits=0xffffu<<(group>>4);
+                    if((m_CacheValid&bits)==bits){start=group;length=256;}
+                    else {
+                        const unsigned group=off&~63u;
+                        const Uint32 bits=15u<<(group>>4);
+                        if((m_CacheValid&bits)==bits){start=group;length=64;}
+                    }
                 }
                 proofBase=(Uint16)(m_CBR+start);proofLength=length;
-                lineBytes=m_Cache+start;lineClocks=cacheClocks;
+                lineBytes=m_Cache+start;lineDelta=0;
             } else if(m_CodeFast.base && (m_CodeFast.mask&15)==15) {
                 // The mapped power-of-two mirror and the complement of
                 // the guest cache are both intervals around this fetch.
@@ -1905,7 +1931,7 @@ fetch_normal:
                 const Uint32 cacheDistance=(Uint16)(m_CBR-fetchPC);
                 if(after>cacheDistance)after=cacheDistance;
                 proofBase=(Uint16)(fetchPC-before);proofLength=before+after;
-                lineBytes=m_CodeFast.base+index-before;lineClocks=cacheClocks+4;
+                lineBytes=m_CodeFast.base+index-before;lineDelta=4;
             }
         }
 #else
@@ -2066,6 +2092,20 @@ fetch_normal:
         }
 #endif
         setWith(n);
+#if SNGSU_MOVE_PAIR && !SNDBG_DEEP
+        // WITH + TO/FROM ordinary register is a complete MOVE/MOVES.
+        // Keep the same fetch boundary and pending event order, but
+        // bypass a second opcode dispatch. Special destinations and
+        // short slices retain the ordinary decoder.
+        if (n < 14 && (pipeline & 15) < 14 &&
+            ((pipeline >> 4) == 1 || (pipeline >> 4) == 11) &&
+            CanPairFetch(remaining, retired, instructionClocks
+#if SNGSU_LOCAL_PIPELINE
+                , pipelineClocks
+#endif
+            ))
+            goto pair_fetch;
+#endif
         goto prefix_retire;
     }
         break;
@@ -2828,6 +2868,25 @@ pair_fetch:
         ++m_Diag.CurrentJobInstructions;
         if (m_Diag.CurrentJobInstructions > m_Diag.MaxJobInstructions)
             m_Diag.MaxJobInstructions = m_Diag.CurrentJobInstructions;
+#endif
+#if SNGSU_MOVE_PAIR && !SNDBG_DEEP
+        // The only additional pair_fetch caller is WITH followed by
+        // TO/FROM < R14, so neither register access has a bus side effect.
+        if ((op >> 4) == 1)
+        {
+            m_R[op & 15] = m_R[source()];
+            clearPrefix();
+            goto retire_pc;
+        }
+        if ((op >> 4) == 11)
+        {
+            const Uint16 res = m_R[op & 15];
+            m_R[dest()] = res;
+            ov = (res & 0x0080) != 0;
+            setWordZS(res);
+            clearPrefix();
+            goto retire_pc;
+        }
 #endif
         if (op == 0xd1)
         {
@@ -4719,7 +4778,15 @@ SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunCachedWideLoop(Int32 remaining)
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     {
         typedef Uint64 __attribute__((may_alias)) U64a;
-        key = *(const U64a *)(m_Cache + (off & ~7u)) >> ((off & 7u) * 8);
+        const Uint32 shift = (off & 7u) * 8;
+        const Uint8 *aligned = m_Cache + (off & ~7u);
+        key = *(const U64a *)aligned >> shift;
+        // The live signature may cross the aligned 64-bit word. Omitting
+        // its suffix would let an old decoded register/slot survive a
+        // cache write. The range validator above proves the second load
+        // fits the 512-byte cache whenever it is necessary.
+        if ((off & 7u) + width > 8)
+            key |= *(const U64a *)(aligned + 8) << (64 - shift);
         if (width < 8) key &= (1ull << (width * 8)) - 1;
     }
 #else
@@ -6780,6 +6847,47 @@ SNGSU_HOT_TEXT_N(1) Int32 SNGSU::RunActiveCycles(Int32 remaining)
     jitValidationActive=false;
 #endif
     return remaining;
+}
+
+// A CPU quantum may not delay an unmasked GSU STOP interrupt. Prove
+// a STOP-free horizon using the *live* cache and pipeline, rather than
+// predicting a game PC or running the GSU ahead of S-CPU bus accesses.
+// Every complete taken iteration of these loops is flow-safe. We use
+// minimum fetch/bus costs, never the remaining scheduler budget.
+Int32 SNGSU::StopFreeClocks() const
+{
+    const Uint16 distance = (Uint16)(m_R[15] - m_R[13]);
+    if (distance > 3 || !m_bGo || m_bIrq ||
+        m_PipelineFetchClocks != 2 - (m_CLSR & 1)) return 0;
+    const Uint32 taken = (Uint16)(m_R[12] - 1);
+    if (taken < 3) return 0;
+    const Uint32 off = (Uint16)(m_R[13] - m_CBR);
+    if (off > 510 || !(m_CacheValid & (1u << (off >> 4)))) return 0;
+    const Uint8 *c = m_Cache + off;
+    const Int32 clock = m_PipelineFetchClocks;
+    if (off <= 508 && (m_CacheValid & (1u << ((off + 3) >> 4))) &&
+        c[0] == 0x31 && c[1] == 0xd1 && c[2] == 0x3c && c[3] == 0xd1 &&
+        m_Pipeline == c[(distance + 3) & 3])
+    {
+        // Even if an incoming ALT1 makes the first store byte-wide,
+        // every subsequent complete iteration contains one word store.
+        // Shared RAM bus drains can eliminate waits, but not that
+        // word's minimum low-byte latency.
+        return (Int32)taken * 4 * clock + (Int32)(taken - 1) * (clock + 4);
+    }
+    if (distance <= 1 && c[0] == 0x3c &&
+        (m_CacheValid & (1u << ((off + 1) >> 4))) &&
+        m_Pipeline == c[distance ? 0 : 1])
+    {
+        const Uint8 slot = c[1];
+        // If entering from a dirty PLOT delay slot, ALT1 is RPIX and can
+        // write R15. Refuse that state. Ordinary stores cannot change PC.
+        if ((slot == 0x4c && (distance || !m_bAlt1)) ||
+            (slot >= 0x30 && slot <= 0x3b) || slot == 1 ||
+            (slot >= 0xd0 && slot <= 0xdb))
+            return (Int32)taken * 2 * clock;
+    }
+    return 0;
 }
 
 void SNGSU::RunCycles(Int32 nClocks)

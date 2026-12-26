@@ -4,6 +4,10 @@
  * Implements snes behavior for the SNES emulation core.
  */
 
+#ifndef SNGSU_STOP_FREE_QUANTUM
+#define SNGSU_STOP_FREE_QUANTUM 1
+#endif
+
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -112,6 +116,7 @@ static Uint32 g_CPUBlockMoveBytes = 0, g_CPUAPUPollReads = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0, g_SCPUPollWordReads = 0, g_SCPUPollROM = 0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
+static Uint32 g_DbgGSUStopFreeRuns = 0, g_DbgGSUStopFreeClocks = 0;
 static Uint32 g_DbgGSURomMapped = 0, g_DbgGSURomRevoked = 0;
 static Uint32 g_DbgGSURamMapped = 0, g_DbgGSURamRevoked = 0;
 static Uint64 g_DbgGSUSyncTicks[2] = {}, g_DbgGSUBatchTicks = 0;
@@ -454,6 +459,7 @@ static void SnesDbgResetWindow(void)
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = g_SCPUPollWordReads = g_SCPUPollROM = 0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
     memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
+    g_DbgGSUStopFreeRuns = g_DbgGSUStopFreeClocks = 0;
     memset(g_DbgGSUSyncTicks, 0, sizeof(g_DbgGSUSyncTicks));
     g_DbgGSUBatchCalls = 0;
     g_DbgGSURomMapped = g_DbgGSURomRevoked = 0;
@@ -1132,10 +1138,16 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		Bool wasRunning = pSnes->m_GSU.IsRunning();
         const Bool wasMasked = (pSnes->m_GSU.GetConfig() & 0x80) != 0;
 		pSnes->m_GSU.WriteReg((Uint16)uAddr, uData);
-        // A masked-IRQ CPU quantum may be active. Once CFGR unmasks
-        // the GSU, restore per-opcode synchronization immediately.
-        if (wasRunning && wasMasked && pSnes->m_GSU.IsRunning() &&
-            !(pSnes->m_GSU.GetConfig() & 0x80)) {
+        // A masked-IRQ quantum or an unmasked STOP-free quantum may
+        // be active. Register writes can invalidate the live proof;
+        // CFGR unmask always restores per-opcode synchronization.
+        if (wasRunning &&
+            ((wasMasked && pSnes->m_GSU.IsRunning() &&
+              !(pSnes->m_GSU.GetConfig() & 0x80))
+#if SNGSU_STOP_FREE_QUANTUM
+             || !wasMasked
+#endif
+            )) {
             SNCPUAbort(pCpu);
         }
 		if (!wasRunning && pSnes->m_GSU.IsRunning()) {
@@ -2056,8 +2068,13 @@ void SNCPU_TRAPFUNC SnesSystem::WriteGSU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData
 	Bool wasRunning = pSnes->m_GSU.IsRunning();
     const Bool wasMasked = (pSnes->m_GSU.GetConfig() & 0x80) != 0;
 	pSnes->m_GSU.WriteReg((Uint16)(uAddr & 0xFFFF), uData);
-    if (wasRunning && wasMasked && pSnes->m_GSU.IsRunning() &&
-        !(pSnes->m_GSU.GetConfig() & 0x80)) {
+    if (wasRunning &&
+        ((wasMasked && pSnes->m_GSU.IsRunning() &&
+          !(pSnes->m_GSU.GetConfig() & 0x80))
+#if SNGSU_STOP_FREE_QUANTUM
+         || !wasMasked
+#endif
+        )) {
         SNCPUAbort(pCpu);
     }
 	if (!wasRunning && pSnes->m_GSU.IsRunning()) {
@@ -3914,19 +3931,52 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
             // The signal-free path does not need the IRQ/DMA/STP dispatch.
             if (m_bSuperFX && m_GSU.IsRunning())
             {
-                if (!TryExecuteGSUBitPoll() &&
-                    ((m_Cpu.Regs.rPC & 0xFE0000u) != 0x7E0000u || !TryExecuteGSUPoll()))
+                // Reject the opposite IRQ/accumulator modes before a
+                // function call. Unmasked jobs cannot enter BIT polling,
+                // and the LDA/AND loop is only native 8-bit WRAM code.
+                const Bool bitPoll = (m_GSU.GetConfig() & 0x80) &&
+                    !(m_Cpu.Regs.rP & SNCPU_FLAG_M) && TryExecuteGSUBitPoll();
+                if (!bitPoll && ((m_Cpu.Regs.rPC & 0xFE0000u) != 0x7E0000u ||
+                    !(m_Cpu.Regs.rP & SNCPU_FLAG_M) || m_Cpu.Regs.rE ||
+                    !TryExecuteGSUPoll()))
                 {
 #if SNGSU_IRQ_MASKED_QUANTUM > 1
-                    if ((m_GSU.GetConfig() & 0x80) && !m_GSU.IrqPending() &&
-                        m_Cpu.Cycles > 1 && !m_Cpu.uNmiDmaDelay)
+                    Int32 quantum = 0;
+                    if (!m_GSU.IrqPending() && m_Cpu.Cycles > 1 && !m_Cpu.uNmiDmaDelay)
                     {
-                        // Shared MMIO/RAM/ROM accesses still catch the GSU
-                        // up through their traps. Neither STOP nor a later
-                        // IRQ can be delayed across CFGR unmask: both GSU
-                        // write paths abort the quantum at that transition.
-                        const Int32 quantum = m_Cpu.Cycles < SNGSU_IRQ_MASKED_QUANTUM ?
-                            m_Cpu.Cycles : SNGSU_IRQ_MASKED_QUANTUM;
+                        if (m_GSU.GetConfig() & 0x80)
+                            quantum = SNGSU_IRQ_MASKED_QUANTUM;
+#if SNGSU_STOP_FREE_QUANTUM
+                        else if (m_Cpu.Cycles >= 40 && m_GSU.MayHaveStopFreeLoop())
+                        {
+                            // Only coalesce CPU instructions when live
+                            // GSU code proves STOP cannot start. A CPU
+                            // opcode may overshoot the horizon; it is
+                            // still the opcode whose end observes any IRQ.
+                            const Int32 debt = SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE)
+                                             - m_nGSULineClock;
+                            if (debt >= 0)
+                            {
+                                const Int32 safe = m_GSU.StopFreeClocks() - debt;
+                                if (safe >= 40)
+                                {
+                                    quantum = safe < SNGSU_IRQ_MASKED_QUANTUM ?
+                                        safe : SNGSU_IRQ_MASKED_QUANTUM;
+#if SNDBG_LOG
+                                    ++g_DbgGSUStopFreeRuns;
+                                    g_DbgGSUStopFreeClocks += quantum < m_Cpu.Cycles ?
+                                        quantum : m_Cpu.Cycles;
+#endif
+                                }
+                            }
+                        }
+#endif
+                    }
+                    if (quantum > 1)
+                    {
+                        // Shared MMIO/RAM/ROM traps still catch up before
+                        // the access. GSU writes abort a live proof.
+                        if (quantum > m_Cpu.Cycles) quantum = m_Cpu.Cycles;
                         const Int32 delta = m_Cpu.Cycles - quantum;
                         m_Cpu.Cycles -= delta;
                         for (Uint32 n=0;n<4;++n) m_Cpu.Counter[n] -= delta;
@@ -5468,6 +5518,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                     (unsigned long long)g_DbgGSUSyncTicks[1],
                     (unsigned long long)g_DbgGSUSyncTicks[0],
                     (unsigned long long)g_DbgGSUBatchTicks);
+                DLog("[snes-gsu-stop-free] quanta=%u granted-clocks=%u",
+                     (unsigned)g_DbgGSUStopFreeRuns, (unsigned)g_DbgGSUStopFreeClocks);
                 // Report the eight most frequent sampled entry opcodes.
                 // Clear selected counters here; the diagnostic window is
                 // reset immediately after this report.

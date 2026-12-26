@@ -232,6 +232,15 @@ public:
         } else RunIdleBudget(budget);
     }
 
+    // Conservative lower bound before any STOP/IRQ can begin, based
+    // only on live cached LOOP bytes. The scheduler may run the S-CPU
+    // up to this horizon; any GSU register write aborts that quantum.
+    // Cheap negative admission before paying a call or a line-clock read.
+    Bool MayHaveStopFreeLoop() const {
+        return (Uint16)(m_R[15] - m_R[13]) <= 3 &&
+               (Uint16)(m_R[12] - 1) >= 3;
+    }
+    Int32 StopFreeClocks() const;
     Bool  IsRunning() const { return m_bGo; }
     // IRQ pendente para o SNES (set on STOP, a menos que mascarado em CFGR).
     Bool  IrqPending() const { return m_bIrq; }
@@ -514,9 +523,10 @@ private:
     struct FastRomBank { const Uint8 *base; Uint32 mask; };
     FastRomBank m_FastRomBank[96];
     FastRomBank m_CodeFast; // current PBR binding, not part of guest state
-    // Persistent fetch-line proof across slices (host-only, bytes read
-    // live). Invalidated by FlushCodeCache/BindProgramBank; delta is
-    // 0 (cache) or +4 (outside) over cacheClocks, CLSR-proof.
+    // Persistent live fetch proof across slices (host-only). Invalidated
+    // by FlushCodeCache/BindProgramBank. Range mode packs length into
+    // the high bits of the delta, with low bit 2 selecting outside ROM
+    // latency (+4). Neither form stores guest data or absolute clocks.
     // Island admission proof cache (host-only): key base|CBR<<16 plus
     // cache epoch; code 1=main 2=variant 3=main+outer-setup.
     Uint32 m_CacheEpoch = 1;
