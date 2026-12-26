@@ -98,8 +98,14 @@ static_assert(SNDSP3::StateBytes <= 4096, "DSP3 state slot too small");
 // ABI stays unchanged; full-sized RAM carts must not overwrite live SRAM.
 static constexpr size_t SNStateGSUOffset = SNES_SRAMSIZE - SNGSU::StateBytes;
 
+// CX4 has no asynchronous CPU state in the HLE, but its RAM survives
+// between commands. Use spare snapshot SRAM bytes, not live battery RAM.
+static constexpr size_t SNStateCX4Offset = SNES_SRAMSIZE - SNCX4::StateBytes;
+
 static constexpr size_t SNStateMSU1Offset = SNES_SRAMSIZE - 65536;
 static_assert(sizeof(SNMSU1::State) <= SNStateGSUOffset-SNStateMSU1Offset, "independent MSU1 and GSU state slots");
+
+static_assert(sizeof(SNMSU1::State) <= SNStateCX4Offset-SNStateMSU1Offset, "independent MSU1 and CX4 state slots");
 
 void SNStateCompare(SnesStateT *pStateA, SnesStateT *pStateB);
 

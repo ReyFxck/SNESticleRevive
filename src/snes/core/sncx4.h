@@ -27,7 +27,7 @@
  * callback de leitura de memoria SNES de 24 bits (resolvido pela CPU via
  * SNCPUPeek8 no emulador; stub na bancada de testes host).
  *
- * As tabelas numericas (seno, multiplicador, arco-tangente) sao constantes
+ * A tabela numerica de seno usa constantes
  * factuais derivadas da matematica do chip; a tabela de cosseno e' derivada
  * da de seno (cos(x) = sin(x + 90 graus)).
  */
@@ -45,6 +45,12 @@ public:
     SNCX4();
 
     void  Reset();
+    // Synchronous HLE: RAM/registers are the only persistent chip state.
+    // Include the guarded scratch area, since commands may read it later.
+    enum { StateBytes = 4 + 0x8000 };
+    void SaveState(Uint8 *out) const;
+    bool ValidateState(const Uint8 *in) const;
+    bool RestoreState(const Uint8 *in);
     void  SetMemReader(CX4ReadMemFn fn, void *pCtx) { m_pReadMem = fn; m_pReadCtx = pCtx; }
 
     // uAddr = 16 bits baixos do acesso da CPU ($6000-$7FFF)
@@ -68,8 +74,7 @@ private:
 
     // estado das transformacoes de wireframe
     Int16 C4WFXVal, C4WFYVal, C4WFZVal, C4WFX2Val, C4WFY2Val, C4WFDist, C4WFScale;
-    Int16 C41FXVal, C41FYVal, C41FAngleRes, C41FDist, C41FDistVal;
-    Int32 m_tanval;
+    Int16 C41FXVal, C41FYVal, C41FDist;
 
     // ---- acesso a memoria SNES (ROM) ----
     Uint8 RdMem(Uint32 a) { return m_pReadMem ? m_pReadMem(m_pReadCtx, a & 0xFFFFFF) : 0; }
@@ -81,10 +86,7 @@ private:
     void   Wr3(Int32 off, Uint32 v) { m_Ram[off] = (Uint8)v; m_Ram[off + 1] = (Uint8)(v >> 8); m_Ram[off + 2] = (Uint8)(v >> 16); }
 
     // ---- nucleo matematico ----
-    Int16 Sin(Int16 Angle);
-    Int16 Cos(Int16 Angle);
-    Int16 Atan2(Int16 x, Int16 y);
-    static Int32 ISqrt(Int32 r);
+    static Uint32 ISqrt(Uint32 r);
 
     void TransfWireFrame();
     void TransfWireFrame2();

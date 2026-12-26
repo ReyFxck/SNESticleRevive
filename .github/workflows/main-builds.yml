@@ -301,6 +301,9 @@ jobs:
           bash tools/superfxtest/build.sh
           tools/superfxtest/gsu_test
 
+      - name: Verify CX4 HLE arithmetic, graphics and memory safety
+        run: CX4_TEST_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie" bash tools/cx4test/test.sh
+
       - name: Verify self-contained DSP-4 HLE and address map
         run: bash tools/dsp4test/test.sh
 

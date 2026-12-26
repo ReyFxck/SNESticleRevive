@@ -813,6 +813,67 @@ static std::vector<uint8_t> BuildSelfTestRom()
     return rom;
 }
 
+static bool CheckCX4Bus()
+{
+    auto image=BuildSelfTestRom();
+    image.resize(0x100000,0);
+    auto *header=(SNRomInfoT *)&image[0x7fc0];
+    memset(header->Title,' ',sizeof(header->Title));
+    memcpy(header->Title,"CX4 SYNTHETIC",13);
+    header->RomType=0xf3; header->RomSize=0x0a; header->SRAMSize=0;
+    image[0x900]=0x19; image[0x901]=0x87; image[0x902]=0xd2;
+
+    CMemFileIO file; file.Open(image.data(),(Uint32)image.size());
+    SnesRom rom;
+    if(rom.LoadRom(&file)!=Emu::Rom::LOADERROR_NONE ||
+       !(rom.m_Flags&SNROM_FLAG_CX4) || rom.GetSRAMBytes()!=0) { fprintf(stderr,"CX4 integration failed at %d\n",__LINE__); return false; }
+    auto sys=std::make_unique<SnesSystem>();
+    sys->SetSnesRom(&rom); sys->Reset();
+    SNCpuT *cpu=sys->GetCpu();
+    auto w=[&](unsigned a,unsigned v) { SNCPUWrite8(cpu,a,Uint8(v)); };
+    auto r=[&](unsigned a) { return SNCPURead8(cpu,a); };
+    // The CPU and internal DMA access the same LoROM-backed chip on all mirrors.
+    w(0x007f40,0);w(0x807f41,0x89);w(0x3f7f42,0);
+    w(0xbf7f43,3);w(0x007f44,0);w(0x807f45,0);w(0x3f7f46,0x60);
+    w(0xbf7f47,0);
+    if(r(0x006000)!=0x19 || r(0x806001)!=0x87 || r(0x3f6002)!=0xd2 ||
+       r(0xbf7f5e)!=0) { fprintf(stderr,"CX4 integration failed at %d\n",__LINE__); return false; }
+    w(0x007f80,5);w(0x807f81,0);w(0x3f7f82,0);
+    w(0xbf7f83,7);w(0x007f84,0);w(0x807f85,0);
+    auto state=std::make_unique<SnesStateT>();
+    sys->SaveState(state.get());
+    auto multiply=[&]() { w(0xbf7f4f,0x25); return r(0x007f80)==35; };
+    if(!multiply()) { fprintf(stderr,"CX4 integration failed at %d\n",__LINE__); return false; }
+    w(0x006000,0x55);
+    const bool restored=sys->RestoreState(state.get());
+    const unsigned data=r(0x806000);
+    const bool multiplied=multiply();
+    if(!restored || data!=0x19 || !multiplied) {
+        fprintf(stderr,"CX4 restore=%d data=%x multiply=%d marker=%02x%02x%02x%02x\n",restored,data,multiplied,
+            state->SRam[SNStateCX4Offset],state->SRam[SNStateCX4Offset+1],
+            state->SRam[SNStateCX4Offset+2],state->SRam[SNStateCX4Offset+3]);return false;
+    }
+    auto after=std::make_unique<SnesStateT>();sys->SaveState(after.get());
+    // A legacy state has no CX4 chip payload. Reject rather than resume with
+    // the live chip at a different point; failed restoration must be inert.
+    state->SRam[SNStateCX4Offset]=0;
+    if(sys->RestoreState(state.get()) || r(0x007f80)!=35) { fprintf(stderr,"CX4 integration failed at %d\n",__LINE__); return false; }
+    sys->SaveState(state.get());
+    if(memcmp(after.get(),state.get(),sizeof(SnesStateT))) { fprintf(stderr,"CX4 integration failed at %d\n",__LINE__); return false; }
+
+    // A retail-looking title on an ordinary board must not select CX4.
+    header->RomType=0;memset(header->Title,' ',sizeof(header->Title));
+    memcpy(header->Title,"MEGAMAN X2",10);
+    CMemFileIO file2;file2.Open(image.data(),(Uint32)image.size());
+    SnesRom plain;
+    if(plain.LoadRom(&file2)!=Emu::Rom::LOADERROR_NONE ||
+       (plain.m_Flags&SNROM_FLAG_CX4)) { fprintf(stderr,"CX4 integration failed at %d\n",__LINE__); return false; }
+    sys->SetSnesRom(&plain);sys->Reset();
+    // Old state layout on non-CX4 carts is unchanged.
+    sys->SaveState(state.get());
+    return sys->RestoreState(state.get());
+}
+
 static bool CheckST010Bus()
 {
     auto image=BuildSelfTestRom();
@@ -2971,6 +3032,8 @@ static int SelfTestCommand()
     puts("Sufami Turbo cartridge slots, SRAM mirrors, state and automatic input: PASS");
     if(!CheckMSU1()){fprintf(stderr,"MSU-1 integration failed\n");return 1;}
     puts("MSU-1 registers, data stream, PCM loop/mix/resume and state: PASS");
+    if (!CheckCX4Bus()) { fprintf(stderr, "CX4 bus/state integration failed\n"); return 1; }
+    puts("CX4 header, mirrored bus, ROM DMA and versioned state: PASS");
     if (!CheckST010Bus()) { fprintf(stderr, "ST010 bus integration failed\n"); return 1; }
     puts("SETA/ST010/ST011/ST018 cartridge detection, bus mirrors and savestate: PASS");
     if (!CheckSPC7110Bus()) { fprintf(stderr, "SPC7110 bus integration failed\n"); return 1; }

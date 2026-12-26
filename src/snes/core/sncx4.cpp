@@ -24,74 +24,17 @@
  *     truncam o operando; portanto usamos ">>" direto com o tipo certo.
  *   - C4CosTable[i] == C4SinTable[(i+128) & 0x1FF] (cos = sin deslocado de
  *     90 graus); derivamos o cosseno da tabela de seno.
- *   - As tabelas (seno, multiplicador, arco-tangente) sao constantes
- *     numericas factuais (valores matematicos do chip).
+ *   - A tabela de seno e uma constante matematica; os comandos de
+ *     angulo e normalizacao usam a formula HLE, sem truncar passos intermediarios.
  */
 
 #include "types.h"
 #include "sncx4.h"
 
 #include <string.h>
+#include <math.h>
 
 // Tabelas numericas (dados factuais)
-
-// multiplicador fracionario usado na interpolacao de seno/cosseno
-static const Int16 C4MulTable[256] =
-{
-   0x0000, 0x0003, 0x0006, 0x0009, 0x000c, 0x000f, 0x0012, 0x0015,
-   0x0019, 0x001c, 0x001f, 0x0022, 0x0025, 0x0028, 0x002b, 0x002f,
-   0x0032, 0x0035, 0x0038, 0x003b, 0x003e, 0x0041, 0x0045, 0x0048,
-   0x004b, 0x004e, 0x0051, 0x0054, 0x0057, 0x005b, 0x005e, 0x0061,
-   0x0064, 0x0067, 0x006a, 0x006d, 0x0071, 0x0074, 0x0077, 0x007a,
-   0x007d, 0x0080, 0x0083, 0x0087, 0x008a, 0x008d, 0x0090, 0x0093,
-   0x0096, 0x0099, 0x009d, 0x00a0, 0x00a3, 0x00a6, 0x00a9, 0x00ac,
-   0x00af, 0x00b3, 0x00b6, 0x00b9, 0x00bc, 0x00bf, 0x00c2, 0x00c5,
-   0x00c9, 0x00cc, 0x00cf, 0x00d2, 0x00d5, 0x00d8, 0x00db, 0x00df,
-   0x00e2, 0x00e5, 0x00e8, 0x00eb, 0x00ee, 0x00f1, 0x00f5, 0x00f8,
-   0x00fb, 0x00fe, 0x0101, 0x0104, 0x0107, 0x010b, 0x010e, 0x0111,
-   0x0114, 0x0117, 0x011a, 0x011d, 0x0121, 0x0124, 0x0127, 0x012a,
-   0x012d, 0x0130, 0x0133, 0x0137, 0x013a, 0x013d, 0x0140, 0x0143,
-   0x0146, 0x0149, 0x014d, 0x0150, 0x0153, 0x0156, 0x0159, 0x015c,
-   0x015f, 0x0163, 0x0166, 0x0169, 0x016c, 0x016f, 0x0172, 0x0175,
-   0x0178, 0x017c, 0x017f, 0x0182, 0x0185, 0x0188, 0x018b, 0x018e,
-   0x0192, 0x0195, 0x0198, 0x019b, 0x019e, 0x01a1, 0x01a4, 0x01a8,
-   0x01ab, 0x01ae, 0x01b1, 0x01b4, 0x01b7, 0x01ba, 0x01be, 0x01c1,
-   0x01c4, 0x01c7, 0x01ca, 0x01cd, 0x01d0, 0x01d4, 0x01d7, 0x01da,
-   0x01dd, 0x01e0, 0x01e3, 0x01e6, 0x01ea, 0x01ed, 0x01f0, 0x01f3,
-   0x01f6, 0x01f9, 0x01fc, 0x0200, 0x0203, 0x0206, 0x0209, 0x020c,
-   0x020f, 0x0212, 0x0216, 0x0219, 0x021c, 0x021f, 0x0222, 0x0225,
-   0x0228, 0x022c, 0x022f, 0x0232, 0x0235, 0x0238, 0x023b, 0x023e,
-   0x0242, 0x0245, 0x0248, 0x024b, 0x024e, 0x0251, 0x0254, 0x0258,
-   0x025b, 0x025e, 0x0261, 0x0264, 0x0267, 0x026a, 0x026e, 0x0271,
-   0x0274, 0x0277, 0x027a, 0x027d, 0x0280, 0x0284, 0x0287, 0x028a,
-   0x028d, 0x0290, 0x0293, 0x0296, 0x029a, 0x029d, 0x02a0, 0x02a3,
-   0x02a6, 0x02a9, 0x02ac, 0x02b0, 0x02b3, 0x02b6, 0x02b9, 0x02bc,
-   0x02bf, 0x02c2, 0x02c6, 0x02c9, 0x02cc, 0x02cf, 0x02d2, 0x02d5,
-   0x02d8, 0x02db, 0x02df, 0x02e2, 0x02e5, 0x02e8, 0x02eb, 0x02ee,
-   0x02f1, 0x02f5, 0x02f8, 0x02fb, 0x02fe, 0x0301, 0x0304, 0x0307,
-   0x030b, 0x030e, 0x0311, 0x0314, 0x0317, 0x031a, 0x031d, 0x0321
-};
-
-// arco-tangente (escala 0..127 para razao 0..1)
-static const Int16 atantbl[256] =
-{
-     0,   1,   1,   2,   3,   3,   4,   4,   5,   6,   6,   7,   8,   8,   9,  10,
-    10,  11,  11,  12,  13,  13,  14,  15,  15,  16,  16,  17,  18,  18,  19,  20,
-    20,  21,  21,  22,  23,  23,  24,  25,  25,  26,  26,  27,  28,  28,  29,  29,
-    30,  31,  31,  32,  33,  33,  34,  34,  35,  36,  36,  37,  37,  38,  39,  39,
-    40,  40,  41,  42,  42,  43,  43,  44,  44,  45,  46,  46,  47,  47,  48,  49,
-    49,  50,  50,  51,  51,  52,  53,  53,  54,  54,  55,  55,  56,  57,  57,  58,
-    58,  59,  59,  60,  60,  61,  62,  62,  63,  63,  64,  64,  65,  65,  66,  66,
-    67,  67,  68,  69,  69,  70,  70,  71,  71,  72,  72,  73,  73,  74,  74,  75,
-    75,  76,  76,  77,  77,  78,  78,  79,  79,  80,  80,  81,  81,  82,  82,  83,
-    83,  84,  84,  85,  85,  86,  86,  86,  87,  87,  88,  88,  89,  89,  90,  90,
-    91,  91,  92,  92,  92,  93,  93,  94,  94,  95,  95,  96,  96,  96,  97,  97,
-    98,  98,  99,  99,  99, 100, 100, 101, 101, 101, 102, 102, 103, 103, 104, 104,
-   104, 105, 105, 106, 106, 106, 107, 107, 108, 108, 108, 109, 109, 109, 110, 110,
-   111, 111, 111, 112, 112, 113, 113, 113, 114, 114, 114, 115, 115, 115, 116, 116,
-   117, 117, 117, 118, 118, 118, 119, 119, 119, 120, 120, 120, 121, 121, 121, 122,
-   122, 122, 123, 123, 123, 124, 124, 124, 125, 125, 125, 126, 126, 126, 127, 127
-};
 
 // seno em ponto fixo Q15: C4SinTable[i] = round(32767 * sin(2*pi*i/512))
 static const Int16 C4SinTable[512] =
@@ -199,69 +142,104 @@ void SNCX4::Reset()
     memset(m_Ram, 0, sizeof(m_Ram));
     C4WFXVal = C4WFYVal = C4WFZVal = 0;
     C4WFX2Val = C4WFY2Val = C4WFDist = C4WFScale = 0;
-    C41FXVal = C41FYVal = C41FAngleRes = C41FDist = C41FDistVal = 0;
-    m_tanval = 0;
+    C41FXVal = C41FYVal = C41FDist = 0;
+}
+
+void SNCX4::SaveState(Uint8 *out) const
+{
+    memcpy(out, "CX4\1", 4);
+    memcpy(out + 4, m_Ram, sizeof(m_Ram));
+}
+
+bool SNCX4::ValidateState(const Uint8 *in) const
+{
+    return memcmp(in, "CX4\1", 4) == 0;
+}
+
+bool SNCX4::RestoreState(const Uint8 *in)
+{
+    if (!ValidateState(in)) return false;
+    memcpy(m_Ram, in + 4, sizeof(m_Ram));
+    return true;
 }
 
 // Nucleo matematico
 
-Int16 SNCX4::Sin(Int16 Angle)
+// Angles are in 1/128 turns in all wireframe commands. No interpolated
+// sine is needed: the table already has four entries per input step.
+// Exact cardinal rotations also avoid Q15 attenuation at zero degrees.
+static inline void RotatePair(Int32 &a, Int32 &b, Int32 angle)
 {
-    Int32 S;
-    Int16 AngleS7;
-    if (Angle < 0)
-    {
-        if (Angle == -32768)
-            return 0;
-        return (Int16)(-Sin((Int16)(-Angle)));
-    }
-    AngleS7 = (Int16)(Angle >> 7);
-    S = C4SinTable[AngleS7] + ((C4MulTable[Angle & 0xff] * C4SinTable[0x80 + AngleS7]) >> 15);
-    if (S > 32767)
-        S = 32767;
-    return (Int16)S;
+    const Int32 idx = (angle * 4) & 511;
+    if (idx == 0) return;
+    const Int32 oldA = a;
+    if (idx == 128) { a = -b; b = oldA; return; }
+    if (idx == 256) { a = -a; b = -b; return; }
+    if (idx == 384) { a = b; b = -oldA; return; }
+    const Int32 c = cx4_cos(idx), sn = cx4_sin(idx);
+    // Inputs originate in signed 16-bit coordinates, and rotations
+    // preserve their norm (< 57K); Q15 products and sums fit in Int32.
+    a = (oldA * c - b * sn) >> 15;
+    b = (oldA * sn + b * c) >> 15;
 }
 
-Int16 SNCX4::Cos(Int16 Angle)
+// ceil(tan(k*pi/256) * 2^40), k=1..63. Binary-search the octant
+// without atan/libm in the EE hot path. The regression tests exhaust every
+// 16-bit denominator on both sides of every threshold (Q32 was too coarse).
+static const Uint64 AngleThresholds[63] = {
+    0x032449c090ULL, 0x0648d1891fULL, 0x096dd574d1ULL, 0x0c9393c51eULL,
+    0x0fba4af520ULL, 0x12e239cd00ULL, 0x160b9f7598ULL, 0x1936bb8c5cULL,
+    0x1c63ce3780ULL, 0x1f93183a8eULL, 0x22c4db0b53ULL, 0x25f958e74dULL,
+    0x2930d4e99fULL, 0x2c6b93219dULL, 0x2fa9d8a9f7ULL, 0x32ebebc0abULL,
+    0x363213dfb2ULL, 0x397c99d697ULL, 0x3ccbc7e4faULL, 0x401fe9d619ULL,
+    0x43794d1d7dULL, 0x46d840f4d7ULL, 0x4a3d167b2cULL, 0x4da820d572ULL,
+    0x5119b550afULL, 0x54922b85c1ULL, 0x5811dd7eedULL, 0x5b9927df5fULL,
+    0x5f286a0cb5ULL, 0x62c0065ad0ULL, 0x6660623a06ULL, 0x6a09e667f4ULL,
+    0x6dbcff2319ULL, 0x717a1c617aULL, 0x7541b20a8cULL, 0x791438349dULL,
+    0x7cf22b6618ULL, 0x80dc0cdad4ULL, 0x84d262cde9ULL, 0x88d5b8c842ULL,
+    0x8ce69ff473ULL, 0x9105af7824ULL, 0x953384d3a8ULL, 0x9970c44824ULL,
+    0x9dbe1944f7ULL, 0xa21c36dce8ULL, 0xa68bd843daULL, 0xab0dc155c0ULL,
+    0xafa2bf27a5ULL, 0xb44ba8a3a9ULL, 0xb9095f310eULL, 0xbddccf694dULL,
+    0xc2c6f1db8cULL, 0xc7c8cbdfc3ULL, 0xcce3707b1bULL, 0xd218015722ULL,
+    0xd767afcdd2ULL, 0xdcd3be0c61ULL, 0xe25d804f3cULL, 0xe8065e39c3ULL,
+    0xedcfd44caaULL, 0xf3bb757e49ULL, 0xf9caecf872ULL,
+};
+
+static Int32 FirstOctantAngle(Uint32 small, Uint32 large)
 {
-    Int32 S;
-    Int16 AngleS7;
-    if (Angle < 0)
+    const Uint64 numerator = (Uint64)small << 40;
+    unsigned lo = 0, hi = 63;
+    while (lo < hi)
     {
-        if (Angle == -32768)
-            return (Int16)-32768;
-        Angle = (Int16)(-Angle);
+        const unsigned mid = (lo + hi) / 2;
+        if (numerator >= AngleThresholds[mid] * large) lo = mid + 1;
+        else hi = mid;
     }
-    AngleS7 = (Int16)(Angle >> 7);
-    S = C4SinTable[0x80 + AngleS7] - ((C4MulTable[Angle & 0xff] * C4SinTable[AngleS7]) >> 15);
-    if (S < -32768)
-        S = -32767;
-    return (Int16)S;
+    return (Int32)lo;
 }
 
-Int16 SNCX4::Atan2(Int16 x, Int16 y)
+static Uint16 VectorAngle(Int16 x, Int16 y)
 {
-    Int32 absAtan;
-    Int32 x1, y1;
-    if (x == 0)
-        return 0;
-    x1 = CX4_ABS((Int32)x);
-    y1 = CX4_ABS((Int32)y);
-    if (x1 > y1)
-        absAtan = atantbl[(Uint8)((y1 << 8) / x1)];
-    else
-        absAtan = atantbl[(Uint8)((x1 << 8) / y1)];
-    if ((x >= 0) ^ (y >= 0))
-        return (Int16)(-absAtan);
-    return (Int16)absAtan;
+    if (x == 0) return y > 0 ? 128 : 384;
+    const Uint32 ax = CX4_ABS((Int32)x), ay = CX4_ABS((Int32)y);
+    Int32 angle;
+    if (!ay) angle = 0;
+    else if (ax == ay) angle = 64;
+    else if (ay < ax) angle = FirstOctantAngle(ay, ax);
+    // For nonzero unequal integer coordinates the angle is never exactly on
+    // an octant threshold; floor(128-a) = 127-floor(a).
+    else angle = 127 - FirstOctantAngle(ax, ay);
+    if ((x < 0) != (y < 0)) angle = -angle;
+    if (x < 0) angle += 256;
+    return (Uint16)(angle & 511);
 }
 
 // raiz quadrada inteira (piso). floor(sqrt(r)) e' matematicamente unico,
 // portanto bit-identico a qualquer implementacao correta de _isqrt.
-Int32 SNCX4::ISqrt(Int32 r)
+Uint32 SNCX4::ISqrt(Uint32 r)
 {
     Uint32 n, root, bit;
-    if (r <= 0)
+    if (r == 0)
         return 0;
     n = (Uint32)r;
     root = 0;
@@ -279,65 +257,31 @@ Int32 SNCX4::ISqrt(Int32 r)
             root >>= 1;
         bit >>= 2;
     }
-    return (Int32)root;
+    return root;
 }
 
 void SNCX4::TransfWireFrame()
 {
-    Int32 c4x, c4y, c4z, c4x2, c4y2, c4z2;
-    Int32 denom;
+    Int32 x = C4WFXVal, y = C4WFYVal, z = C4WFZVal - 0x95;
+    RotatePair(y, z, -C4WFX2Val);
+    RotatePair(x, z, C4WFY2Val);
+    RotatePair(x, y, -C4WFDist);
 
-    c4x = C4WFXVal;
-    c4y = C4WFYVal;
-    c4z = C4WFZVal - 0x95;
-
-    // rotaciona em X
-    m_tanval = -C4WFX2Val << 9;
-    c4y2 = (c4y * Cos((Int16)m_tanval) - c4z * Sin((Int16)m_tanval)) >> 15;
-    c4z2 = (c4y * Sin((Int16)m_tanval) + c4z * Cos((Int16)m_tanval)) >> 15;
-
-    // rotaciona em Y
-    m_tanval = -C4WFY2Val << 9;
-    c4x2 = (c4x * Cos((Int16)m_tanval) + c4z2 * Sin((Int16)m_tanval)) >> 15;
-    c4z  = (c4x * -Sin((Int16)m_tanval) + c4z2 * Cos((Int16)m_tanval)) >> 15;
-
-    // rotaciona em Z
-    m_tanval = -C4WFDist << 9;
-    c4x = (c4x2 * Cos((Int16)m_tanval) - c4y2 * Sin((Int16)m_tanval)) >> 15;
-    c4y = (c4x2 * Sin((Int16)m_tanval) + c4y2 * Cos((Int16)m_tanval)) >> 15;
-
-    // escala (com projecao em perspectiva). O divisor so' seria zero para um
-    // vertice degenerado (c4z == -0x95) que os jogos nunca produzem; usa-se
-    // fallback de 1 apenas para nao dividir por zero no host.
-    denom = 0x90 * (c4z + 0x95);
-    if (denom == 0)
-        denom = 1;
-    C4WFXVal = (Int16)(((Int32)c4x * C4WFScale * 0x95) / denom);
-    C4WFYVal = (Int16)(((Int32)c4y * C4WFScale * 0x95) / denom);
+    Int32 denom = 0x90 * (z + 0x95);
+    if (denom == 0) denom = 1;
+    // The perspective numerator can exceed 32 bits for valid inputs.
+    C4WFXVal = (Int16)((Int64)x * C4WFScale * 0x95 / denom);
+    C4WFYVal = (Int16)((Int64)y * C4WFScale * 0x95 / denom);
 }
 
 void SNCX4::TransfWireFrame2()
 {
-    Int32 c4x, c4y, c4z, c4x2, c4y2, c4z2;
-
-    c4x = C4WFXVal;
-    c4y = C4WFYVal;
-    c4z = C4WFZVal;
-
-    m_tanval = -C4WFX2Val << 9;
-    c4y2 = (c4y * Cos((Int16)m_tanval) - c4z * Sin((Int16)m_tanval)) >> 15;
-    c4z2 = (c4y * Sin((Int16)m_tanval) + c4z * Cos((Int16)m_tanval)) >> 15;
-
-    m_tanval = -C4WFY2Val << 9;
-    c4x2 = (c4x * Cos((Int16)m_tanval) + c4z2 * Sin((Int16)m_tanval)) >> 15;
-    c4z  = (c4x * -Sin((Int16)m_tanval) + c4z2 * Cos((Int16)m_tanval)) >> 15;
-
-    m_tanval = -C4WFDist << 9;
-    c4x = (c4x2 * Cos((Int16)m_tanval) - c4y2 * Sin((Int16)m_tanval)) >> 15;
-    c4y = (c4x2 * Sin((Int16)m_tanval) + c4y2 * Cos((Int16)m_tanval)) >> 15;
-
-    C4WFXVal = (Int16)(((Int32)c4x * C4WFScale) / 0x100);
-    C4WFYVal = (Int16)(((Int32)c4y * C4WFScale) / 0x100);
+    Int32 x = C4WFXVal, y = C4WFYVal, z = C4WFZVal;
+    RotatePair(y, z, -C4WFX2Val);
+    RotatePair(x, z, C4WFY2Val);
+    RotatePair(x, y, -C4WFDist);
+    C4WFXVal = (Int16)(x * C4WFScale / 256);
+    C4WFYVal = (Int16)(y * C4WFScale / 256);
 }
 
 void SNCX4::CalcWireFrame()
@@ -350,7 +294,7 @@ void SNCX4::CalcWireFrame()
     if (ax > ay)
     {
         C4WFDist = (Int16)(ax + 1);
-        C4WFYVal = (Int16)(((Int32)C4WFYVal << 8) / ax);
+        C4WFYVal = (Int16)(((Int32)C4WFYVal * 256) / ax);
         C4WFXVal = (C4WFXVal < 0) ? (Int16)-256 : (Int16)256;
     }
     else
@@ -358,7 +302,7 @@ void SNCX4::CalcWireFrame()
         if (C4WFYVal != 0)
         {
             C4WFDist = (Int16)(ay + 1);
-            C4WFXVal = (Int16)(((Int32)C4WFXVal << 8) / ay);
+            C4WFXVal = (Int16)(((Int32)C4WFXVal * 256) / ay);
             C4WFYVal = (C4WFYVal < 0) ? (Int16)-256 : (Int16)256;
         }
         else
@@ -373,6 +317,7 @@ void SNCX4::ConvOAM()
     Int32 oam, oam2, i;
     Uint16 globalX, globalY;
 
+    if (m_Ram[0x626] >= 128) return;
     oam = (m_Ram[0x626] << 2);
     for (i = 0x1fd; i > oam; i -= 4)
         m_Ram[i] = 0xe0;   // limpa a OAM-a-ser-montada
@@ -401,9 +346,9 @@ void SNCX4::ConvOAM()
                 SprName = m_Ram[src + 5];
                 SprAttr = (Uint8)(m_Ram[src + 4] | m_Ram[src + 6]);
                 spr = Rd3(src + 7);
-                if (RdMem(spr) != 0)
+                Int32 SprCnt = RdMem(spr);
+                if (SprCnt != 0)
                 {
-                    Int32 SprCnt = RdMem(spr);
                     spr++;
                     for (; SprCnt > 0 && SprCount > 0; SprCnt--, spr += 4)
                     {
@@ -469,7 +414,8 @@ void SNCX4::DoScaleRotate(Int32 row_padding)
     Int16 A, B, C, D;
     Int32 XScale, YScale, rot;
     Uint8 w, h;
-    Int32 Cx, Cy, LineX, LineY, outidx, x, y, clear;
+    Int32 Cx, Cy, outidx, x, y, clear;
+    Uint32 LineX, LineY;
     Uint8 bit = 0x80;
 
     XScale = RdW(0x1f8f);
@@ -508,6 +454,7 @@ void SNCX4::DoScaleRotate(Int32 row_padding)
     w = (Uint8)(m_Ram[0x1f89] & ~7);
     h = (Uint8)(m_Ram[0x1f8c] & ~7);
 
+    if (!w || !h) return;
     clear = (w + row_padding / 4) * h / 2;
     if (clear > (Int32)sizeof(m_Ram))
         clear = (Int32)sizeof(m_Ram);
@@ -516,8 +463,8 @@ void SNCX4::DoScaleRotate(Int32 row_padding)
     Cx = (Int16)RdW(0x1f83);
     Cy = (Int16)RdW(0x1f86);
 
-    LineX = (Cx << 12) - Cx * A - Cx * B;
-    LineY = (Cy << 12) - Cy * C - Cy * D;
+    LineX = (Uint32)(Cx * 4096) - (Uint32)(Cx * A) - (Uint32)(Cx * B);
+    LineY = (Uint32)(Cy * 4096) - (Uint32)(Cy * C) - (Uint32)(Cy * D);
 
     outidx = 0;
     for (y = 0; y < h; y++)
@@ -571,15 +518,15 @@ void SNCX4::DrawLine(Int32 X1, Int32 Y1, Int16 Z1, Int32 X2, Int32 Y2, Int16 Z2,
     C4WFY2Val = (Int16)m_Ram[0x1f87];
     C4WFDist  = (Int16)m_Ram[0x1f88];
     TransfWireFrame2();
-    X1 = (C4WFXVal + 48) << 8;
-    Y1 = (C4WFYVal + 48) << 8;
+    X1 = (C4WFXVal + 48) * 256;
+    Y1 = (C4WFYVal + 48) * 256;
 
     C4WFXVal = (Int16)X2;
     C4WFYVal = (Int16)Y2;
     C4WFZVal = Z2;
     TransfWireFrame2();
-    X2 = (C4WFXVal + 48) << 8;
-    Y2 = (C4WFYVal + 48) << 8;
+    X2 = (C4WFXVal + 48) * 256;
+    Y2 = (C4WFYVal + 48) * 256;
 
     C4WFXVal  = (Int16)(X1 >> 8);
     C4WFYVal  = (Int16)(Y1 >> 8);
@@ -611,6 +558,8 @@ void SNCX4::DrawLine(Int32 X1, Int32 Y1, Int16 Z1, Int32 X2, Int32 Y2, Int16 Z2,
 void SNCX4::DrawWireFrame()
 {
     Uint32 line = Rd3(0x1f80);
+    Uint32 previousEnd = 0;
+    bool haveEnd = false;
     Int32 i;
     for (i = m_Ram[0x0295]; i > 0; i--, line += 5)
     {
@@ -618,16 +567,16 @@ void SNCX4::DrawWireFrame()
         Int16 X1, Y1, Z1, X2, Y2, Z2;
         Uint8 l0 = RdMem(line), l1 = RdMem(line + 1);
         Uint8 l2 = RdMem(line + 2), l3 = RdMem(line + 3), l4 = RdMem(line + 4);
-        if (l0 == 0xff && l1 == 0xff)
-        {
-            Uint32 tmp = line - 5;
-            while (RdMem(tmp + 2) == 0xff && RdMem(tmp + 3) == 0xff)
-                tmp -= 5;
-            p1 = ((Uint32)m_Ram[0x1f82] << 16) | (RdMem(tmp + 2) << 8) | RdMem(tmp + 3);
-        }
-        else
-            p1 = ((Uint32)m_Ram[0x1f82] << 16) | (l0 << 8) | l1;
-        p2 = ((Uint32)m_Ram[0x1f82] << 16) | (l2 << 8) | l3;
+        const Uint32 bank = (Uint32)m_Ram[0x1f82] << 16;
+        const Uint32 first = (l0 << 8) | l1;
+        const Uint32 last = (l2 << 8) | l3;
+        const bool canDraw = first != 0xffff || haveEnd;
+        p1 = bank | (first == 0xffff ? previousEnd : first);
+        p2 = bank | last;
+        // Only earlier entries in THIS list can supply a continuation.
+        // This replaces the unbounded backwards ROM walk with O(1) work.
+        if (last != 0xffff) { previousEnd = last; haveEnd = true; }
+        if (!canDraw) continue;
 
         X1 = (Int16)((RdMem(p1 + 0) << 8) | RdMem(p1 + 1));
         Y1 = (Int16)((RdMem(p1 + 2) << 8) | RdMem(p1 + 3));
@@ -649,7 +598,7 @@ void SNCX4::TransformLines()
     C4WFScale = (Int16)m_Ram[0x1f8c];
 
     ptr = 0;
-    for (i = RdW(0x1f80); i > 0; i--, ptr += 0x10)
+    for (i = RdW(0x1f80); i > 0 && ptr + 10 < CX4_RAMSIZE; i--, ptr += 0x10)
     {
         C4WFXVal = (Int16)RdW(ptr + 1);
         C4WFYVal = (Int16)RdW(ptr + 5);
@@ -667,7 +616,7 @@ void SNCX4::TransformLines()
 
     ptr  = 0xb02;
     ptr2 = 0;
-    for (i = RdW(0xb00); i > 0; i--, ptr += 2, ptr2 += 8)
+    for (i = RdW(0xb00); i > 0 && ptr2 + 0x605 + 1 < CX4_RAMSIZE; i--, ptr += 2, ptr2 += 8)
     {
         C4WFXVal  = (Int16)RdW((m_Ram[ptr] << 4) + 1);
         C4WFYVal  = (Int16)RdW((m_Ram[ptr] << 4) + 5);
@@ -754,17 +703,18 @@ void SNCX4::SprDisintegrate()
     Int32 Cy = (Int16)RdW(0x1f83);
     Int32 scaleX = (Int16)RdW(0x1f86);
     Int32 scaleY = (Int16)RdW(0x1f8f);
-    Uint32 StartX = (Uint32)(-Cx * scaleX + (Cx << 8));
-    Uint32 StartY = (Uint32)(-Cy * scaleY + (Cy << 8));
+    Uint32 StartX = (Uint32)(-Cx * scaleX + (Cx * 256));
+    Uint32 StartY = (Uint32)(-Cy * scaleY + (Cy * 256));
     Int32 src = 0x600;
     Int32 clr = width * height / 2;
+    if (src + clr > CX4_RAMSIZE) return;
 
     memset(m_Ram, 0, clr);
     for (y = StartY, i = 0; i < height; i++, y += scaleY)
     {
         for (x = StartX, j = 0; j < width; j++, x += scaleX)
         {
-            if ((x >> 8) < width && (y >> 8) < height && (y >> 8) * width + (x >> 8) < 0x2000)
+            if (src < CX4_RAMSIZE && (x >> 8) < width && (y >> 8) < height && (y >> 8) * width + (x >> 8) < 0x2000)
             {
                 Uint8 pixel = (j & 1) ? (Uint8)(m_Ram[src] >> 4) : m_Ram[src];
                 Int32 idx = (y >> 11) * width * 4 + (x >> 11) * 32 + ((y >> 8) & 7) * 2;
@@ -800,14 +750,8 @@ void SNCX4::DmaTransfer()
     Uint32 src = Rd3(0x1f40);
     Int32  dst = RdW(0x1f45) & 0x1fff;
     Int32  len = RdW(0x1f43);
-    Int32  k;
-    for (k = 0; k < len; k++)
-    {
-        Int32 d = dst + k;
-        if (d >= (Int32)sizeof(m_Ram))
-            break;
-        m_Ram[d] = RdMem(src + k);
-    }
+    if (len > CX4_RAMSIZE - dst) len = CX4_RAMSIZE - dst;
+    for (Int32 k = 0; k < len; ++k) m_Ram[dst + k] = RdMem(src + k);
 }
 
 void SNCX4::Command(Uint8 uByte)
@@ -834,24 +778,25 @@ void SNCX4::Command(Uint8 uByte)
 
     case 0x05:   // propulsao (?)
     {
-        Int32 tmp = 0x10000;
+        Uint32 tmp = 0x10000;
         Uint16 d = RdW(0x1f83);
         if (d)
-            tmp = ((tmp / (Int32)d) * (Int32)RdW(0x1f81)) >> 8;
+            tmp = ((tmp / d) * RdW(0x1f81)) >> 8;
         WrW(0x1f80, (Uint16)tmp);
         break;
     }
 
     case 0x0d:   // define comprimento de vetor
     {
-        Int32 denom;
-        C41FXVal = (Int16)RdW(0x1f80);
-        C41FYVal = (Int16)RdW(0x1f83);
-        C41FDistVal = (Int16)RdW(0x1f86);
-        denom = ISqrt((Int32)C41FYVal * C41FYVal + (Int32)C41FXVal * C41FXVal);
-        m_tanval = denom ? (C41FDistVal / denom) : 0;
-        C41FYVal = (Int16)(((Int32)C41FYVal * m_tanval * 99) / 100);
-        C41FXVal = (Int16)(((Int32)C41FXVal * m_tanval * 98) / 100);
+        const Int32 x = (Int16)RdW(0x1f80);
+        const Int32 y = (Int16)RdW(0x1f83);
+        const Int32 len = (Int16)RdW(0x1f86);
+        const Uint32 norm2 = (Uint32)(x*x) + (Uint32)(y*y);
+        // Divide after retaining the fractional magnitude. Integer division
+        // of len / floor(sqrt(norm2)) previously lost the entire fraction.
+        const double scale = norm2 ? len / sqrt((double)norm2) : 0.0;
+        C41FXVal = (Int16)(x * scale * 0.98);
+        C41FYVal = (Int16)(y * scale * 0.99);
         WrW(0x1f89, (Uint16)C41FXVal);
         WrW(0x1f8c, (Uint16)C41FYVal);
         break;
@@ -859,18 +804,18 @@ void SNCX4::Command(Uint8 uByte)
 
     case 0x10:   // polar -> retangular
     {
-        Int32 tmp = ((Int32)RdW(0x1f83) * cx4_cos(RdW(0x1f80) & 0x1ff) * 2) >> 16;
+        Int32 tmp = ((Int32)(Int16)RdW(0x1f83) * cx4_cos(RdW(0x1f80) & 0x1ff)) >> 15;
         Wr3(0x1f86, (Uint32)tmp);
-        tmp = ((Int32)RdW(0x1f83) * cx4_sin(RdW(0x1f80) & 0x1ff) * 2) >> 16;
+        tmp = ((Int32)(Int16)RdW(0x1f83) * cx4_sin(RdW(0x1f80) & 0x1ff)) >> 15;
         Wr3(0x1f89, (Uint32)(tmp - (tmp >> 6)));
         break;
     }
 
     case 0x13:   // polar -> retangular
     {
-        Int32 tmp = ((Int32)RdW(0x1f83) * cx4_cos(RdW(0x1f80) & 0x1ff) * 2) >> 8;
+        Int32 tmp = ((Int32)RdW(0x1f83) * cx4_cos(RdW(0x1f80) & 0x1ff)) >> 7;
         Wr3(0x1f86, (Uint32)tmp);
-        tmp = ((Int32)RdW(0x1f83) * cx4_sin(RdW(0x1f80) & 0x1ff) * 2) >> 8;
+        tmp = ((Int32)RdW(0x1f83) * cx4_sin(RdW(0x1f80) & 0x1ff)) >> 7;
         Wr3(0x1f89, (Uint32)tmp);
         break;
     }
@@ -878,36 +823,20 @@ void SNCX4::Command(Uint8 uByte)
     case 0x15:   // pitagoras
         C41FXVal = (Int16)RdW(0x1f80);
         C41FYVal = (Int16)RdW(0x1f83);
-        C41FDist = (Int16)ISqrt((Int32)C41FXVal * C41FXVal + (Int32)C41FYVal * C41FYVal);
+        C41FDist = (Int16)ISqrt((Uint32)((Int32)C41FXVal * C41FXVal) + (Uint32)((Int32)C41FYVal * C41FYVal));
         WrW(0x1f80, (Uint16)C41FDist);
         break;
 
     case 0x1f:   // arco-tangente
-        C41FXVal = (Int16)RdW(0x1f80);
-        C41FYVal = (Int16)RdW(0x1f83);
-        if (C41FXVal == 0)
-        {
-            if (C41FYVal > 0)
-                C41FAngleRes = 0x80;
-            else
-                C41FAngleRes = 0x180;
-        }
-        else
-        {
-            C41FAngleRes = (Int16)(Atan2(C41FYVal, C41FXVal) / 2);
-            if (C41FXVal < 0)
-                C41FAngleRes = (Int16)(C41FAngleRes + 0x100);
-            C41FAngleRes = (Int16)(C41FAngleRes & 0x1FF);
-        }
-        WrW(0x1f86, (Uint16)C41FAngleRes);
+        WrW(0x1f86, VectorAngle((Int16)RdW(0x1f80), (Int16)RdW(0x1f83)));
         break;
 
     case 0x22:   // trapezoide
     {
         Int16 angle1 = (Int16)(RdW(0x1f8c) & 0x1ff);
         Int16 angle2 = (Int16)(RdW(0x1f8f) & 0x1ff);
-        Int32 tan1 = (cx4_cos(angle1) != 0) ? ((((Int32)cx4_sin(angle1)) << 16) / cx4_cos(angle1)) : (Int32)0x80000000;
-        Int32 tan2 = (cx4_cos(angle2) != 0) ? ((((Int32)cx4_sin(angle2)) << 16) / cx4_cos(angle2)) : (Int32)0x80000000;
+        Int32 tan1 = (cx4_cos(angle1) != 0) ? (((Int32)cx4_sin(angle1) * 65536) / cx4_cos(angle1)) : (Int32)0x80000000;
+        Int32 tan2 = (cx4_cos(angle2) != 0) ? (((Int32)cx4_sin(angle2) * 65536) / cx4_cos(angle2)) : (Int32)0x80000000;
         Int16 y = (Int16)(RdW(0x1f83) - RdW(0x1f89));
         Int32 j;
         for (j = 0; j < 225; j++)
@@ -915,8 +844,8 @@ void SNCX4::Command(Uint8 uByte)
             Int16 left, right;
             if (y >= 0)
             {
-                left  = (Int16)((((Int32)tan1 * y) >> 16) - RdW(0x1f80) + RdW(0x1f86));
-                right = (Int16)((((Int32)tan2 * y) >> 16) - RdW(0x1f80) + RdW(0x1f86) + RdW(0x1f93));
+                left  = (Int16)((((Uint32)tan1 * (Uint32)y) >> 16) - RdW(0x1f80) + RdW(0x1f86));
+                right = (Int16)((((Uint32)tan2 * (Uint32)y) >> 16) - RdW(0x1f80) + RdW(0x1f86) + RdW(0x1f93));
                 if (left < 0 && right < 0)
                 {
                     left = 1;
@@ -950,10 +879,8 @@ void SNCX4::Command(Uint8 uByte)
 
     case 0x25:   // multiplicacao
     {
-        Int32 foo = (Int32)Rd3(0x1f80);
-        Int32 bar = (Int32)Rd3(0x1f83);
-        foo *= bar;
-        Wr3(0x1f80, (Uint32)foo);
+        // The register retains only the low 24 bits; unsigned wrap is exact.
+        Wr3(0x1f80, Rd3(0x1f80) * Rd3(0x1f83));
         break;
     }
 

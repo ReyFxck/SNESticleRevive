@@ -98,6 +98,12 @@ void SnesSystem::SaveState(SnesStateT *pState)
             m_GSU.SaveState(pState->SRam+SNStateGSUOffset);
         }
     }
+    else if(m_pRom && (m_pRom->m_Flags & SNROM_FLAG_CX4)) {
+        if(m_uSramSize <= SNStateCX4Offset) {
+            memcpy(pState->SRam, m_SRam, SNStateCX4Offset);
+            m_CX4.SaveState(pState->SRam + SNStateCX4Offset);
+        }
+    }
     else if(m_bSPC7110) {
         constexpr size_t offset=SNES_SRAMSIZE-4096;
         static_assert(sizeof(SNSPC7110::Chip::State)+sizeof(SNSPC7110::RTC4513::State)<=4096,"SPC7110 state fits");
@@ -164,6 +170,9 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 
     if(m_pDsp==&m_DSP3 && (m_uSramSize>SNStateDSP3Offset ||
        !m_DSP3.RestoreState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes))) return FALSE;
+    const bool cx4 = m_pRom && (m_pRom->m_Flags & SNROM_FLAG_CX4);
+    if(cx4 && (m_uSramSize > SNStateCX4Offset ||
+               !m_CX4.ValidateState(pState->SRam + SNStateCX4Offset))) return FALSE;
     if(m_MSU1.Enabled()){
         SNMSU1::State msu;
         if(m_uSramSize>SNStateMSU1Offset)return FALSE;
@@ -266,6 +275,7 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset :
            m_pDsp == &m_DSP3 ? SNStateDSP3Offset :
            m_bSuperFX ? SNStateGSUOffset :
+           cx4 ? SNStateCX4Offset :
            m_bSPC7110 ? SNES_SRAMSIZE-4096 :
            m_ST011.Ready() ? SNST011::RamBytes :
            m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam);
@@ -292,6 +302,8 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
         RestartGSUDiagnosticWindow();
 #endif
     }
+
+    if(cx4 && !m_CX4.RestoreState(pState->SRam + SNStateCX4Offset)) return FALSE;
 
 	// Base RAM/SRAM were restored above so coprocessor maps already point at
 	// the restored backing bytes.
