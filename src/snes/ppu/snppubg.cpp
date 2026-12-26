@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include "types.h"
 #include "console.h"
 #include "snppu.h"
@@ -320,7 +321,7 @@ static void _GetScreenPtrs(SnesPPUScreenT **ppScreen, SnesPPU *pPPU, Uint32 uScr
 Uint32 g_RomLabBGMapReloads = 0;
 #endif
 
-Uint32 SnesPPURender::FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr)
+Uint32 SnesPPURender::FetchBG(const SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr)
 {
 	Uint32 uScrollX, uScrollY;
 	Uint32 uTileX, uTileY;
@@ -626,7 +627,7 @@ static void _FetchBGMode6LargeOffset(
 	}
 }
 
-Uint32 SnesPPURender::FetchBGOffset(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint16 *pOffset, Uint32 uOffsetMask, Bool bVOffset)
+Uint32 SnesPPURender::FetchBGOffset(const SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint16 *pOffset, Uint32 uOffsetMask, Bool bVOffset)
 {
 	SnesPPUScreenT *pScreen[4];
 
@@ -775,7 +776,7 @@ static Uint32 _FetchOffsetMode6LargeMap(
 	return uOffsetOR;
 }
 
-Uint32 SnesPPURender::FetchOffset(SnesBGInfoT *pBGInfo, Uint16 *pOffset,
+Uint32 SnesPPURender::FetchOffset(const SnesBGInfoT *pBGInfo, Uint16 *pOffset,
 	Int32 iLine, Uint32 &uOldVramAddr, Bool bVOffset)
 {
 	Uint32 uScrollX = pBGInfo->uScrollX;
@@ -900,6 +901,55 @@ void _SetBGMask(SNMaskT *pMask, SNMaskT *pWindow, Uint8 uWSel, Uint8 uWLog)
 		}
 	}
 
+}
+
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+Bool g_RomLabScanlineMetaCache = TRUE;
+Uint32 g_RomLabBGInfoHits = 0, g_RomLabBGInfoDecodes = 0;
+Uint32 g_RomLabOBJRangeUses = 0;
+#endif
+
+const SnesBGInfoT *SnesPPURender::GetBGInfo(const SnesPPURegsT *pRegs)
+{
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+    if (!g_RomLabScanlineMetaCache)
+    {
+        ++g_RomLabBGInfoDecodes;
+        DecodeBGInfo(m_BGInfo);
+        m_BGInfoValid = FALSE;
+        return m_BGInfo;
+    }
+#endif
+    /* Exact byte key: the eight configuration registers, then all eight
+       scroll words. Copy unaligned words safely; never read a padding byte.
+       HDMA and direct register changes match only when all inputs match. */
+    static_assert(offsetof(SnesPPURegsT, bg34nba) -
+                  offsetof(SnesPPURegsT, bgmode) == 7, "BG config layout");
+    static_assert(offsetof(SnesPPURegsT, bg4vofs) -
+                  offsetof(SnesPPURegsT, bg1hofs) == 14 &&
+                  sizeof(SnesReg16T) == 2, "BG scroll layout");
+    const Uint8 *raw = (const Uint8 *)pRegs;
+    Uint64 config, scroll0, scroll1;
+    __builtin_memcpy(&config, raw + offsetof(SnesPPURegsT, bgmode), 8);
+    __builtin_memcpy(&scroll0, raw + offsetof(SnesPPURegsT, bg1hofs), 8);
+    __builtin_memcpy(&scroll1, raw + offsetof(SnesPPURegsT, bg3hofs), 8);
+    if (m_BGInfoValid && m_BGInfoKey[0] == config &&
+        m_BGInfoKey[1] == scroll0 && m_BGInfoKey[2] == scroll1)
+    {
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+        ++g_RomLabBGInfoHits;
+#endif
+        return m_BGInfo;
+    }
+    DecodeBGInfo(m_BGInfo);
+    m_BGInfoKey[0] = config;
+    m_BGInfoKey[1] = scroll0;
+    m_BGInfoKey[2] = scroll1;
+    m_BGInfoValid = TRUE;
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+    ++g_RomLabBGInfoDecodes;
+#endif
+    return m_BGInfo;
 }
 
 void SnesPPURender::DecodeBGInfo(SnesBGInfoT *pBGInfo)

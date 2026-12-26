@@ -6,6 +6,31 @@ main in small independently testable commits. Preserve SNES timing, PCM
 and raster output; do not use ROM-specific shortcuts to hide core bugs.
 Never commit retail ROMs, user logs or private saves.
 
+## Current priorities — 2026-12-26
+
+The older checklist below is retained for historical context. Do not treat
+an unchecked implementation item from October as an absent feature today.
+
+| Priority | Area | Remaining work / exit criterion |
+| --- | --- | --- |
+| P0 | Physical PS2 / ordinary games | Reproduce the SMW scrolling cadence drop under identical settings and ELF; record core, frontend, GS submission/flip and frame intervals. Compare release and diagnostic variants without frameskip. |
+| P0 | Super FX / GSU | Exact kernels, cache and scheduler improvements landed; verify Star Fox gameplay and heavy GSU scenes at native cadence, and retain correctness on Yoshi's Island and other boards. |
+| P0 | SA-1 | Implemented with native CPU, shared-bus event scheduling and exact polling shortcuts. Measure dense SMRPG gameplay and a second demanding SA-1 workload; optimize the measured dominant path, not a chip-specific clock shortcut. |
+| P1 | PPU / DMA / HDMA | Verify Secret of Mana Mode 5 text and Mode 7 shake, Tales star/shadow scenes and EarthBound intro on current PS2 ELF; continue general BG/OBJ/color math and transfer optimization while preserving raster timing and native hires accuracy. |
+| P1 | Audio | Reproduce the short clicks reported at both full and reduced FPS. Separate SPC700/S-DSP sample generation, resampling and IOP transport from underruns. Preserve RF-AUDS2. |
+| P1 | CX4 | Existing implementation; audit arithmetic/commands, memory maps, state and representative X2/X3 gameplay. Do not infer completeness from an ordinary-game replay. |
+| P2 | Other cartridge hardware | DSP-3, ST010/ST011/ST018, SPC7110 and Sufami Turbo now have host integration coverage; verify actual hardware/game behavior. Review DSP-1/2, OBC1, S-DD1, S-RTC and any remaining unsupported hardware. DSP-4 is out of scope for optimization. |
+| P2 | Peripherals | Standard pads, multitap, Mouse on both ports, Scope, Justifier, NTT and experimental Twin Tap exist; inventory edge-case/specific-game protocols and verify on target. |
+| P2 | Saves and credits | HostFS opt-in SRAM/state routing and Mesen credits artwork are implemented. Verify HostFS write/load using compatible emulator/ps2link; Eclipse Blade Studio artwork still requires an authorized asset. |
+| P2 | Release closure | Restore the private headless PCSX2 executable when unavailable, verify physical console with matched captures; preserve checks and incremental CI cache. No ROMs/BIOS in Git. |
+
+There is no evidence-based universal completion percentage or guarantee of
+60 FPS on all titles. Host throughput and instruction counts are not
+physical PS2 frame timing; use the per-game cadence, p95 and worst frame
+intervals to close each issue. The reported Batman issue was subsequently
+reported working by the user, and Trials of Mana gameplay was reported
+stable except for the independent audio-click report.
+
 ## Audio and presentation
 
 - [x] Diagnose the Top Gear 3000 transport starvation in diag1.

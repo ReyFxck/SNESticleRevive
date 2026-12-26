@@ -67,7 +67,7 @@ struct SnesRenderObjT
 {
 	Uint16	uPosX;		// x position
 	Uint8	uPosY;
-	Uint8   uPad;
+	Uint8   uTileRange; // high nibble: first counted tile, low: count
 	Uint16	uTile;
 	Uint8	bHFlip;		// h-flip
 	Uint8	uVXOR;		// v-flip (usa width-1 nos modos retangulares)
@@ -231,6 +231,10 @@ private:
 
 	// derived state
 	SnesRenderObjT	m_Objs[SNESPPU_OBJ_NUM];
+    // Render-only cache, never part of a guest save state.
+    SnesBGInfoT m_BGInfo[4];
+    Uint64 m_BGInfoKey[3];
+    Bool m_BGInfoValid;
 	// Transient, same lifetime as this renderer; never aliases GS scratchpad.
 	SnesRenderObj8T m_ObjScratch[SNPPU_MAXOBJCHR] _ALIGN(16);
 
@@ -246,6 +250,7 @@ private:
     ISNPPUBlend    *m_pBlend;
 
 	void DecodeBGInfo(SnesBGInfoT *pBGInfo);
+    const SnesBGInfoT *GetBGInfo(const SnesPPURegsT *pRegs);
 	void DecodeWindows(SNMaskT *pWindow, SNMaskT *pBGWindow, Int32 iLine);
 
     void UpdateOBJVisibility(Uint8 *pObjY, Uint8 *pObjSize, Int32 iObj, Int32 nObjs);
@@ -253,13 +258,13 @@ private:
     Int32 CheckOBJ(Uint8 *pObjY, Uint8 *pObjSize, Int32 iObj, Int32 nObjs, Uint8 *pObjList, Int32 MaxObjLine, Int32 iLine);
     Int32 CheckOBJ(Uint8 *pObjList, Int32 iLine);
 
-    Uint32 FetchBG(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr);
-	Uint32 FetchBGOffset(SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint16 *pOffset, Uint32 uOffsetMask, Bool bVOffset);
-	Uint32 FetchOffset(SnesBGInfoT *pBGInfo, Uint16 *pOffset, Int32 iLine, Uint32 &uOldVramAddr, Bool bVOffset);
+    Uint32 FetchBG(const SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint32 &uOldVramAddr);
+	Uint32 FetchBGOffset(const SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine, Uint16 *pOffset, Uint32 uOffsetMask, Bool bVOffset);
+	Uint32 FetchOffset(const SnesBGInfoT *pBGInfo, Uint16 *pOffset, Int32 iLine, Uint32 &uOldVramAddr, Bool bVOffset);
 
 	void RenderLine8Planar(Int32 iLine, SnesRender8pInfoT *pRenderInfo);
 	void FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRenderInfo,
-	    SnesBGInfoT *BGInfo, const SnesPPURegsT *pRegs, Uint8 uBGMode,
+	    const SnesBGInfoT *BGInfo, const SnesPPURegsT *pRegs, Uint8 uBGMode,
 	    Uint8 uFetchLayers, SNMaskT **composePlanes, const Uint8 **composePixels);
 	void RenderLine8(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);
 	void RenderLine8Mode7(Int32 iLine,  SnesRender8pInfoT *pRenderInfo);

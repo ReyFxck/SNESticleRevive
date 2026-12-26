@@ -938,7 +938,7 @@ static void _FetchCHR4(Uint16 *pVram, Uint32 uBaseAddr, SnesRenderTileT *pTiles,
 	PROF_LEAVE("_FetchCHR4");
 }
 
-static void _FetchCHR(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,Uint8 *pMask)
+static void _FetchCHR(Uint8 *pLine, SnesPPU *pPPU, const SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,Uint8 *pMask)
 {
 	Uint32 uScrollY;
 	const SnesPPURegsT *pRegs = pPPU->GetRegs();
@@ -1442,7 +1442,7 @@ static void _FetchCHR4HiresPair_64(
 
 static void _FetchCHRHiresPair_64(
 	Uint8 *pMainLine, Uint8 *pSubLine, SnesPPU *pPPU,
-	SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles,
+	const SnesBGInfoT *pBGInfo, struct SnesRenderTileT *pTiles, Int32 nTiles,
 	Int32 iLine, Uint8 *pMainMask, Uint8 *pSubMask, Bool bOffset)
 {
 	Uint32 uScrollY = 0;
@@ -1631,7 +1631,7 @@ static void _FetchCHR8_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
     PROF_LEAVE("_FetchCHR8_64");
 }
 
-static void _FetchCHR_64(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo,
+static void _FetchCHR_64(Uint8 *pLine, SnesPPU *pPPU, const SnesBGInfoT *pBGInfo,
 	struct SnesRenderTileT *pTiles, Int32 nTiles, Int32 iLine,
 	Uint8 *pMask, Bool bOffset, Bool bHiresSubscreen)
 {
@@ -2398,8 +2398,21 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 			uTraceObjects++;
 		}
 #endif
-		_SnesPPUOBJCountedTileRange(pObj->uPosX, ObjX, pObj->uWidth,
-			&iTileX, &nTileCount);
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+        extern Bool g_RomLabScanlineMetaCache;
+        extern Uint32 g_RomLabOBJRangeUses;
+        if (!g_RomLabScanlineMetaCache)
+            _SnesPPUOBJCountedTileRange(pObj->uPosX, ObjX, pObj->uWidth,
+                &iTileX, &nTileCount);
+        else
+#endif
+        {
+            iTileX = pObj->uTileRange >> 4;
+            nTileCount = pObj->uTileRange & 15;
+#if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
+            ++g_RomLabOBJRangeUses;
+#endif
+        }
 		ObjX += iTileX << 3;
 		uSize = nTileCount << 3;
 		if (pObj->bHFlip)
@@ -2595,7 +2608,7 @@ static __attribute__((noinline)) Bool _SnesPPUTryEarlyNormalLine(
 // Keep the BG fetch/decode working set separate from the compositor.
 __attribute__((noinline))
 void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRenderInfo,
-    SnesBGInfoT *BGInfo, const SnesPPURegsT *pRegs, Uint8 uBGMode,
+    const SnesBGInfoT *BGInfo, const SnesPPURegsT *pRegs, Uint8 uBGMode,
     Uint8 uFetchLayers, SNMaskT **composePlanes, const Uint8 **composePixels)
 {
 	if ((pRegs->bgmode&7)!=7)
@@ -3180,7 +3193,8 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 {
 	SNMaskT BG3Pri;
 	Bool bBG3Pri;
-	SnesBGInfoT	BGInfo[4];
+    SnesBGInfoT mode7Info[4];
+    const SnesBGInfoT *BGInfo;
 	SnesRenderObj8T *const ObjLine = m_ObjScratch;
 	Int32 nObjLine;
 	Int32 nObjFetchedTiles = 0;
@@ -3247,19 +3261,20 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	{
 		/* _FetchMode7 le os registradores diretamente. Depois da busca, o
 		   compositor generico usa somente estes campos de BG1. */
-		BGInfo[0].uBitDepth = 8;
-		BGInfo[0].uScrollX = 0;
+		mode7Info[0].uBitDepth = 8;
+		mode7Info[0].uScrollX = 0;
         const Bool extbg = (pRegs->setini & 0x40) != 0;
-        BGInfo[0].Priority = extbg ? 8 : 7;
-        BGInfo[1].uBitDepth = extbg ? 7 : 0;
-        BGInfo[1].uScrollX = 0;
-        BGInfo[1].Priority = 4;
-		BGInfo[2].uBitDepth = 0;
-		BGInfo[3].uBitDepth = 0;
+        mode7Info[0].Priority = extbg ? 8 : 7;
+        mode7Info[1].uBitDepth = extbg ? 7 : 0;
+        mode7Info[1].uScrollX = 0;
+        mode7Info[1].Priority = 4;
+		mode7Info[2].uBitDepth = 0;
+		mode7Info[3].uBitDepth = 0;
+        BGInfo = mode7Info;
 	}
 	else
 	{
-		DecodeBGInfo(BGInfo);
+		BGInfo = GetBGInfo(pRegs);
 	}
 	PROF_LEAVE("DecodeBGInfo");
 	SNTARGET_END(BGFetch, _targetBGInfo);

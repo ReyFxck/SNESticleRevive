@@ -446,6 +446,9 @@ void SnesPPURender::UpdateOBJVisibility(Uint8 *pObjY, Uint8 *pObjSize, Int32 iOb
 			iObjectX -= 512;
 		_SnesPPUOBJCountedTileRange(m_Objs[iObj].uPosX, iObjectX,
 			m_Objs[iObj].uWidth, &iFirstTile, &nObjectTiles);
+        /* The horizontal interval is independent of the scanline. Reuse
+           the exact same geometry for CHR fetching, including X=$100. */
+        m_Objs[iObj].uTileRange = (Uint8)((iFirstTile << 4) | nObjectTiles);
 
 		if (_SnesPPUOBJVisibleX(m_Objs[iObj].uPosX,
 		                           m_Objs[iObj].uWidth))

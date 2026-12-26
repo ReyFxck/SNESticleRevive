@@ -71,6 +71,8 @@ extern Bool g_RomLabEarlyBGCache;
 extern Bool g_RomLabBGBorrowPixels;
 extern Uint32 g_RomLabBGPixelCopies, g_RomLabBGBorrowHits;
 extern Uint32 g_RomLabEarlyBGHits, g_RomLabBGMapReloads;
+extern Bool g_RomLabScanlineMetaCache;
+extern Uint32 g_RomLabBGInfoHits, g_RomLabBGInfoDecodes, g_RomLabOBJRangeUses;
 extern Uint32 g_RomLabOptHits, g_RomLabOptStores, g_RomLabNormalMode2Hits, g_RomLabOptMapHits, g_RomLabOptMapBypass;
 
 namespace {
@@ -106,6 +108,7 @@ struct RunResult
     std::vector<uint8_t> LastVideo;
     uint64_t CoreNanoseconds = 0;
     uint32_t BGPixelCopies = 0, BGBorrowHits = 0, BGMapReloads = 0;
+    uint32_t BGInfoHits = 0, BGInfoDecodes = 0, OBJRangeUses = 0;
     bool Diverged = false;
     uint64_t DivergenceIndex = 0;
     std::string Difference;
@@ -414,6 +417,7 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
     RomLabHooks::SetMainCpu(system.GetCpu());
     movie.Reset();
     g_RomLabBGPixelCopies = g_RomLabBGBorrowHits = g_RomLabBGMapReloads = 0;
+    g_RomLabBGInfoHits = g_RomLabBGInfoDecodes = g_RomLabOBJRangeUses = 0;
 
     const uint64_t totalFrames = options.Warmup + options.Frames;
     for (uint64_t relativeFrame = 0; relativeFrame < totalFrames;
@@ -487,6 +491,9 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
     result.BGPixelCopies = g_RomLabBGPixelCopies;
     result.BGBorrowHits = g_RomLabBGBorrowHits;
     result.BGMapReloads = g_RomLabBGMapReloads;
+    result.BGInfoHits = g_RomLabBGInfoHits;
+    result.BGInfoDecodes = g_RomLabBGInfoDecodes;
+    result.OBJRangeUses = g_RomLabOBJRangeUses;
     return result;
 }
 
@@ -519,6 +526,8 @@ static void PrintRunSummary(const Options &options, const RunResult &result,
            Percentile(durations, 1.00));
     printf("BG pixels: copies=%u borrowed=%u map-reloads=%u\n",
            result.BGPixelCopies, result.BGBorrowHits, result.BGMapReloads);
+    printf("Scanline metadata: BG hits=%u decodes=%u OBJ ranges borrowed=%u\n",
+           result.BGInfoHits, result.BGInfoDecodes, result.OBJRangeUses);
     printf("Last: frame=%u CPU=%06X SPC=%04X APU cpu->spc="
            "%02X/%02X/%02X/%02X spc->cpu=%02X/%02X/%02X/%02X\n",
            last.EmulatedFrame, last.CpuPC, last.SpcPC,
@@ -1824,6 +1833,120 @@ static bool CheckEarlyNormalRendering()
     return true;
 }
 
+/* Exact A/B metadata reuse across stable scanlines, HDMA-like register
+   changes, mode switches, OAM writes and the physical OBJ fetch limits. */
+static bool CheckScanlineMetadata()
+{
+    std::vector<uint8_t> expected;
+    std::vector<uint8_t> status;
+    for (unsigned fast=0; fast<2; ++fast)
+    {
+        g_RomLabScanlineMetaCache = fast != 0;
+        g_RomLabBGInfoHits = g_RomLabBGInfoDecodes = g_RomLabOBJRangeUses = 0;
+        SnesPPU ppu;
+        SnesPPURender render{};
+        render.SetPPU(&ppu);
+        ppu.SetPPURender(&render);
+        ppu.Reset();
+        uint32_t seed=0x65c816;
+        for (unsigned i=0; i<SNESPPU_VRAM_NUMWORDS; ++i)
+        {
+            seed=seed*1664525u+1013904223u;
+            *ppu.GetVramPtr(i)=(Uint16)(seed>>16);
+        }
+        for (unsigned i=0; i<256; ++i)
+            ppu.GetCGData()[i]=(Uint16)((i*317u)&0x7fff);
+        render.UpdateVRAMRange(0,SNESPPU_VRAM_NUMWORDS);
+        auto *r=const_cast<SnesPPURegsT *>(ppu.GetRegs());
+        ppu.Write8(0x2100,15);
+        r->tm=31; r->ts=31; r->cgwsel=2; r->cgadsub=0x7f;
+        CRenderSurface surface;
+        surface.Alloc(256,64,PixelFormatGetByEnum(PIXELFORMAT_RGBA8));
+        size_t pos=0, lineIndex=0;
+        for (unsigned frame=0; frame<16; ++frame)
+        {
+            ppu.Write8(0x2105,(Uint8)((frame&7)|((frame&1)?0xf0:0)));
+            ppu.Write8(0x2101,(Uint8)((frame&7)<<5));
+            ppu.Write8(0x2133,(Uint8)((frame&1)?0x43:0));
+            ppu.Write8(0x2107,0xc0); ppu.Write8(0x2108,0xd1);
+            ppu.Write8(0x2109,0xe2); ppu.Write8(0x210a,0xf3);
+            ppu.Write8(0x210b,0x40); ppu.Write8(0x210c,0x62);
+            ppu.Write8(0x2106,0);
+            auto *o=ppu.GetOAM();
+            memset(o->ObjEx,0,sizeof(o->ObjEx));
+            const unsigned xValues[]={0,1,7,248,255,256,257,480,504,505,511,128};
+            for(unsigned j=0;j<SNESPPU_OBJ_NUM;++j)
+            {
+                unsigned x=xValues[(j+frame)%12];
+                o->Objs[j].uX=(Uint8)x;
+                o->Objs[j].uY=(Uint8)(j<48?((j*3)&31):120+j);
+                o->Objs[j].uTile=(Uint8)(j*15+frame);
+                o->Objs[j].uAttrib=(Uint8)(j*11);
+                o->ObjEx[j>>2]|=(Uint8)(((x>>8)|((j&1)<<1))<<((j&3)*2));
+            }
+            render.UpdateOAM();
+            ppu.BeginFrame();
+            render.BeginRender(&surface);
+            for (unsigned l=1; l<=64; ++l)
+            {
+                // Each mutation remains constant for four lines. Cover all
+                // eight configuration bytes and all eight scroll words.
+                if ((l&3)==1)
+                {
+                    unsigned part=(l-1)/4;
+                    if(part<8)
+                    {
+                        unsigned addr=0x2105+part;
+                        Uint8 value=(Uint8)(frame*17+l*13);
+                        if(part==0) value=(Uint8)((frame&7)|((frame&2)?0x30:0));
+                        ppu.Write8(addr,value);
+                    }
+                    else
+                    {
+                        ppu.Write8(0x210d+(part-8),(Uint8)(l*11+frame));
+                        ppu.Write8(0x210d+(part-8),(Uint8)(l*7));
+                    }
+                }
+                if(l==33)
+                {
+                    // Re-evaluation invalidates the OBJ geometry mid-frame.
+                    o->Objs[0].uX^=0xff;
+                    o->ObjEx[0]^=3;
+                    render.UpdateOAM();
+                }
+                if(l==49) ppu.Write8(0x2105,(Uint8)((frame+1)&7));
+                render.RenderLine(l);
+                const uint8_t *pixels=surface.GetLinePtr(l-1);
+                if(!fast)
+                {
+                    expected.insert(expected.end(),pixels,pixels+1024);
+                    status.push_back(r->stat77);
+                }
+                else if(memcmp(expected.data()+pos,pixels,1024) ||
+                        status[lineIndex]!=r->stat77)
+                {
+                    fprintf(stderr,"scanline metadata divergence frame=%u line=%u\n",frame,l);
+                    render.EndRender();
+                    g_RomLabScanlineMetaCache=TRUE;
+                    return false;
+                }
+                pos+=1024; ++lineIndex;
+            }
+            render.EndRender();
+            ppu.EndFrame();
+            ppu.AdvanceField();
+        }
+        if(fast && (!g_RomLabBGInfoHits || !g_RomLabBGInfoDecodes || !g_RomLabOBJRangeUses))
+            return false;
+        if(!fast && (g_RomLabBGInfoHits || g_RomLabOBJRangeUses))
+            return false;
+    }
+    g_RomLabScanlineMetaCache=TRUE;
+    printf("Scanline metadata: PASS (1024 lines, all modes, scroll/config changes, OBJ range/time-over; %u BG hits, %u decodes, %u OBJ ranges)\n",
+           g_RomLabBGInfoHits,g_RomLabBGInfoDecodes,g_RomLabOBJRangeUses);
+    return true;
+}
+
 /* Exact mapped-source versus trapped-source DMA: the latter always takes
    the old staging-buffer route. Test page/bank wraps, odd tails and
    split budgets; compare every intermediate channel/PPU/CPU state. */
@@ -2864,7 +2987,7 @@ static int SelfTestCommand()
     if (!SnesPPUCheckOffset8Row()) return 1;
     puts("OPT default row: PASS (270336 tile descriptors; scalar pixel-coordinate reference)");
     if (!CheckOptMapPolicy() || !CheckOptLineRendering()) return 1;
-    if (!CheckEarlyNormalRendering() || !CheckBGScrollRendering())
+    if (!CheckEarlyNormalRendering() || !CheckBGScrollRendering() || !CheckScanlineMetadata())
         return 1;
     if (!CheckSDD1MapAndSpeed())
     {
@@ -3117,6 +3240,9 @@ int main(int argc, char **argv)
     const char *disablePlainWords = getenv("ROMLAB_DISABLE_PLAIN_WORDS");
     if (disablePlainWords && strcmp(disablePlainWords, "1") == 0)
         g_RomLabPlainWords = FALSE;
+    const char *disableScanlineMeta = getenv("ROMLAB_DISABLE_SCANLINE_META_CACHE");
+    if (disableScanlineMeta && strcmp(disableScanlineMeta, "1") == 0)
+        g_RomLabScanlineMetaCache = FALSE;
     const char *disableBGBorrow = getenv("ROMLAB_DISABLE_BG_BORROW");
     if (disableBGBorrow && strcmp(disableBGBorrow, "1") == 0)
         g_RomLabBGBorrowPixels = FALSE;
