@@ -19,4 +19,6 @@ CI cannot trigger expiration until a later eligible push.
 The planner and publisher verify that the tested SHA is still current main.
 No stable release or fixed preview is deleted, no new branches/PRs created,
 and no nightly binary or tag is committed into the source tree. The only
-write-enabled workflow jobs are the release planner and publisher.
+write-enabled workflow jobs are the release planner, publisher and the narrowly
+scoped Preview 1 notes synchronizer. Updating the fixed preview notes does not
+replace its tag, source commit or binary assets.

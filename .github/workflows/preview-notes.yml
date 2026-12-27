@@ -1,0 +1,53 @@
+name: Sync Preview 1 release notes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/releases/1.1.2-pre1.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-1-release-notes
+  cancel-in-progress: false
+
+jobs:
+  sync-notes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Update only the fixed Preview 1 description
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=1.1.2-pre1
+          baseline=1.1.1
+          expected=e916c42d49bccefbac745e6a14e160f0c02f9127
+          endpoint="repos/$GITHUB_REPOSITORY/releases/tags/$tag"
+          test "$(git rev-parse "$tag^{commit}")" = "$expected"
+          git merge-base --is-ancestor "$baseline^{commit}" "$expected"
+          before=$(gh api "$endpoint")
+          jq -e --arg t "$tag" '.id == 499018566 and .tag_name == $t and .prerelease and (.draft | not)' <<<"$before" >/dev/null
+          count=$(git rev-list --count "$baseline..$expected")
+          test "$count" = 255
+          notes=$(mktemp)
+          cp docs/releases/1.1.2-pre1.md "$notes"
+          printf '\n---\n\nCommit: `%s`  \nAll commits / Todos os commits / Todos los commits: %s ([compare](https://github.com/%s/compare/%s...%s), also in COMMITS.txt).\n' \
+            "$expected" "$count" "$GITHUB_REPOSITORY" "$baseline" "$expected" >> "$notes"
+          # A documentation-only edit: never rebuild, retag, delete or upload assets.
+          gh release edit "$tag" --notes-file "$notes"
+          after=$(gh api "$endpoint")
+          jq -e --rawfile notes "$notes" '.body == $notes or (.body | rtrimstr("\n")) == ($notes | rtrimstr("\n"))' <<<"$after" >/dev/null
+          fingerprint() {
+            jq -S '{id,tag_name,target_commitish,name,draft,prerelease,assets: [.assets[] | {id,name,size,digest}] | sort_by(.id)}'
+          }
+          test "$(fingerprint <<<"$before")" = "$(fingerprint <<<"$after")"
