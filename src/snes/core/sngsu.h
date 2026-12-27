@@ -476,9 +476,15 @@ private:
                       "noncontiguous bus delays");
         Uint32 delays;
         // Copy the object representation, not a type-punned Int16 pointer.
-        // With constant size/alignment GCC emits a single word load/test.
-        memcpy(&delays, reinterpret_cast<const Uint8 *>(this) +
-               offsetof(SNGSU, m_RomDelay), sizeof(delays));
+        const Uint8 *bytes = reinterpret_cast<const Uint8 *>(this) +
+                             offsetof(SNGSU, m_RomDelay);
+#if defined(__GNUC__)
+        // GCC's R5900 backend otherwise lowers the byte-pointer memcpy to
+        // four lbu/sb pairs, even with the member alignment assertion.
+        __builtin_memcpy(&delays, __builtin_assume_aligned(bytes, 4), sizeof(delays));
+#else
+        memcpy(&delays, bytes, sizeof(delays));
+#endif
         return delays != 0;
     }
     Uint32 m_RamPendingAddr;

@@ -43,8 +43,12 @@ member offsets calculated by the compiler. No timing or event-order change,
 no new guest assumptions, no frame skipping, no DSP-4 or RF-AUDS2 changes.
 
 On the x86-64 portable build, inspection confirms a single 32-bit load and
-test in the fetch path. The EE report from the new CI run is needed to
-confirm the intended native instruction selection.
+test in the fetch path. The first native Diag1-hires report (build
+52121008919, object d90c–d930) exposed an R5900 GCC limitation: despite
+the aligned source member, it expanded the byte-pointer copy into four
+`lbu`, four `sb`, and a stack `lw`. Explicitly communicate the alignment
+using the existing project pattern `__builtin_assume_aligned` and
+`__builtin_memcpy`. Recheck the native report before recommending an ELF.
 
 ## Portable replay
 
