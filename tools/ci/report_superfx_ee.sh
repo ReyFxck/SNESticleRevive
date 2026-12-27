@@ -2,8 +2,8 @@
 # Keep native EE evidence separate from the downloadable packed ELF.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-variant=${1:?usage: report_superfx_ee.sh release|diag1|diag1-hires|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-gsu-local-pc}
-case "$variant" in release|diag1|diag1-hires|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-gsu-local-pc) ;; *) exit 2;; esac
+variant=${1:?usage: report_superfx_ee.sh release|diag1|diag1-hires|diag2|diag1-jit-cache|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-gsu-local-pc}
+case "$variant" in release|diag1|diag1-hires|diag2|diag1-jit-cache|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-gsu-local-pc) ;; *) exit 2;; esac
 build="$PWD/build/ci-$variant"
 out="$PWD/ee-report/$variant"
 mkdir -p "$out"
@@ -33,7 +33,7 @@ cp "$build/.meta/compile-mode.txt" "$out/compile-mode.txt"
 "$objdump" -drC "$obj" > "$out/sngsu-disassembly.txt"
 "$nm" -S --size-sort -C "$obj" > "$out/sngsu-symbols.txt"
 # Include scheduler and compositor assembly without enlarging the release ELF.
-for part in snes/core/snes snes/ppu/snppurender8; do
+for part in snes/core/snes snes/ppu/snppurender8 snes/ppu/snppublend_gs snes/apu/snspctimer snes/cpu/sncpu snes/core/sndma; do
     "$objdump" -drC "$build/$part.o" > "$out/${part##*/}-disassembly.txt"
 done
 test -s "$out/sngsu-disassembly.txt"

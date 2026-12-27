@@ -80,7 +80,7 @@ static int run(unsigned n, unsigned *ticks)
         got.q=VU1_MEM[REVIVE_VU1_OUTPUT+i];
         if(memcmp(&got.v,&output[i],16)) {
             printf("VU1 mismatch n=%u q=%u: %08x %08x %08x %08x\n",n,i,
-                   got.v.w[0],got.v.w[1],got.v.w[2],got.v.w[3]);
+                   (unsigned)got.v.w[0],(unsigned)got.v.w[1],(unsigned)got.v.w[2],(unsigned)got.v.w[3]);
             return 0;
         }
     }

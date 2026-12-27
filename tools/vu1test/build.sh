@@ -14,5 +14,5 @@ out=Path(sys.argv[1]); b=(out/'quad.bin').read_bytes()
 assert 0 < len(b) <= 255*8 and len(b)%8==0
 (out/'quad_micro.h').write_text('static const unsigned char quad_micro[] = {'+','.join(map(str,b))+'};\n')
 PY
-mips64r5900el-ps2-elf-gcc -G0 -O2 -Wall -I"$out" -I"$PS2SDK/common/include" -I"$PS2SDK/ee/include" \
-    probe.c -L"$PS2SDK/ee/lib" -lcglue -ldebug -lkernel -lc -o "$out/SNESticle-vu1-probe.elf"
+mips64r5900el-ps2-elf-gcc -G0 -O2 -Wall -D_EE -DPS2 -I"$out" -I"$PS2SDK/common/include" -I"$PS2SDK/ee/include" \
+    probe.c -L"$PS2SDK/ee/lib" -lpatches -lcglue -ldebug -lkernel -lc -o "$out/SNESticle-vu1-probe.elf"
