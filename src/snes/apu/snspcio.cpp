@@ -199,8 +199,7 @@ Uint8 SNSpcIO::Read8Trap(SNSpcT *pSpc, Uint32 uAddr)
 		return pSpc->Mem[uAddr];
 
 	case 0xF3:
-		pIO->m_pSpcDsp->Sync();
-		return pIO->m_pSpcDsp->Read8(pSpc->Mem[0xF2]);
+		return pIO->m_pSpcDsp->ReadQueued8(pSpc->Mem[0xF2]);
 	case 0xF4: // port 0-4
 	case 0xF5:
 	case 0xF6:
@@ -276,10 +275,15 @@ void SNSpcIO::Write8Trap(SNSpcT *pSpc, Uint32 uAddr, Uint8 uData)
 		/* DSPADDR.7 is a read-only mirror, not a writable alias. */
 		if (!CanWriteDspPort(pSpc->Mem[0xF2]))
 			break;
-		while (!pIO->m_pSpcDsp->EnqueueWrite(SNSPCGetCounter(pSpc, SNSPC_COUNTER_FRAME), pSpc->Mem[0xF2] & 0x7F, uData))
 		{
-			pIO->m_pSpcDsp->Sync();
-		}
+            // The SPC may carry a partial instruction into the new frame.
+            // A negative frame-relative stamp belongs at its start, not
+            // near UINT32_MAX where it would block the entire write queue.
+            const Int32 frameCycle = SNSPCGetCounter(pSpc, SNSPC_COUNTER_FRAME);
+            const Uint32 stamp = frameCycle > 0 ? (Uint32)frameCycle : 0;
+            while (!pIO->m_pSpcDsp->EnqueueWrite(stamp, pSpc->Mem[0xF2] & 0x7F, uData))
+                pIO->m_pSpcDsp->Sync();
+        }
 		//pIO->m_pSpcDsp->Write8(pSpc->Mem[0xF2] & 0x7F, uData);
 		break;
 

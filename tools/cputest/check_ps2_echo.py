@@ -60,7 +60,7 @@ def check(n,mv,ev):
    dest=pc+4+4*signed(w,16) if op==7 and signed(r[rs],64)>0 else pc+8 if op==7 else r[rs]&0xffffffff
    ins(code[pc+4]);pc=dest
   else:ins(w);pc+=4
- expected=[clamp((clamp(a>>7)*mv+b*ev)>>6) for a,b in zip(main,echo)]
+ expected=[clamp((clamp(a>>7)*mv+b*ev)>>7) for a,b in zip(main,echo)]
  assert mem[0x200000]==b'\xa5'*16+struct.pack('<'+'h'*n,*expected)+b'\xa5'*16,(n,mv,ev)
 for _ in range(2000):check(rng.choice([8,16,24,512,1024,1072]),rng.randrange(-128,128),rng.randrange(-128,128))
 print(json.dumps({'result':'PASS','cases':2000,'scope':'compiled R5900 echo MMI, int32 extremes, signed volumes, PCM and destination guards','limits':'modeled instructions, not PS2 playback or FPS'}))

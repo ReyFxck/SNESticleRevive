@@ -14,6 +14,11 @@
 #define SNSPCDSP_DETERMINISMSAFE (0)
 #define SNSPCDSP_DEBUGPRINT (CODE_DEBUG && FALSE)
 
+#if SNESTICLE_ROMLAB
+Uint64 g_RomLabDspPendingReads = 0;
+#endif
+
+
 SNSpcDsp::SNSpcDsp() : m_pMem(0), m_pShadow(0), m_pRomEnable(0)
 {
 	memset(m_pMixer, 0, sizeof(m_pMixer));
@@ -27,6 +32,22 @@ void SNSpcDsp::Reset()
 	m_Queue.Reset();
 }
 
+// Shared register-only semantics for both the mixer register file
+// and the CPU-facing projection. Voice callbacks remain mixer-only.
+static void ApplyDspRegisterWrite(Uint8 *regs, Uint32 addr, Uint8 data)
+{
+    regs[addr] = data;
+    if (addr == SNSPCDSP_REG_FLG && (data & 0x80))
+    {
+        regs[SNSPCDSP_REG_FLG] |= 0x60;
+        regs[SNSPCDSP_REG_KOFF] = regs[SNSPCDSP_REG_KON] = regs[SNSPCDSP_REG_ENDX] = 0;
+    }
+    else if (addr == SNSPCDSP_REG_ENDX)
+        regs[SNSPCDSP_REG_ENDX] = 0;
+    else if (addr == SNSPCDSP_REG_KON)
+        regs[SNSPCDSP_REG_ENDX] &= ~data;
+}
+
 void SNSpcDsp::Write8(Uint32 uAddr, Uint8 uData)
 {
 	Int32 iChannel;
@@ -38,20 +59,13 @@ void SNSpcDsp::Write8(Uint32 uAddr, Uint8 uData)
 		ConDebug("dsp[%02X] %02X\n", uAddr, uData);
 #endif
 
-	m_Regs[uAddr] = uData;
+	ApplyDspRegisterWrite(m_Regs, uAddr, uData);
 
 	switch (uAddr)
 	{
-	case SNSPCDSP_REG_FLG:
-		if (uData & 0x80)
-		{
-			// soft reset
-			m_Regs[SNSPCDSP_REG_FLG] |= 0x40 | 0x20; // enable mute, disable echo
-			m_Regs[SNSPCDSP_REG_KOFF] = 0;
-			m_Regs[SNSPCDSP_REG_KON] = 0;
-		m_Regs[SNSPCDSP_REG_ENDX] = 0;
-		}
-		break;
+    case SNSPCDSP_REG_FLG:
+        // Register-only soft reset effects were applied above.
+        break;
     case SNSPCDSP_REG_KON:
 		// if a channel has keyoff set, it can't be keyed on
 
@@ -70,8 +84,6 @@ void SNSpcDsp::Write8(Uint32 uAddr, Uint8 uData)
 		}
 		break;
     case SNSPCDSP_REG_ENDX:
-        // reset endx
-	m_Regs[SNSPCDSP_REG_ENDX] = 0;
         break;
 	case SNSPCDSP_REG_KOFF:
 		if (uData != 0)
@@ -138,6 +150,19 @@ Uint8 SNSpcDsp::Read8(Uint32 uAddr)
 	return m_Regs[uAddr];
 }
 
+/* The SPC can read its own pending writes without consuming the mixer
+   queue. Enqueue maintains the readback projection in O(1), so tight
+   sound-driver register polling does not scan the pending writes. ENVX
+   and OUTX still reflect the last rendered mixer state. */
+Uint8 SNSpcDsp::ReadQueued8(Uint32 uAddr)
+{
+    if (m_Queue.IsEmpty()) return Read8(uAddr);
+#if SNESTICLE_ROMLAB
+    ++g_RomLabDspPendingReads;
+#endif
+    return m_QueuedRegs[uAddr & 0x7f];
+}
+
 /* The DSP sees physical ARAM, not the SPC700 IPL read overlay. */
 Uint8 SNSpcDsp::ReadSampleByte(Uint16 addr) const
 {
@@ -195,7 +220,12 @@ void SNSpcDsp::KeyOff(Int32 iChannel)
 
 Bool SNSpcDsp::EnqueueWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData)
 {
-	return m_Queue.Enqueue(uCycle, uAddr, uData);
+    uAddr &= 0x7f;
+    const Bool first = m_Queue.IsEmpty();
+    if (!m_Queue.Enqueue(uCycle, uAddr, uData)) return FALSE;
+    if (first) memcpy(m_QueuedRegs, m_Regs, sizeof(m_QueuedRegs));
+    ApplyDspRegisterWrite(m_QueuedRegs, uAddr, uData);
+    return TRUE;
 }
 
 void SNSpcDsp::Sync(Uint32 uCycle)

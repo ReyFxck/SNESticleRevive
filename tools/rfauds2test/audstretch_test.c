@@ -102,6 +102,29 @@ static void CheckNearUnityTransitions(void)
     assert(fabs(total-expected)<1.1);
 }
 
+/* Short non-constant packets at any expansion rate must preserve both
+   endpoints, even when the overlap would cover the entire packet. */
+static void CheckShortPacketEndpoints(void)
+{
+    AudStretchPCM s;
+    AudStretchReset(&s);
+    int16_t l[96],r[96],ol[193],orr[193];
+    for (unsigned k=0;k<4096;++k) {
+        unsigned n=k%96+1, rate=16384+(k*137u)%16385;
+        for(unsigned i=0;i<n;++i) {
+            l[i]=(int16_t)(k*1901u+i*723u);
+            r[i]=(int16_t)(k*3037u-i*149u);
+        }
+        ol[2*n]=111; orr[2*n]=-222;
+        unsigned out=AudStretchExpand(&s,rate,l,r,n,ol,orr);
+        assert(out>=n && out<=2*n);
+        assert(ol[0]==l[0] && orr[0]==r[0]);
+        assert(ol[out-1]==l[n-1] && orr[out-1]==r[n-1]);
+        assert(ol[2*n]==111 && orr[2*n]==-222);
+    }
+    puts("audstretch short non-constant packet endpoints: PASS (4096 cases)");
+}
+
 int main(void)
 {
     /* DC, actual output length, reset, unity, variable chunk sizes and
@@ -141,6 +164,7 @@ int main(void)
         assert(Envelope(hz,rate)>0.93);
     }
     CheckNearUnityTransitions();
+    CheckShortPacketEndpoints();
     puts("audstretch: PASS (4096 count/guard cases, exact DC/normal speed, stereo, tone preservation)");
     return 0;
 }

@@ -1,5 +1,6 @@
 /* Preserve complete mixer PCM and voice feedback across PMON changes.
-   Reference hashes updated after independently tested GAIN/KON/ENDX fixes;
+   Reference hashes updated after independently tested GAIN/KON/ENDX,
+   timestamped writes, echo-feedback saturation and DAC gain fixes;
    see docs/DSP_VOICE_LIFECYCLE.md. Synthetic BRR data only. */
 #include <cstdio>
 #include <cstdint>
@@ -501,8 +502,8 @@ int main()
 {
 	static const Uint32 rates[] = { 32000, 44100, 48000, 24000 };
 	static const uint64_t expected[] = {
-		UINT64_C(0xA3FC2067163528C1), UINT64_C(0xC1023CB344E4213E),
-		UINT64_C(0x08075BBE2965A121), UINT64_C(0xB6992EB49FF2FBDC)
+		UINT64_C(0x40A222946EF03CCB), UINT64_C(0xF939CB6ECED41529),
+		UINT64_C(0x4ABB846249456CA3), UINT64_C(0xC6411D867037B946)
 	};
 	int failures = CheckEchoWriteDisable() ? 0 : 1;
 	if (!CheckMasterMute()) failures++;
@@ -520,7 +521,7 @@ int main()
 			(unsigned)rates[i], (unsigned long long)result);
 		if (result != expected[i]) failures++;
 	}
-	static const uint64_t extendedExpected[] = { UINT64_C(0x31AAB3F8E2149647), UINT64_C(0x4325F810178D83C3), UINT64_C(0x61EE986449893AB7), UINT64_C(0x557114783CE77A99) };
+	static const uint64_t extendedExpected[] = { UINT64_C(0xD06E3FA0FD6BF507), UINT64_C(0x9AABD4394F19C46C), UINT64_C(0xCD0D5DD921465248), UINT64_C(0x81CFFF0DB78445AC) };
 	for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); i++)
 	{
 		uint64_t result = Exercise(rates[i], true);
@@ -530,8 +531,8 @@ int main()
 	}
     // Reference hashes from the corrected scalar mixer; PS2 prefix/tail and cache variants must match.
     static const uint64_t fixedExpected[] = {
-        UINT64_C(0xFCC5B277C9D49D2C), UINT64_C(0x9A44E267FE234202),
-        UINT64_C(0xDF140B2C78BF97AF), UINT64_C(0x2B877549177DCC13)
+        UINT64_C(0x5BB0A4E816DCEA90), UINT64_C(0x9CBAE02E9B61C3CB),
+        UINT64_C(0x6C361821C65140BE), UINT64_C(0xCA96474276E8DAB9)
     };
     for (Uint32 i = 0; i < sizeof(rates)/sizeof(rates[0]); ++i)
     {

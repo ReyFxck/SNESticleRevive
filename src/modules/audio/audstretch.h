@@ -155,10 +155,15 @@ static inline uint32_t AudStretchExpand(AudStretchPCM *s, uint32_t step,
     memcpy(orr,r,best*sizeof(*r));
     /* Crossfade before the backward splice, not after it. At weight 1
        the final sample is exactly the sample before the repeated region. */
-    for (uint32_t j=0;j<fade;++j) {
-        int32_t a=(int32_t)best-(int32_t)fade+(int32_t)j;
+    // A very short packet can be entirely covered by the overlap.
+    // Leave its first original sample unchanged (including n == 1).
+    // Otherwise the previous packet could leak directly into the new
+    // packet boundary even though the source PCM has not been lost.
+    const uint32_t blend = fade < best ? fade : best - 1u;
+    for (uint32_t j=0;j<blend;++j) {
+        int32_t a=(int32_t)best-(int32_t)blend+(int32_t)j;
         int32_t b=a-(int32_t)delay;
-        int32_t w=(int32_t)((j+1u)*AUD_RATE_ONE/fade);
+        int32_t w=(int32_t)((j+1u)*AUD_RATE_ONE/blend);
         int32_t dl=AudStretchSample(l,s->l,s->count,b)-l[a];
         int32_t dr=AudStretchSample(r,s->r,s->count,b)-r[a];
         ol[a]=(int16_t)(l[a]+dl*w/(int32_t)AUD_RATE_ONE);

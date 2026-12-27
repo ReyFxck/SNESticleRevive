@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "types.h"
+#include "mixbuffer.h"
+#include "audframeschedule.h"
 #include "dataio.h"
 #include "pixelformat.h"
 #include "rendersurface.h"
@@ -64,6 +66,9 @@ extern Uint64 g_RomLabBlockMoveBytes;
 extern Uint64 g_RomLabAPUPollReads;
 extern Uint64 g_RomLabSCPUPollSkipped;
 extern Uint64 g_RomLabSCPUPollExecuted;
+extern Uint64 g_RomLabDspPendingReads, g_RomLabDspWriteSplits;
+extern Uint64 g_RomLabDspFinalBlocks, g_RomLabDspEchoSaturations;
+
 
 extern Bool SnesPPUCheckOffset8Row();
 extern Bool g_RomLabOptCache;
@@ -99,6 +104,61 @@ struct Options
     bool ForceState = false;
     bool ContinueOnDivergence = false;
     bool Quiet = false;
+    bool AudioAudit = false;
+};
+
+// Optional native-rate PCM audit; only numeric summaries are emitted.
+// Default ROM Lab still uses the silent deterministic mixer for existing
+// CPU/PPU comparisons. This sink follows the same sample schedule as PS2.
+struct AudioAuditStats
+{
+    uint64_t Frames = 0, Hash = UINT64_C(1469598103934665603);
+    uint64_t LargeSteps = 0, Clipped = 0, ZeroFrames = 0;
+    uint32_t PeakStep = 0, LongestZeroRun = 0;
+};
+class AudioAuditSink : public CMixBuffer
+{
+    Uint32 phase = 0, hz;
+    Int16 previous[2] = {};
+    uint32_t zeroRun = 0;
+    bool havePrevious = false, measure = false;
+public:
+    AudioAuditStats Stats;
+    explicit AudioAuditSink(bool pal) : hz(pal ? 50 : 60) {}
+    void SetMeasured(bool enabled) { measure = enabled; }
+    void GetFormat(Uint32 *rate, Uint32 *bits, Uint32 *channels) override
+        { *rate = 32000; *bits = 16; *channels = 2; }
+    Int32 GetOutputSamples() override
+        { return AudFrameScheduleNext(&phase, 32000, hz, 4); }
+    void OutputSamplesStereo(Int16 *l, Int16 *r, Int32 count) override
+    {
+        if (!measure) return;
+        for (Int32 i=0; i<count; ++i)
+        {
+            const Int16 sample[2]={l[i],r[i]};
+            bool large=false;
+            for (unsigned ch=0;ch<2;++ch)
+            {
+                Stats.Hash ^= (Uint16)sample[ch];
+                Stats.Hash *= UINT64_C(1099511628211);
+                if (sample[ch]==32767 || sample[ch]==-32768) ++Stats.Clipped;
+                if (havePrevious)
+                {
+                    const uint32_t step=(uint32_t)std::abs((int)sample[ch]-previous[ch]);
+                    Stats.PeakStep=std::max(Stats.PeakStep,step);
+                    large |= step>=16384;
+                }
+                previous[ch]=sample[ch];
+            }
+            havePrevious=true;
+            Stats.LargeSteps += large;
+            ++Stats.Frames;
+            if (!sample[0] && !sample[1]) {
+                ++Stats.ZeroFrames; ++zeroRun;
+                Stats.LongestZeroRun=std::max(Stats.LongestZeroRun,zeroRun);
+            } else zeroRun=0;
+        }
+    }
 };
 
 struct RunResult
@@ -107,6 +167,9 @@ struct RunResult
     std::unique_ptr<SnesStateT> FinalState;
     std::vector<uint8_t> LastVideo;
     uint64_t CoreNanoseconds = 0;
+    AudioAuditStats Audio;
+    uint64_t DspPendingReads=0, DspWriteSplits=0, DspFinalBlocks=0, DspEchoSaturations=0;
+
     uint32_t BGPixelCopies = 0, BGBorrowHits = 0, BGMapReloads = 0;
     uint32_t BGInfoHits = 0, BGInfoDecodes = 0, OBJRangeUses = 0;
     bool Diverged = false;
@@ -139,6 +202,7 @@ static void Usage(const char *program)
         "  --no-video            execute PPU state without framebuffer output\n"
         "  --force-state         allow ROM identity mismatch for a state\n"
         "  --continue            continue after a trace divergence\n"
+        "  --audio-audit         render actual 32 kHz stereo PCM; report counts/hash only\n"
         "  --quiet               suppress normal progress and summary output\n",
         kVersion, program, program, program);
 }
@@ -239,6 +303,7 @@ static bool ParseRunOptions(int argc, char **argv, int start,
             options->VerifyDeterminism = true;
         else if (arg == "--force-state") options->ForceState = true;
         else if (arg == "--continue") options->ContinueOnDivergence = true;
+        else if (arg == "--audio-audit") options->AudioAudit = true;
         else if (arg == "--quiet") options->Quiet = true;
         else
         {
@@ -419,6 +484,10 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
     g_RomLabBGPixelCopies = g_RomLabBGBorrowHits = g_RomLabBGMapReloads = 0;
     g_RomLabBGInfoHits = g_RomLabBGInfoDecodes = g_RomLabOBJRangeUses = 0;
 
+    AudioAuditSink audio(rom.m_eVideoType == SNROM_VIDEO_PAL);
+    g_RomLabDspPendingReads=g_RomLabDspWriteSplits=0;
+    g_RomLabDspFinalBlocks=g_RomLabDspEchoSaturations=0;
+
     const uint64_t totalFrames = options.Warmup + options.Frames;
     for (uint64_t relativeFrame = 0; relativeFrame < totalFrames;
          ++relativeFrame)
@@ -429,8 +498,16 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
         RomLabHooks::BeginFrame();
         std::chrono::steady_clock::time_point begin =
             std::chrono::steady_clock::now();
-        system.ExecuteFrame(const_cast<Emu::SysInputT *>(&input), target, NULL,
-                            Emu::System::MODE_ACCURATEDETERMINISTIC);
+        if (relativeFrame==options.Warmup)
+        {
+            g_RomLabDspPendingReads=g_RomLabDspWriteSplits=0;
+            g_RomLabDspFinalBlocks=g_RomLabDspEchoSaturations=0;
+        }
+        audio.SetMeasured(relativeFrame >= options.Warmup);
+        system.ExecuteFrame(const_cast<Emu::SysInputT *>(&input), target,
+            options.AudioAudit ? &audio : NULL,
+            options.AudioAudit ? Emu::System::MODE_ACCURATENONDETERMINISTIC
+                               : Emu::System::MODE_ACCURATEDETERMINISTIC);
         std::chrono::steady_clock::time_point end =
             std::chrono::steady_clock::now();
 
@@ -488,6 +565,12 @@ static RunResult RunOnce(SnesRom &rom, const Options &options,
             }
         }
     }
+    result.Audio=audio.Stats;
+    result.DspPendingReads=g_RomLabDspPendingReads;
+    result.DspWriteSplits=g_RomLabDspWriteSplits;
+    result.DspFinalBlocks=g_RomLabDspFinalBlocks;
+    result.DspEchoSaturations=g_RomLabDspEchoSaturations;
+
     result.BGPixelCopies = g_RomLabBGPixelCopies;
     result.BGBorrowHits = g_RomLabBGBorrowHits;
     result.BGMapReloads = g_RomLabBGMapReloads;
@@ -564,6 +647,23 @@ static void PrintRunSummary(const Options &options, const RunResult &result,
                (unsigned long long)unhandled,
                RomLabHooks::GetUnhandledAccessSummary().c_str());
     }
+    if (options.AudioAudit)
+        printf("Audio audit: stereo-frames=%llu hash=%016llX peak-step=%u "
+               "steps>=16384=%llu clipped-channel-samples=%llu "
+               "zero-frames=%llu longest-zero-run=%u (native PCM, not a click detector)\n",
+               (unsigned long long)result.Audio.Frames,
+               (unsigned long long)result.Audio.Hash, result.Audio.PeakStep,
+               (unsigned long long)result.Audio.LargeSteps,
+               (unsigned long long)result.Audio.Clipped,
+               (unsigned long long)result.Audio.ZeroFrames,
+               result.Audio.LongestZeroRun);
+    if (options.AudioAudit)
+        printf("DSP audit: pending-reads=%llu write-splits=%llu final-BRR-blocks=%llu "
+               "echo-overflow-prevented=%llu\n",
+               (unsigned long long)result.DspPendingReads,
+               (unsigned long long)result.DspWriteSplits,
+               (unsigned long long)result.DspFinalBlocks,
+               (unsigned long long)result.DspEchoSaturations);
     if (!options.TracePath.empty())
         printf("Trace: %s\n", options.TracePath.c_str());
 }
@@ -715,6 +815,13 @@ static int RunCommand(const Options &options)
                 "NONDETERMINISTIC at capture index %llu: %s\n",
                 (unsigned long long)verification.DivergenceIndex,
                 verification.Difference.c_str());
+            return 3;
+        }
+        if (options.AudioAudit &&
+            (verification.Audio.Frames != result.Audio.Frames ||
+             verification.Audio.Hash != result.Audio.Hash))
+        {
+            fprintf(stderr, "NONDETERMINISTIC audio PCM hash or sample count\n");
             return 3;
         }
         if (!options.Quiet)
@@ -3268,6 +3375,21 @@ static int SelfTestCommand()
     if (!error.empty() || second.Diverged ||
         second.Records.size() != first.Records.size())
         return fail(error.empty() ? "deterministic trace replay diverged" : error);
+
+    // Exercise the real mixer path (default CPU/PPU traces stay silent).
+    Options audioOptions=options;
+    audioOptions.AudioAudit=true;
+    audioOptions.Frames=60;
+    RunResult audioFirst=RunOnce(diskRom,audioOptions,*initial,diskMovie,
+                                  NULL,NULL,&error);
+    RunResult audioSecond=RunOnce(diskRom,audioOptions,*initial,diskMovie,
+                                   &audioFirst.Records,NULL,&error);
+    if (!error.empty() || audioSecond.Diverged ||
+        audioFirst.Audio.Frames!=32000 ||
+        audioSecond.Audio.Frames!=audioFirst.Audio.Frames ||
+        audioSecond.Audio.Hash!=audioFirst.Audio.Hash)
+        return fail(error.empty() ? "native PCM audit sample count/hash mismatch" : error);
+    puts("ROM Lab native PCM audit: 32000 stereo frames, deterministic hash PASS");
 
     cleanup();
     printf("ROM Lab self-test: PASS (state-bytes=%zu frame=%u CPU=%06X SPC=%04X)\n",

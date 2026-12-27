@@ -28,3 +28,9 @@ ${CXX:-c++} "${flags[@]}" -I src/modules/audio -Wl,--gc-sections \
     tools/pputest/audio_resampler_test.cpp src/common/render/audmixbuffer.cpp \
     src/common/render/mixbuffer.cpp -o "$work/test-resampler"
 "$work/test-resampler"
+
+# Synthetic clicks and discontinuities: no ROM or output hardware needed.
+${CXX:-c++} "${flags[@]}" -Wl,--gc-sections tools/pputest/audio_discontinuity_test.cpp \
+    src/snes/apu/snspcmix.cpp src/snes/apu/snspcdsp.cpp "$work/brr.o" \
+    src/common/render/mixbuffer.cpp -o "$work/test-discontinuity"
+"$work/test-discontinuity"

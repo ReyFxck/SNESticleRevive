@@ -95,6 +95,20 @@ int main() {
         check(io.m_Regs.apu_r[i]==0x80+i,"output latch preserved");
         check(spc.Mem[0xF4+i]==0x80+i,"underlying ARAM preserved");
     }
+    // A DSPDATA read must observe all preceding writes but leave the
+    // timestamped mixer queue intact. Include a frame-spanning SPC cycle.
+    dsp.Reset();
+    spc.Counter[SNSPC_COUNTER_FRAME]=0;
+    spc.Cycles=12;
+    SNSPCWrite8(&spc,0xF2,SNSPCDSP_REG_MVOLL);
+    SNSPCWrite8(&spc,0xF3,0x35);
+    Uint32 nextTick=99;
+    check(dsp.NextWriteCycle(nextTick) && nextTick==0,"negative frame stamp clamped");
+    check(SNSPCRead8(&spc,0xF3)==0x35,"pending DSP register read");
+    check(dsp.GetReg(SNSPCDSP_REG_MVOLL)==0,"mixer state not advanced by read");
+    dsp.Sync(1);
+    check(dsp.GetReg(SNSPCDSP_REG_MVOLL)==0x35,"mixer commits queued write");
+    spc.Cycles=0;
     spc.Regs.rPSW=0;
     SNSPCWrite8(&spc,0xF0,0x00);
     for(unsigned i=0;i<3;++i) check(io.m_Regs.spc_timer[i].uTestGate!=0,"TEST gate closes");

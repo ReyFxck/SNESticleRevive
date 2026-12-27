@@ -67,6 +67,21 @@ O autoteste não usa ROM comercial. Ele cria uma ROM mínima temporária e
 valida core, framebuffer, replay, save/restore, trace e repetição
 determinística.
 
+### Auditoria do áudio real do core portátil
+
+O modo padrão usa o mixer silencioso para manter os comparativos existentes.
+Adicione `--audio-audit` para executar o mixer estéreo real de 32 kHz no
+mesmo modo de feedback usado pelo gameplay local do PS2. A saída contém
+apenas contagem de frames PCM, hash, passos entre amostras, extremos do DAC
+e silêncio; não gera um arquivo de áudio nem publica dados de ROM. Com
+`--verify-determinism`, compara também a contagem e o hash do PCM em dois
+replays. Os limites de passo/silêncio são indicadores, não um detector de
+estalos: música e efeitos legítimos também podem ter transições bruscas.
+
+O sink usa a mesma distribuição de amostras por frame (PAL/NTSC) do
+frontend, mas não inclui resampler, expansão, RPC, IOP ou SPU2. O tempo
+mostrado é apenas desempenho do core portátil, nunca FPS no PS2.
+
 ## Rodar um caso
 
 ```sh

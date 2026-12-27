@@ -109,11 +109,14 @@ struct SNSpcChannelT
 	Uint8			envx;
 	Uint8			outx;
 	Uint8			endx;
-	Uint8			bZeroBlock; // former padding: $0000 is a valid BRR address
+	Uint8			bZeroBlock; // 0: normal, 1: next BRR at $0000, 2: decoded final block
 
 	Bool HasBlock() const { return uBlockAddr != 0 || bZeroBlock == TRUE; }
 	void SetBlockAddress(Uint16 addr) { uBlockAddr = addr; bZeroBlock = (addr == 0); }
 	void EndBlock() { uBlockAddr = 0; bZeroBlock = FALSE; }
+    Bool HasDecodedTail() const { return uBlockAddr == 0 && bZeroBlock == 2; }
+    Bool HasPlayback() const { return HasBlock() || HasDecodedTail(); }
+    void BeginDecodedTail() { uBlockAddr = 0; bZeroBlock = 2; }
 
 	Int16			BlockData[2][16];	// current BRR block; previous row tail [13..15] is Gaussian history
 };
@@ -133,6 +136,7 @@ struct SNSpcEchoT
 class    SNSpcDsp
 {
 	Uint8			m_Regs[SNSPCDSP_REG_NUM];
+    Uint8 m_QueuedRegs[SNSPCDSP_REG_NUM]; // final readback view of pending writes
 
 	Uint8			*m_pMem;		// pointer to sample memory
 	const Uint8 *m_pShadow;
@@ -141,7 +145,10 @@ class    SNSpcDsp
 	ISNSpcDspMix	*m_pMixer[SNSPCDSP_MAXMIXERS];;
 
 	#if SNSPCDSP_WRITEQUEUE
-	SNQueue	m_Queue;
+	// A PAL frame is about 20.5k SPC clocks. Even a three-clock
+    // instruction writing DSPDATA cannot fill this queue in one frame.
+    // Keep the CPU-port queue and serialized state layout unchanged.
+    SNQueueT<8192> m_Queue;
 	#endif
 
 	void	KeyOn(Int32 iChannel);
@@ -158,6 +165,14 @@ public:
 
 	Bool	EnqueueWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData);
 	void	Sync(Uint32 uCycle);
+    bool NextWriteCycle(Uint32 &cycle) const
+    {
+        const SNQueueElementT *e = m_Queue.PendingAt(0);
+        if (!e) return false;
+        cycle = e->uCycle;
+        return true;
+    }
+    Uint8 ReadQueued8(Uint32 uAddr);
 	void	Sync(void);
 
 	void	Reset();

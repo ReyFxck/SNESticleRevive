@@ -32,6 +32,14 @@ public:
 		m_iHead = m_iTail = m_nCount = 0;
 	}
 
+    inline const SNQueueElementT *PendingAt(Uint32 offset) const
+    {
+        if (offset >= (Uint32)m_nCount) return NULL;
+        Int32 index = m_iHead + (Int32)offset;
+        if (index >= t_nSize) index -= t_nSize;
+        return &m_Elements[index];
+    }
+
 	inline Bool IsEmpty()
 	{
 		return m_nCount == 0;
