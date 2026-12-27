@@ -16,6 +16,8 @@ extern "C" {
 void ProfCtrInit();
 void ProfCtrShutdown();
 void ProfCtrReset();
+void ProfCtrStartCounter(Uint32 uType0, Uint32 uType1);
+void ProfCtrStopCounter(void);
 
 //#define ProfCtrGetCycle() (0)
 

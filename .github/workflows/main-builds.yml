@@ -37,6 +37,8 @@ jobs:
           - variant: diag2
             elf: SNESticle-diag2.elf
           # Separate native A/B artifact; never silently changes Release.
+          - variant: diag1-jit-cache
+            elf: SNESticle-diag1-jit-cache.elf
           - variant: diag1-jit-rom-region
             elf: SNESticle-diag1-jit-rom-region.elf
           - variant: diag1-gsu-texture-ref
@@ -147,6 +149,19 @@ jobs:
         if: matrix.variant == 'diag1'
         run: bash tools/superfxtest/test_jit.sh
 
+      - name: Assemble and link independent VU1 readback probe
+        if: matrix.variant == 'diag1-jit-cache'
+        run: bash tools/vu1test/build.sh "$PWD/vu1-probe"
+
+      - name: Upload independent VU1 probe ELF
+        if: matrix.variant == 'diag1-jit-cache'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNESticle-vu1-probe
+          path: vu1-probe/SNESticle-vu1-probe.elf
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Build and validate packed ELF
         env:
           CI_BUILD_JOBS: ${{ vars.CI_BUILD_JOBS }}
@@ -228,6 +243,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify independent VU1 packet model
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror tools/vu1test/test_packet.c -o /tmp/vu1-packet
+          /tmp/vu1-packet
 
       - name: Verify GSU fetch ranges and texture raster variants
         run: bash tools/superfxtest/test_raster_variants.sh

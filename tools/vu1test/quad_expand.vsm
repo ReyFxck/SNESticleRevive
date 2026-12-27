@@ -1,0 +1,44 @@
+/* Independent VU1 REGLIST packet experiment for SNESticle Revive.
+ * Input qword 0: GIFtag; qword 1: count (1..176); qwords 2..:
+ * [UV0, XYZ0, UV1, XYZ1] (four prepacked 32-bit register values).
+ * Output qword 512: tag, then 2 qwords per quad; each register is
+ * zero-extended to its 64-bit REGLIST representation.
+ * Test/readback only: this program deliberately does NOT XGKICK.
+ */
+.vu
+.align 4
+.global revive_expand_quads
+revive_expand_quads:
+    SUB.xyzw vf20, vf00, vf00       ILW.x vi01, 1(vi00)
+    NOP                             IADDIU vi02, vi00, 2
+    NOP                             IADDIU vi03, vi00, 512
+    NOP                             LQ.xyzw vf01, 0(vi00)
+    NOP                             NOP
+    NOP                             NOP
+    NOP                             NOP
+    NOP                             NOP
+    NOP                             SQ.xyzw vf01, 0(vi03)
+    NOP                             IADDIU vi03, vi03, 1
+revive_expand_loop:
+    NOP                             LQ.xyzw vf02, 0(vi02)
+    NOP                             SQ.xyzw vf20, 0(vi03)
+    NOP                             SQ.xyzw vf20, 1(vi03)
+    NOP                             IADDIU vi02, vi02, 1
+    NOP                             NOP
+    NOP                             MR32.xyzw vf03, vf02
+    NOP                             SQ.x vf02, 0(vi03)
+    NOP                             NOP
+    NOP                             NOP
+    NOP                             MR32.xyzw vf04, vf03
+    NOP                             SQ.z vf03, 1(vi03)
+    NOP                             NOP
+    NOP                             NOP
+    NOP                             MR32.xyzw vf05, vf04
+    NOP                             SQ.x vf04, 1(vi03)
+    NOP                             ISUBIU vi01, vi01, 1
+    NOP                             NOP
+    NOP                             SQ.z vf05, 0(vi03)
+    NOP                             IBNE vi01, vi00, revive_expand_loop
+    NOP                             IADDIU vi03, vi03, 2
+    NOP[E]                          NOP
+    NOP                             NOP

@@ -405,7 +405,7 @@ void SNPPUBlendGS::End()
 
 SNPPUBlendGS::SNPPUBlendGS(Uint32 uOutAddr)
     : m_uOutAddr(uOutAddr), m_pHiresTrxPos(NULL), m_bHiresDmaListReady(FALSE),
-      m_nRawLines(0), m_iRawFirstLine(0), m_bProbeLutReady(FALSE)
+      m_nRawLines(0), m_nRawTransferLines(0), m_iRawFirstLine(0), m_bProbeLutReady(FALSE)
 {
     m_ProbeFixedCache.Reset();
     m_ProbePairCache.Reset();
@@ -665,12 +665,19 @@ void SNPPUBlendGS::FlushRawLines()
 		   once; subsequent line patches use the uncached address captured above. */
 		FlushCache(0);
 		m_bHiresDmaListReady = TRUE;
+        m_nRawTransferLines = 1; // the immutable template uploads one row
 	}
 
 	*m_pHiresTrxPos = GS_SET_TRXPOS(0, 0, 0, iLine, 0);
-    *m_pHiresTrxReg = GS_SET_TRXREG(SNES_CARRIER_WIDTH, n);
-    *m_pHiresImageCount = (Uint16)(n * (SNPPU_DMA_HIRES_BYTES / 16));
-    *m_pHiresRefCount = (Uint16)(n * (SNPPU_DMA_HIRES_BYTES / 16));
+    // Almost every transfer is the same three-row batch. Only a change
+    // of length needs the three uncached writes; Y still changes each kick.
+    if (m_nRawTransferLines != n)
+    {
+        *m_pHiresTrxReg = GS_SET_TRXREG(SNES_CARRIER_WIDTH, n);
+        *m_pHiresImageCount = (Uint16)(n * (SNPPU_DMA_HIRES_BYTES / 16));
+        *m_pHiresRefCount = (Uint16)(n * (SNPPU_DMA_HIRES_BYTES / 16));
+        m_nRawTransferLines = n;
+    }
 #if SNDBG_LOG
     GSK_RasterSubmit(iLine, n, 2);
 #if SNDBG_DEEP

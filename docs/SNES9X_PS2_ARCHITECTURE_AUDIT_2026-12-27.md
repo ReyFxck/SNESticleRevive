@@ -100,18 +100,18 @@ Its GS eligibility and readback comparison paths cover more cases than
 older README descriptions: [ps2/ps2_gs.cpp L3376-L3410](https://github.com/MrSlopster/snes9x-ps2/blob/f458d17cf2a03a022d5b4ebc111e2c11dd02497b/ps2/ps2_gs.cpp#L3376-L3410),
 [ps2/ps2_gs.cpp L4212-L4250](https://github.com/MrSlopster/snes9x-ps2/blob/f458d17cf2a03a022d5b4ebc111e2c11dd02497b/ps2/ps2_gs.cpp#L4212-L4250).
 
-Revive already has a staged immutable quad snapshot and texture atlas in
-src/snes/ppu/snppu_gs.c/.h and low-level VIF1 support. Its EE sprite emission
-uses five A+D qwords (80 bytes per sprite). Comparing those packets with a
-16-byte compact descriptor gives an 80% reduction in per-quad EE input
-packet bytes, before headers, uploads, synchronization, and VU1 output.
-This is a structural byte-count comparison, NOT an FPS or total-bandwidth
-measurement. A separate VU1 descriptor emitter is a plausible small,
-testable first offload: initially preserve identical GS state, vertex
-ordering, CLUT, atlas lifetime, texture coordinates, blending, and winding.
-Do not change PPU eligibility or mode semantics in the first experiment.
-Validate CT16/software reference frames and separate EE, VIF/GIF and GS
-cost before enabling the new path. Retain the exact EE fallback.
+**Correction (2026-12-27 integrated round):** the referenced quad
+staging and snppu_gs.c/.h were present in a stale local source snapshot,
+not in the actual main branch at the audited revision. The active renderer
+finalizes raw carrier pixels on the EE and stages three rows in scratchpad
+for GIF uploads in snppublend_gs.cpp. The 80-byte A+D versus 16-byte
+descriptor comparison describes the historical removed quad tier, not
+current Revive traffic. Do not resurrect that tier without revalidation.
+The independent VU1 prototype now uses four prepacked 32-bit register values
+per input descriptor and produces a 32-byte REGLIST payload (not the
+reference port's packed 64-byte output), with no game-side XGKICK pending
+native readback validation. See
+[NATIVE_PARALLEL_PROBE_2026-12-27.md](NATIVE_PARALLEL_PROBE_2026-12-27.md).
 
 ## 4. Main CPU and SA-1
 
@@ -198,9 +198,10 @@ Avoid per-opcode PMU overhead and calibrate counter perturbation.
 1. Obtain repeatable physical EE cycles, instruction counts, I/D misses,
    branch misses and issue/stall evidence for the same Corneria replay.
    Separate GSU, CPU, PPU, APU and GIF/GPU waits. Report PCSX2 separately.
-2. Prototype a VU1 sprite-packet expander over the existing quad staging
-   (no new PPU semantics); measure exact images and EE packet-generation
-   savings. Explicitly test Path1/2/3 fencing and atlas hazards.
+2. Prototype a VU1 sprite-packet expander in isolation first, since the
+   old quad staging is no longer active on main. Validate native readback,
+   then exact images and EE packet-generation savings before considering
+   reintegration. Explicitly test Path1/2/3 fencing and atlas hazards.
 3. Compare long-lived GSU CPU state, local event guards, prefix folding
    and linked native exits against the already-optimized interpreter.
    Reject slower candidates even if guest native coverage increases.

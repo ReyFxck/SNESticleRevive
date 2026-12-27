@@ -194,6 +194,35 @@ inline __attribute__((always_inline)) Uint8 SnesDMAC::ReadABus(Uint32 uAddr)
 	return SnesHDMARead8(m_pCPU, uAddr);
 }
 
+inline __attribute__((always_inline)) Uint16 SnesDMAC::ReadHDMAIndirect(
+    SnesDMAChT *pChan, Bool bHighOnly)
+{
+    const Uint32 bank = (Uint32)pChan->a1bx << 16;
+    const Uint32 addr = bank | pChan->a2ax;
+    if (!bHighOnly)
+    {
+        const Uint8 *mem = DMAMappedSpan(m_pCPU, addr, 2, 1);
+        if (mem)
+        {
+            /* No traps or event callbacks between mapped reads:
+               publish the final byte and debit the same 16 clocks. */
+            const Uint8 lo = mem[0], hi = mem[1];
+            m_pCPU->uOpenBus = hi;
+            pChan->a2ax += 2;
+            ConsumeMasterClocks(2 * SNCPU_CYCLE_SLOW);
+            return (Uint16)(lo | ((Uint16)hi << 8));
+        }
+    }
+    Uint8 low = ReadABus(addr);
+    ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
+    pChan->a2ax++;
+    if (bHighOnly) return (Uint16)low << 8;
+    Uint8 high = ReadABus(((Uint32)pChan->a1bx << 16) | pChan->a2ax);
+    ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
+    pChan->a2ax++;
+    return (Uint16)(low | ((Uint16)high << 8));
+}
+
 inline __attribute__((always_inline)) void SnesDMAC::WriteABus(Uint32 uAddr, Uint8 uData)
 {
 	/* DMA writes always drive the data bus, even when a CPU/DMA-controller
@@ -1105,14 +1134,12 @@ void SnesDMAC::BeginHDMA()
 		Uint8 uMask = (Uint8)(1 << uChan);
 		SnesDMAChT *pChan;
 		Bool bStopped;
-		Uint8 uLow;
 #else
 	for (Uint32 uChan = 0; uChan < SNESDMAC_CHANNEL_NUM; uChan++)
 	{
 		Uint8 uMask = (Uint8)(1 << uChan);
 		SnesDMAChT *pChan;
 		Bool bStopped;
-		Uint8 uLow;
 
 		if (!(uEnabled & uMask))
 			continue;
@@ -1129,27 +1156,9 @@ void SnesDMAC::BeginHDMA()
 		if (bStopped)
 			m_HDMAEnded |= uMask;
 
-		if (pChan->dmapx & 0x40)
-		{
-			uLow = ReadABus(
-				(Uint16)pChan->a2ax | (pChan->a1bx << 16));
-			ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
-			pChan->a2ax++;
+        if (pChan->dmapx & 0x40)
+            pChan->dasx = ReadHDMAIndirect(pChan, bStopped);
 
-			if (bStopped)
-			{
-				/* Hardware's terminal-channel oddity treats the one byte as
-				   the high half of the otherwise-unused indirect address. */
-				pChan->dasx = (Uint16)uLow << 8;
-			}
-			else
-			{
-				pChan->dasx = uLow | (ReadABus(
-					(Uint16)pChan->a2ax | (pChan->a1bx << 16)) << 8);
-				ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
-				pChan->a2ax++;
-			}
-		}
 	}
 
 #if SNESDMAC_HDMA_ACTIVE_LIST
@@ -1651,33 +1660,13 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 			pChan->ntlrx = uNewCounter;
 			pChan->a2ax++;
 
-			if (pChan->dmapx & 0x40)
-			{
-				Uint8 uHigherMask = (Uint8)~((1u << (uChan + 1)) - 1u);
-				Bool bLastActive =
-					!((m_HDMAEnable & ~m_HDMAEnded) & uHigherMask);
-				Uint8 uLow;
-
-				uLow = ReadABus(
-					(Uint16)pChan->a2ax | (pChan->a1bx << 16));
-				ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
-				pChan->a2ax++;
-
-				if (uNewCounter == 0 && bLastActive)
-				{
-					/* The last terminating indirect channel fetches only one
-					   address byte and places it in the high half. */
-					pChan->dasx = (Uint16)uLow << 8;
-				}
-				else
-				{
-					pChan->dasx = uLow | (ReadABus(
-						(Uint16)pChan->a2ax |
-						(pChan->a1bx << 16)) << 8);
-					ConsumeMasterClocks(SNCPU_CYCLE_SLOW);
-					pChan->a2ax++;
-				}
-			}
+            if (pChan->dmapx & 0x40)
+            {
+                Uint8 higher = (Uint8)~((1u << (uChan + 1)) - 1u);
+                Bool last = !((m_HDMAEnable & ~m_HDMAEnded) & higher);
+                /* Last terminating indirect channel reads one high byte. */
+                pChan->dasx = ReadHDMAIndirect(pChan, uNewCounter == 0 && last);
+            }
 
 			if (uNewCounter == 0)
 				m_HDMAEnded |= uMask;

@@ -4576,6 +4576,23 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	g_DbgCaptureReasons = 0;
 	#endif
 	// --- timing: marca inicio do frame ---
+#if CODE_PLATFORM == CODE_PS2 && !SNDBG_DEEP && !CODE_PROFILE
+    // Sample one pair for 30 consecutive core frames, then rotate.
+    // Counter deltas are hardware data, not a PCSX2 timing substitute.
+    static Uint32 pmuSession = 0, pmuGroup = 0, pmuFrames = 0;
+    static Uint64 pmu0 = 0, pmu1 = 0, pmuCycles = 0;
+    static const Uint8 pmuEvent0[] = {6, 4, 2};
+    static const Uint8 pmuEvent1[] = {6, 3, 2};
+    if (pmuSession != g_DbgSessionId)
+    {
+        pmuSession = g_DbgSessionId;
+        pmuGroup = pmuFrames = 0;
+        pmu0 = pmu1 = pmuCycles = 0;
+    }
+    ProfCtrStopCounter();
+    ProfCtrReset();
+    ProfCtrStartCounter(pmuEvent0[pmuGroup], pmuEvent1[pmuGroup]);
+#endif
 	g_TmgFrameStart  = ProfCtrGetCycle();
 	g_TmgCycM7  = 0;
 	g_TmgCycObj = 0;
@@ -4807,6 +4824,22 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	// --- timing: fecha o frame e resume a janela ---
 	{
 		Uint32 cyc = ProfCtrGetCycle() - g_TmgFrameStart;  // ciclos de emulacao deste frame
+#if CODE_PLATFORM == CODE_PS2 && !SNDBG_DEEP && !CODE_PROFILE
+        ProfCtrStopCounter();
+        pmu0 += ProfCtrGetCounter0() & 0x7fffffffu;
+        pmu1 += ProfCtrGetCounter1() & 0x7fffffffu;
+        pmuCycles += cyc;
+        if (++pmuFrames == 30)
+        {
+            // A zero pair is unsupported/zero, not proof of a physical PS2.
+            DLog("[snes-ee-pmu] pair=%u events=%u/%u frames=%u count=%llu/%llu core-ticks=%llu status=%s",
+                (unsigned)pmuGroup, (unsigned)pmuEvent0[pmuGroup], (unsigned)pmuEvent1[pmuGroup],
+                (unsigned)pmuFrames, (unsigned long long)pmu0, (unsigned long long)pmu1,
+                (unsigned long long)pmuCycles, (pmu0 || pmu1) ? "nonzero" : "zero-or-unsupported");
+            pmuGroup = (pmuGroup + 1u) % 3u;
+            pmuFrames = 0; pmu0 = pmu1 = pmuCycles = 0;
+        }
+#endif
         g_DbgFrameCoreCycles += cyc;
 		Uint32 uBudget = SnesDbgFrameBudget(g_DbgHostRefreshHz);
         if (m_bSuperFX) {

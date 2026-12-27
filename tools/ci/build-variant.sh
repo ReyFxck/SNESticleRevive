@@ -9,6 +9,7 @@ case "${1:-}" in
     diag1-gsu-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-ref.elf ;;
     diag1-gsu-span-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-span-ref.elf ;;
     diag1-gsu-local-pc) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-local-pc.elf ;;
+    diag1-jit-cache) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit-cache.elf ;;
     diag1-jit-rom-region) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit-rom-region.elf ;;
     diag1-jit-slice) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit-slice.elf ;;
     diag1-jit-compact) diagnostics=1; target_profile=0; filename=SNESticle-diag1-jit-compact.elf ;;
@@ -24,7 +25,7 @@ case "${1:-}" in
     diag1-gsu-copy) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-copy.elf ;;
     diag1-gsu-texture-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-texture-ref.elf ;;
     diag1-gsu-texture) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-texture.elf ;;
-    *) echo 'usage: build-variant.sh release|diag1|diag1-hires|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-gsu-local-pc' >&2; exit 2 ;;
+    *) echo 'usage: build-variant.sh release|diag1|diag1-hires|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-jit-cache|diag1-gsu-local-pc' >&2; exit 2 ;;
 esac
 if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
     echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
@@ -55,6 +56,8 @@ if [[ "$1" == diag1-gsu-local-pc ]]; then local_pc=1; jit_setting=0; fi
 if [[ "$1" == diag1-jit-rom-region ]]; then compact_dispatch=1; rom_region=1; jit_setting=1; fi
 if [[ "$1" == diag1-jit-slice ]]; then compact_dispatch=1; slice_only=1; jit_setting=1; fi
 if [[ "$1" == diag1-jit-compact ]]; then compact_dispatch=1; jit_setting=1; fi
+jit_small=0; safe_frameskip=1
+if [[ "$1" == diag1-jit-cache ]]; then jit_setting=1; jit_small=1; compact_dispatch=1; rom_region=1; safe_frameskip=0; fi
 opt_level=${CI_GSU_OPT_LEVEL:-2}
 range_setting=0; texture_setting=1; copy_setting=0; edge_setting=0
 if [[ "$1" == diag1-gsu-edge ]]; then edge_setting=1; jit_setting=0; fi
@@ -87,7 +90,7 @@ if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 build_args=(OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}"
     BUILD_REVISION="${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || printf unknown)}" BUILD_VARIANT="$1" BUILD_RUN_ID="${GITHUB_RUN_ID:-local}.${GITHUB_RUN_ATTEMPT:-0}"
     SNES_DIAGNOSTICS="$diagnostics" SNES_CARRIER_NATIVE_HIRES="$hires_carrier" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0
-    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="$opt_level"
+    SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="$opt_level" SNGSU_JIT_SMALL_TABLES="$jit_small" SNES_SAFE_FRAMESKIP="$safe_frameskip"
     SNGSU_FETCH_RANGE="$range_setting" SNGSU_TEXTURE_KERNEL="$texture_setting" SNGSU_ROM_COPY_KERNEL="$copy_setting" SNGSU_EDGE_KERNEL="$edge_setting" SNGSU_JIT="$jit_setting" SNGSU_STRUCTURAL="$structural_setting" SNGSU_JIT_WIDE="${CI_GSU_JIT_WIDE:-1}" SNGSU_LOCAL_PC="$local_pc" SNGSU_LOCAL_PIPELINE="$local_pipeline" SNGSU_LOCAL_PREFIX="$local_prefix" SNGSU_JIT_ROM_REGION="$rom_region" SNGSU_JIT_SLICE_ONLY="$slice_only" SNGSU_JIT_COMPACT_DISPATCH="$compact_dispatch" SNGSU_JIT_DIRECT_TRACE="$direct_trace" SNGSU_JIT_CONDITIONAL_CHAIN="$conditional_chain" SNGSU_PLOT_SPANS="$plot_setting" SNGSU_MMI_STORE="$mmi_setting" SNGSU_REGISTER_SPAN="${CI_GSU_REGISTER_SPAN:-0}" PROFILE=0 PACK=0)
 if [[ -n "${CI_OBJECT_CACHE_DIR:-}" ]]; then
     make "${build_args[@]}" "$build_dir/.meta/compile-mode.txt"

@@ -381,7 +381,11 @@ void SNCPUSA1BusBeginLine(void)
 {
 	Uint32 uType;
 	g_SNCPU_SA1BusEventCount=0; g_SNCPU_SA1BusFinalized=0;
-	memset(g_SNCPU_SA1BusBWBits,0,sizeof(g_SNCPU_SA1BusBWBits));
+    /* This bitset is written only when a BWRAM event raises its penalty
+       row's high-water mark. Many ROM/I-RAM-only scanlines have no BWRAM
+       traffic; do not touch that cache line on those scanlines. */
+    if (g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_BWRAM])
+        memset(g_SNCPU_SA1BusBWBits,0,sizeof(g_SNCPU_SA1BusBWBits));
 	/* The only writer is SNCPUSA1BusMark. The ASM side only reads these
 	   rows. Clear every previously touched byte, including a BW-RAM
 	   preceding tick, rather than all 24 KiB on every scanline. */
@@ -408,8 +412,10 @@ void SNCPUSA1BusRecord(SNCpuT *pCpu, Uint32 uAddr, Uint32 uCyclesPerByte, Uint32
 void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 {
 	Uint32 uCount=g_SNCPU_SA1BusEventCount;
-	Uint32 i=g_SNCPU_SA1BusFinalized;
-	while (i<uCount) {
+    Uint32 i=g_SNCPU_SA1BusFinalized;
+    if (i == uCount) return;
+    const Uint32 initial=i;
+    while (i<uCount) {
 		Uint32 uInfo=g_SNCPU_SA1BusEventInfo[i];
 		Uint32 uEnd=uInfo&0xFFFFu, nBytes=(uInfo>>17)&3u;
 		Bool bFast=(uInfo&(1u<<16))?TRUE:FALSE;
@@ -466,7 +472,7 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 		}
 		++i;
 	}
-	g_SNCPU_SA1BusFinalized=i;
+	if (i != initial) g_SNCPU_SA1BusFinalized=i;
 }
 Uint32 SNCPUSA1BusPenalty(SNCpuT *pSA1Cpu, Uint32 uAddr, Uint32 uCyclesPerByte)
 {

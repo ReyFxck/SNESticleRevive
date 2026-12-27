@@ -124,6 +124,7 @@ private:
 	Uint32                      GetPausedCpuSpeed() const;
 	Bool                        IsWorkRAMAddress(Uint32 uAddr) const;
 	Uint8                       ReadABus(Uint32 uAddr);
+	Uint16                      ReadHDMAIndirect(SnesDMAChT *pChan, Bool bHighOnly);
 	void                        WriteABus(Uint32 uAddr, Uint8 uData);
 	void                        CopyDMABusByte(Uint32 uAddrA, Uint32 uAddrB,
 	                                           Bool bBToA, Uint32 uHClock);

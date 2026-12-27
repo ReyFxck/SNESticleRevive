@@ -3,10 +3,11 @@ set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-for trace in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+for trace in ${SNGSU_JIT_TEST_VARIANTS:-0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15}; do
     local_pipeline=0; direct=0; conditional=0; local_prefix=0; local_alu=0; local_pc=0; compact=0; slice_only=0; rom_region=0; plot_mid=0; jit_link=0; jit_fallthrough=0; jit_layout=0; jit_small=0; jit_full=0; arena_words=196608; chain_words=32768
     # Combined Step locals (prefix+ALU+PC, no pipeline): exact combo
     # promoted for the interpreter; differential must cover it as built.
+    if [[ $trace == 15 ]]; then compact=1; rom_region=1; jit_small=1; arena_words=32768; fi
     if [[ $trace == 14 ]]; then compact=1; rom_region=1; plot_mid=1; direct=1; conditional=1; jit_full=1; fi
     if [[ $trace == 13 ]]; then local_prefix=1; local_alu=1; local_pc=1; fi
     if [[ $trace == 5 ]]; then compact=1; rom_region=1; fi

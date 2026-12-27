@@ -24,7 +24,7 @@ void ProfCtrStartCounter(Uint32 uType0, Uint32 uType1)
 {
     Uint32 pcc = 0;
 
-    pcc |= (1<<PC_S_CTE);
+    pcc |= (1u<<PC_S_CTE);
     pcc |= (1<<PC_S_U1) | (1<<PC_S_S1) | (1<<PC_S_K1);
     pcc |= (1<<PC_S_U0) | (1<<PC_S_S0) | (1<<PC_S_K0);
     pcc |= (uType1<<PC_S_EVENT1);
@@ -44,8 +44,15 @@ void ProfCtrInit()
     ProfCtrStartCounter(6, 6);
 }
 
+void ProfCtrStopCounter(void)
+{
+    __asm__ volatile ("mtc0 $0, $25" : : : "memory");
+    __asm__ volatile ("sync.p" : : : "memory");
+}
+
 void ProfCtrShutdown()
 {
+    ProfCtrStopCounter();
 }
 
 void ProfCtrReset()

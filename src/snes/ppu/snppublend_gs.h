@@ -26,6 +26,7 @@ class SNPPUBlendGS : public ISNPPUBlend
     Uint64 *m_pHiresTrxReg;
     Uint16 *m_pHiresImageCount, *m_pHiresRefCount;
     Uint32 m_nRawLines;
+    Uint32 m_nRawTransferLines;
     Int32 m_iRawFirstLine;
     Bool m_bProbeLutReady;
 #ifndef SNPPU_GS_SCRATCH_LUT

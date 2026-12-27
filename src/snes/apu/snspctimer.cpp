@@ -6,9 +6,20 @@
 
 #include "types.h"
 #include "snspctimer.h"
+#include "snspcdefs.h"
 
 typedef char SNSpcTimerLegacySize[(sizeof(SNSpcTimerT) == 20) ? 1 : -1];
 static const Uint8 kTestGated = 0xA5;
+
+// The two hardware prescalers have fixed divisors. Express them as
+// constants so the EE compiler can use multiplication/shift rather than
+// serial integer division. Keep arbitrary saved/fixture ticks exact.
+static inline Uint32 DivideTick(Uint32 value, Uint32 tick)
+{
+    if (tick == 16u * SNSPC_CYCLE) return value / (16u * SNSPC_CYCLE);
+    if (tick == 128u * SNSPC_CYCLE) return value / (128u * SNSPC_CYCLE);
+    return value / tick;
+}
 
 void SNSpcTimerReset(SNSpcTimerT *pTimer, Uint32 uCyclesPerTick)
 {
@@ -32,7 +43,7 @@ void SNSpcTimerSync(SNSpcTimerT *pTimer, Int32 nCycles)
 	const Uint32 tick = pTimer->uCyclesPerTick;
 	if (!tick) return;
 	const Uint32 old = (Uint32)pTimer->nElapsedCycles;
-    const Uint32 oldQuotient = old / tick;
+    const Uint32 oldQuotient = DivideTick(old, tick);
     Uint32 stage = oldQuotient & 255u;
     const Uint32 oldPhase = old - oldQuotient * tick;
     const Uint32 total = oldPhase + elapsed;
@@ -42,7 +53,7 @@ void SNSpcTimerSync(SNSpcTimerT *pTimer, Int32 nCycles)
         pTimer->nElapsedCycles = (Int32)(stage * tick + total);
         return;
     }
-    Uint32 pulses = total / tick;
+    Uint32 pulses = DivideTick(total, tick);
     const Uint32 phase = total - pulses * tick;
 	if (pTimer->bEnabled && pTimer->uTestGate != kTestGated && pulses)
 	{
@@ -56,8 +67,19 @@ void SNSpcTimerSync(SNSpcTimerT *pTimer, Int32 nCycles)
 		{
 			pulses -= distance;
 			const Uint32 period = pTimer->uCompare ? pTimer->uCompare : 256u;
-			pTimer->uUpCounter = (Uint8)((pTimer->uUpCounter + 1u + pulses / period) & 15u);
-			stage = pulses % period;
+			// A timer poll normally crosses at most one target edge.
+            // Do not divide by the dynamic target unless another edge is due.
+            if (pulses < period)
+            {
+                pTimer->uUpCounter = (Uint8)((pTimer->uUpCounter + 1u) & 15u);
+                stage = pulses;
+            }
+            else
+            {
+                Uint32 wraps = pulses / period;
+                pTimer->uUpCounter = (Uint8)((pTimer->uUpCounter + 1u + wraps) & 15u);
+                stage = pulses - wraps * period;
+            }
 		}
 	}
 	pTimer->nElapsedCycles = (Int32)(stage * tick + phase);
