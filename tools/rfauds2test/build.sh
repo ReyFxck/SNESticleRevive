@@ -19,3 +19,15 @@ trap 'rm -f "$test_bin"' EXIT
 
 "${CC:-gcc}" "${flags[@]}" -I../../src/modules/audio audstretch_test.c -lm -o "$test_bin"
 "$test_bin"
+
+# Exercise the actual IOP scheduler in the vendored driver, including missed deadlines.
+"${CC:-gcc}" "${flags[@]}" -I../../src/third_party/rfauds2/src/iop/src \
+    refill_state_test.c ../../src/third_party/rfauds2/src/iop/src/refill_state.c -o "$test_bin"
+"$test_bin"
+"${CC:-gcc}" "${flags[@]}" -I../../src/modules/audio audcontinuity_test.c -o "$test_bin"
+"$test_bin"
+# Compile and exercise the diagnostic branch as well as the Release adapter.
+"${CC:-gcc}" "${flags[@]}" -DSNDBG_LOG=1 -Iinclude -I../../src/common/base -I../../src/modules/audio \
+    -I../../src/snes/core -I../../src/third_party/rfauds2/include \
+    adapter_test.c ../../src/modules/audio/audio_rfauds2.c -o "$test_bin"
+"$test_bin"

@@ -61,14 +61,18 @@ int rfauds2_refill_state_complete(rfauds2_refill_state *state)
 
 int rfauds2_refill_state_take_pending(rfauds2_refill_state *state)
 {
-    if ((state->pending_mask & 1u) != 0u) {
-        state->pending_mask &= ~1u;
-        return 0;
+    /* If both halves missed their refill window, consume the oldest PCM
+       into the half the DMA scheduler will play first. Selecting physical
+       half 0 unconditionally can swap two consecutive 512-frame blocks. */
+    unsigned int block = state->next_real_block;
+    unsigned int mask = 1u << block;
+    if ((state->pending_mask & mask) == 0u) {
+        block = 1u - block;
+        mask = 1u << block;
     }
-
-    if ((state->pending_mask & 2u) != 0u) {
-        state->pending_mask &= ~2u;
-        return 1;
+    if ((state->pending_mask & mask) != 0u) {
+        state->pending_mask &= ~mask;
+        return (int)block;
     }
 
     return -1;

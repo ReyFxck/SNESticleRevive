@@ -47,6 +47,9 @@ typedef struct AudOutputStatsT {
     unsigned int stats_launches, pending_services, inflight_frames, rpc_pending;
     unsigned int rebuffer_count, rebuffering;
     unsigned int game_rate_q15, game_input_frames, game_output_frames;
+    /* Diag-only cumulative 48 kHz input/output step and packet-edge counts. */
+    unsigned int pcm_in_peak, pcm_out_peak, pcm_in_large, pcm_out_large;
+    unsigned int pcm_in_edge_peak, pcm_out_edge_peak, pcm_in_edge_large, pcm_out_edge_large;
 } AudOutputStatsT;
 /* Last completed telemetry, no RPC. Returns 0 when unsupported/unavailable. */
 int Aud_GetOutputStats(AudOutputStatsT *stats);

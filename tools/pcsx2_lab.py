@@ -34,6 +34,7 @@ FRAME = re.compile(r"\[ps2-frame\] session=(\d+) input=(\d+) host-hz=(\d+) displ
 AUDIO = re.compile(r"\[ps2-audio\] session=(\d+) ee/io=(\d+)/(\d+) underruns=(\d+) silent=(\d+) backpressure=(\d+) missed-refills=(\d+)")
 AUDIO_SPU2 = re.compile(r"\[ps2-audio-spu2\] refills=(\d+) started/paused=(\d+)/(\d+)")
 AUDIO_RATE = re.compile(r"\[ps2-audio-rate\] step-q15=(\d+) input/expanded=(\d+)/(\d+)")
+AUDIO_PCM = re.compile(r"\[ps2-audio-pcm\] peak=(\d+)/(\d+) steps-ge16384=(\d+)/(\d+) edge-peak=(\d+)/(\d+) edge-ge16384=(\d+)/(\d+)")
 BG_LINE_CACHE = re.compile(r"\[snes-bg-line-cache\] hit/miss/bypass=(\d+)/(\d+)/(\d+) scroll=(\d+) early-(?:mode1|normal)=(\d+)")
 BG_DEPTH = re.compile(r"\[snes-bg-depth\] chrrows 2bpp/4bpp/8bpp=(\d+)/(\d+)/(\d+)")
 PPU_STAGE = re.compile(r"\[snes-ppu-stage\] schema=snesdiag-v1 pct sync/info/off/map/chr/main/sub/cmath=(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)")
@@ -58,7 +59,7 @@ def sha(path):
 def parse_log(log):
     frames, audio, queue, rpc, cadence, core, perf = [], [], [], [], [], [], []
     states, cpu_detail, apu_detail, apu_ports = [], [], [], []
-    audio_rate, audio_spu2, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], [], []
+    audio_rate, audio_spu2, audio_pcm, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], [], [], []
     gs_stage, gs_pixels, gs_mmi = [], [], []
     gs_pending = []
     cpu_split, wram_poll, vblank_poll, cpu_spans, cpu_apu = [], [], [], [], []
@@ -133,6 +134,7 @@ def parse_log(log):
             (RPC, rpc, "session submitted accepted zero partial stats service inflight pending rebuffer active"),
             (CADENCE, cadence, "session host_hz intervals avg max tail over105 over150"),
             (AUDIO_RATE, audio_rate, "step_q15 input_frames expanded_frames"),
+            (AUDIO_PCM, audio_pcm, "in_peak out_peak in_large out_large in_edge_peak out_edge_peak in_edge_large out_edge_large"),
             (AUDIO_SPU2, audio_spu2, "refills started paused"),
             (BG_LINE_CACHE, bg_line_cache, "hits misses bypasses scroll early_hits"),
             (BG_DEPTH, bg_depth, "rows_2bpp rows_4bpp rows_8bpp"),
@@ -162,7 +164,7 @@ def parse_log(log):
     return {"boot": "MainLoopInit OK" in log, "rom": [dict(file=f, size=int(n), crc32=c, title=t) for f,n,c,t in rom],
             "frames": frames, "core": core, "perf": perf, "audio": audio, "queue": queue, "rpc": rpc, "cadence": cadence,
             "core_states": states, "cpu_detail": cpu_detail, "apu_detail": apu_detail,
-            "apu_ports": apu_ports, "audio_rate": audio_rate, "audio_spu2": audio_spu2, "bg_line_cache": bg_line_cache,
+            "apu_ports": apu_ports, "audio_rate": audio_rate, "audio_spu2": audio_spu2, "audio_pcm": audio_pcm, "bg_line_cache": bg_line_cache,
             "bg_depth": bg_depth, "ppu_stage": ppu_stage, "video_counts": video_counts,
             "gs_stage": gs_stage, "gs_pixels": gs_pixels, "gs_mmi": gs_mmi,
             "cpu_split": cpu_split, "wram_poll": wram_poll, "vblank_poll": vblank_poll,

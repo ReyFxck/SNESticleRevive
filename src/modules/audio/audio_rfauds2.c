@@ -6,6 +6,10 @@
 #include "audio.h"
 #include "audrate.h"
 #include "audstretch.h"
+#if SNDBG_LOG
+#include "audcontinuity.h"
+static AudPCMContinuity s_pcm_in, s_pcm_out;
+#endif
 #include "sntargetprofile.h"
 
 extern void DLog(const char *fmt, ...);
@@ -48,6 +52,10 @@ static void Aud_ResetGameRate(void)
     s_game_rate = AUD_RATE_ONE;
     s_game_input = s_game_output = 0;
     AudStretchReset(&s_rate_pcm);
+#if SNDBG_LOG
+    AudPCMContinuityReset(&s_pcm_in);
+    AudPCMContinuityReset(&s_pcm_out);
+#endif
 }
 
 
@@ -289,9 +297,15 @@ static void Locked_Aud_EnqueueAsync(short *left, short *right, int size)
     if (!s_ready || !left || !right || size <= 0) return;
     s_rebuffer_enabled = 1;
     s_game_input += (unsigned int)size;
+#if SNDBG_LOG
+    AudPCMContinuityObserve(&s_pcm_in, left, right, (unsigned int)size);
+#endif
     if (s_game_rate == AUD_RATE_ONE) {
         AudStretchRemember(&s_rate_pcm, left, right, (unsigned int)size);
         s_game_output += (unsigned int)size;
+#if SNDBG_LOG
+        AudPCMContinuityObserve(&s_pcm_out, left, right, (unsigned int)size);
+#endif
         Locked_Aud_Enqueue(left, right, size, 0);
         return;
     }
@@ -301,6 +315,9 @@ static void Locked_Aud_EnqueueAsync(short *left, short *right, int size)
         unsigned int out = AudStretchExpand(&s_rate_pcm, s_game_rate,
             left, right, n, s_rate_l, s_rate_r);
         s_game_output += out;
+#if SNDBG_LOG
+        AudPCMContinuityObserve(&s_pcm_out, s_rate_l, s_rate_r, out);
+#endif
         Locked_Aud_Enqueue(s_rate_l, s_rate_r, (int)out, 0);
         left += n; right += n; size -= (int)n;
     }
@@ -418,6 +435,21 @@ static int Locked_Aud_GetOutputStats(AudOutputStatsT *output)
     output->game_rate_q15 = s_game_rate;
     output->game_input_frames = s_game_input;
     output->game_output_frames = s_game_output;
+#if SNDBG_LOG
+    output->pcm_in_peak = s_pcm_in.peak;
+    output->pcm_out_peak = s_pcm_out.peak;
+    output->pcm_in_large = s_pcm_in.large;
+    output->pcm_out_large = s_pcm_out.large;
+    output->pcm_in_edge_peak = s_pcm_in.edge_peak;
+    output->pcm_out_edge_peak = s_pcm_out.edge_peak;
+    output->pcm_in_edge_large = s_pcm_in.edge_large;
+    output->pcm_out_edge_large = s_pcm_out.edge_large;
+#else
+    output->pcm_in_peak = output->pcm_out_peak = 0;
+    output->pcm_in_large = output->pcm_out_large = 0;
+    output->pcm_in_edge_peak = output->pcm_out_edge_peak = 0;
+    output->pcm_in_edge_large = output->pcm_out_edge_large = 0;
+#endif
     return 1;
 }
 

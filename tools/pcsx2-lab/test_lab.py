@@ -188,6 +188,7 @@ class LabTests(unittest.TestCase):
 [    7.0002] [ps2-audio-queue] capacity/min/max=4096/24/2000
 [    7.0003] [ps2-audio-rpc] session=1 submitted/accepted=4000/3900 zero/partial=1/2 stats/service=3/4 flight/pending=100/1 rebuffer/count-active=3/0
 [    7.0004] [ps2-audio-rate] step-q15=16384 input/expanded=4000/7999
+[    7.0004] [ps2-audio-pcm] peak=12345/23456 steps-ge16384=0/2 edge-peak=123/456 edge-ge16384=0/0
 [    7.0004] [snes-bg-line-cache] hit/miss/bypass=36000/400/600 scroll=10 early-normal=33000
 [    7.0004] [snes-bg-depth] chrrows 2bpp/4bpp/8bpp=13200/0/0
 [    7.0004] [snes-ppu-stage] schema=snesdiag-v1 pct sync/info/off/map/chr/main/sub/cmath=30/0/0/2/8/2/0/0
@@ -225,6 +226,9 @@ class LabTests(unittest.TestCase):
         self.assertEqual(p["cadence"][0]["guest_display_fps"], 60)
         self.assertEqual(p["audio_rate"][0]["step_q15"], 16384)
         self.assertEqual(p["audio_rate"][0]["frame"], 120)
+        self.assertEqual(p["audio_pcm"][0]["out_large"], 2)
+        self.assertEqual(p["audio_pcm"][0]["frame"], 120)
+        self.assertEqual(lab.parse_log("")["audio_pcm"], [])
         self.assertEqual(p["bg_line_cache"][0]["early_hits"], 33000)
         self.assertEqual(p["bg_depth"][0]["rows_2bpp"], 13200)
         self.assertEqual(p["ppu_stage"][0]["chr"], 8)

@@ -380,6 +380,19 @@ int main(void)
     Aud_Clearbuff();
     assert(Aud_GetOutputStats(&stats) && stats.game_rate_q15==AUD_RATE_ONE &&
            !stats.game_input_frames && !stats.game_output_frames);
+#if SNDBG_LOG
+    /* Exercise actual telemetry across a packet edge, then clear the epoch. */
+    short before[2] = {-32768, -32768}, after[2] = {32767, 32767};
+    Aud_EnqueueAsync(before,before,2);
+    Aud_EnqueueAsync(after,after,2);
+    assert(Aud_GetOutputStats(&stats) && stats.pcm_in_peak == 65535 &&
+        stats.pcm_out_peak == 65535 && stats.pcm_in_large == 1 &&
+        stats.pcm_out_large == 1 && stats.pcm_in_edge_large == 1 &&
+        stats.pcm_out_edge_large == 1);
+    Aud_Clearbuff();
+    assert(Aud_GetOutputStats(&stats) && !stats.pcm_in_peak &&
+        !stats.pcm_out_large && !stats.pcm_out_edge_large);
+#endif
     /* Main producer and I/O helper race at the public boundary. All mock
        protocol progress is inside that boundary during this stress phase. */
     Aud_Clearbuff(); reset_oracle();

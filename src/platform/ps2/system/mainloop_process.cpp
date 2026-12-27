@@ -716,6 +716,10 @@ Bool MainLoopProcess()
                     audio.iop_refills, audio.iop_started, audio.iop_paused);
                 DLog("[ps2-audio-rate] step-q15=%u input/expanded=%u/%u",
                     audio.game_rate_q15, audio.game_input_frames, audio.game_output_frames);
+                DLog("[ps2-audio-pcm] peak=%u/%u steps-ge16384=%u/%u edge-peak=%u/%u edge-ge16384=%u/%u",
+                    audio.pcm_in_peak, audio.pcm_out_peak, audio.pcm_in_large, audio.pcm_out_large,
+                    audio.pcm_in_edge_peak, audio.pcm_out_edge_peak,
+                    audio.pcm_in_edge_large, audio.pcm_out_edge_large);
             } else
                 DLog("[ps2-audio] session=%u stats=unavailable", (unsigned)window.uSession);
             memset(&window, 0, sizeof(window));
