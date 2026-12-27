@@ -635,7 +635,7 @@ SNGSU_HOT_TEXT_N(1) void SNGSU::UpdateRomBuffer()
 
 SNGSU_ALWAYS_INLINE void SNGSU::AdvanceFetchEvents(Int32 clocks)
 {
-    if (__builtin_expect((m_RomDelay | m_RamDelay) == 0, 1)) return;
+    if (__builtin_expect(!HasBusEvents(), 1)) return;
     // ROM event not completing and no RAM event: decrement inline
     // instead of calling AdvancePendingClocks out of the hot cluster.
     if (!m_RamDelay && m_RomDelay > clocks)
@@ -1099,7 +1099,7 @@ inline Uint16 SNGSU::PipeWord(Int32 cacheClocks)
         const Uint8 lo = pipeline;
         const Int32 clocks = cacheClocks;
         const Int32 first = pipelineClocks;
-        if ((m_RomDelay | m_RamDelay) != 0)
+        if (HasBusEvents())
         {
             AdvanceClocks(first);
             AdvanceClocks(clocks);
@@ -1117,7 +1117,7 @@ inline Uint16 SNGSU::PipeWord(Int32 cacheClocks)
     }
     const Uint16 next = (Uint16)(pc + 1);
     if (offset >= 512 && (Uint16)(next + 1 - m_CBR) >= 512 &&
-        !(m_RomDelay | m_RamDelay) && m_CodeFast.base)
+        !HasBusEvents() && m_CodeFast.base)
     {
         // The two new fetches cannot trigger a refill or a delayed
         // write here. Read through the same program-bank mirror as CodeRead.
@@ -2634,7 +2634,7 @@ fetch_normal:
                 const bool edge = pipeline >= 0xd0 && pipeline <= 0xdb &&
                     code[0] >= 0x20 && code[0] <= 0x2b &&
                     remaining - instructionClocks >= 10 * cacheClocks &&
-                    !(m_RomDelay | m_RamDelay) && IsEdgeLoop(off,pipeline);
+                    !HasBusEvents() && IsEdgeLoop(off,pipeline);
 #else
                 const bool edge = false;
 #endif
@@ -3044,7 +3044,7 @@ SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunCachedLoop(Int32 remaining)
 #if SNGSU_CACHED_BLOCKS
     const Uint32 clock = 2u - (m_CLSR & 1u);
     if (remaining < (Int32)(clock * 4) ||
-        m_PipelineFetchClocks != (Int32)clock || (m_RomDelay | m_RamDelay))
+        m_PipelineFetchClocks != (Int32)clock || HasBusEvents())
         return remaining;
     const Uint8 first = m_Pipeline;
     const Uint16 pc = m_R[15];
@@ -3138,7 +3138,7 @@ SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunExactCachedKernel(Int32 remaining, Uint32 of
 #if SNGSU_EDGE_KERNEL && !SNDBG_DEEP
     if(!distance && m_Pipeline>=0xd0 && m_Pipeline<=0xdb &&
        code[0]>=0x20 && code[0]<=0x2b && remaining>=(Int32)(10*clock) &&
-       !(m_RomDelay | m_RamDelay) && IsEdgeLoop(off,m_Pipeline))
+       !HasBusEvents() && IsEdgeLoop(off,m_Pipeline))
         return RunEdgeLoop(remaining,clock);
 #endif
 #if SNGSU_LDW_KERNEL && !SNDBG_DEEP
@@ -4677,7 +4677,7 @@ SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunExactPlotKernel(Int32 remaining, Uint32 cloc
     const Uint32 pairShift = clock == 1 ? 1 : 2;
     const Bool transparent = !(m_POR & 1) &&
         (((m_SCMR & 3) == 3 && !(m_POR & 8)) ? m_Color == 0 : (m_Color & 15) == 0);
-    if (transparent && (SNGSU_PLOT_SPANS ? !(m_RamDelay && m_RomDelay) : !(m_RamDelay | m_RomDelay)))
+    if (transparent && (SNGSU_PLOT_SPANS ? !(m_RamDelay && m_RomDelay) : !HasBusEvents()))
     {
         // Transparent PLOT increments X but never touches the pixel cache.
         // A pair can start whenever its second opcode has positive budget.
@@ -4886,7 +4886,7 @@ SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunCachedWideLoop(Int32 remaining)
 #endif
     if (iterations < 2) return remaining;
     GSU_PROFILE(GSU_PROF_BLOCK);
-    if (m_RomDelay | m_RamDelay)
+    if (HasBusEvents())
     {
         Int32 elapsed = (Int32)(iterations * cost);
         // The ordinary decoder resolves ROM before RAM within one fetch.
@@ -5150,7 +5150,7 @@ static const Uint8 GSURegisterClass[256] = {
 Int32 SNGSU::RunRegisterSpan(Int32 remaining)
 {
 #if SNGSU_REGISTER_SPAN && !SNDBG_DEEP
-    if ((m_RomDelay | m_RamDelay) || remaining < 4 ||
+    if (HasBusEvents() || remaining < 4 ||
         !GSURegisterClass[m_Pipeline] || m_PipelineFetchClocks <= 0)
         return remaining;
     Uint16 pc = m_R[15];

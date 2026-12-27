@@ -29,6 +29,8 @@
  */
 #ifndef _SNGSU_H
 #define _SNGSU_H
+#include <stddef.h>
+#include <string.h>
 #define SNGSU_LAZY_ZS 1
 #define SNGSU_BOUND_CODE 1
 #ifndef SNGSU_REGISTER_SPAN
@@ -224,7 +226,7 @@ public:
         const Int32 budget = m_nCycleBudget + clocks;
         if (budget <= 0) m_nCycleBudget = budget;
         else if (m_bGo) RunActiveBudget(budget);
-        else if (!(m_RomDelay | m_RamDelay)) {
+        else if (!HasBusEvents()) {
             // Idle, with no pending bus event: exactly the same accounting
             // as AdvanceClocks(budget), without an out-of-line call.
             m_LastStepClocks += budget;
@@ -460,13 +462,25 @@ private:
     Bool   m_RomBufValid;
     Uint8  m_RomPendingBank;
     Uint16 m_RomPendingAddr;
-    // Adjacent Int16 pair (invariant 0..6, validated on RestoreState):
-    // AdvanceFetchEvents tests both with one lw+bnez per opcode.
-    Int16  m_RomDelay;       // clocks restantes no prefetch disparado por R14
-    Int16  m_RamDelay;
     // Buffer de escrita de Game Pak RAM: uma escrita pendente pode concluir
     // enquanto o GSU executa instrucoes seguintes, inclusive apos STOP.
     Bool   m_RamBufValid;
+    // Put the validity byte before the aligned delay pair. Both counters
+    // remain independent in the guest snapshot and native emitter.
+    alignas(4) Int16 m_RomDelay;
+    Int16  m_RamDelay;
+    Bool HasBusEvents() const
+    {
+        static_assert(offsetof(SNGSU, m_RomDelay) % 4 == 0, "unaligned bus delays");
+        static_assert(offsetof(SNGSU, m_RamDelay) == offsetof(SNGSU, m_RomDelay) + 2,
+                      "noncontiguous bus delays");
+        Uint32 delays;
+        // Copy the object representation, not a type-punned Int16 pointer.
+        // With constant size/alignment GCC emits a single word load/test.
+        memcpy(&delays, reinterpret_cast<const Uint8 *>(this) +
+               offsetof(SNGSU, m_RomDelay), sizeof(delays));
+        return delays != 0;
+    }
     Uint32 m_RamPendingAddr;
     Uint8  m_RamPendingData;
     Int32  m_PipelineFetchClocks; // custo do byte atualmente no pipeline

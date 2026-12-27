@@ -226,8 +226,37 @@ static void stopFreeProof()
     printf("STOP-free horizon: %u cases, %u proven intervals\n",cases,hits);
 }
 
+// Every valid pair of bus delays must be detected independently of the
+// neighbouring latch-valid bytes, including after snapshot restoration.
+static void packedBusEvents()
+{
+    unsigned cases=0;
+    for (unsigned romDelay=0;romDelay<=6;++romDelay)
+    for (unsigned ramDelay=0;ramDelay<=6;++ramDelay)
+    for (unsigned valid=0;valid<4;++valid)
+    {
+        Uint8 rom[1024]={},ram[1024]={};
+        SNGSU g; init(g,rom,ram,2);
+        g.m_RomDelay=romDelay;g.m_RamDelay=ramDelay;
+        g.m_RomBufValid=valid&1;g.m_RamBufValid=(valid>>1)&1;
+        g.m_bRomRead=romDelay!=0;
+        g.m_RomPendingAddr=0x1234;g.m_RamPendingAddr=0x4567;
+        g.m_RamPendingData=0x5a;
+        const bool events=romDelay||ramDelay;
+        require(g.HasBusEvents()==events,"packed event predicate mismatch",cases);
+        Uint8 snapshot[SNGSU::StateBytes], restored[SNGSU::StateBytes];
+        g.SaveState(snapshot);
+        require(g.RestoreState(snapshot),"packed event restore rejected",cases);
+        require(g.HasBusEvents()==events,"restored event predicate mismatch",cases);
+        g.SaveState(restored);
+        require(!memcmp(snapshot,restored,sizeof(snapshot)),"packed event snapshot changed",cases);
+        ++cases;
+    }
+    printf("packed bus events: %u matching snapshot cases\n",cases);
+}
+
 int main()
 {
-    cacheTrace(); movePairs(); fetchMutation(); stopFreeProof();
+    cacheTrace(); movePairs(); fetchMutation(); stopFreeProof(); packedBusEvents();
     return 0;
 }
