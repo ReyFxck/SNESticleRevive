@@ -3450,6 +3450,13 @@ SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunTextureLoop(Int32 remaining, Uint32 clock)
     const unsigned maskReg=c[1]&15, baseReg=c[3]&15;
     const unsigned xReg=c[4]&15, xStep=c[5]&15, yReg=c[6]&15, yStep=c[7]&15;
     Uint32 retired=0;
+    // Neither the ROM bank nor pixel mode changes inside this signature.
+    // R1/R2 *can* be accumulator destinations, so keep X/Y live.
+    const FastRomBank romMap = m_ROMBR < 0x60 ? m_FastRomBank[m_ROMBR] :
+        FastRomBank{NULL, 0};
+    const Uint8 skipMask = (m_POR & 1) ? 0 :
+        (((m_SCMR & 3) == 3 && !(m_POR & 8)) ? 0xff : 0x0f);
+    const Bool dither = (m_POR & 2) && (m_SCMR & 3) != 3;
     // Advance only over instructions without bus effects. If two events
     // overlap, maintain the reference's ROM-before-RAM order per fetch.
     const auto advance = [&](unsigned count) {
@@ -3466,28 +3473,63 @@ SNGSU_HOT_TEXT_N(2) Int32 SNGSU::RunTextureLoop(Int32 remaining, Uint32 clock)
 #endif
         m_LastStepClocks=(Int32)clock;
         AdvanceFetchEvents((Int32)clock);
-        Plot();
+        // Transparent pixels and incomplete hits in the primary row
+        // do not flush the pixel cache or incur a RAM wait.
+        const Uint8 x = (Uint8)m_R[1], y = (Uint8)m_R[2];
+        const Uint8 flags = m_PixFlags[0] | (1u << (x & 7));
+        if (skipMask && !(m_Color & skipMask)) ++m_R[1];
+        else if ((Uint16)(((Uint16)y << 5) + (x >> 3)) == m_PixOffset[0] &&
+                 flags != 0xff)
+        {
+            Uint8 color = m_Color;
+            if (dither) color = (Uint8)((color >> (((x ^ y) & 1) * 4)) & 15);
+            m_PixColor[0][x & 7] = color;
+            m_PixFlags[0] = flags;
+            ++m_R[1];
+        }
+        else Plot();
         ++retired;
         remaining-=m_LastStepClocks;
-        m_Pipeline=0x70;
-        m_R[15]=(Uint16)(m_R[13]+1);
-        // PLOT can wait for a pending pixel write. If the budget changed,
-        // publish the exact next prefetched MERGE and let Step continue.
-        if (remaining <= (Int32)(9*clock)) break;
+        // Only publish a different pipeline on partial exit. Full
+        // iterations always return to the incoming delay-PLOT boundary.
+        if (remaining <= (Int32)(9*clock))
+        {
+            m_Pipeline=0x70;
+            m_R[15]=(Uint16)(m_R[13]+1);
+            break;
+        }
         advance(4); // MERGE, AND, TO, ADD -> R14
         m_R[0]=(Uint16)(((m_R[7]&0xff00)|(m_R[8]>>8)) & m_R[maskReg]);
         m_R[14]=(Uint16)(m_R[0]+m_R[baseReg]);
-        UpdateRomBuffer();
+        // R14 starts a 5/6-clock asynchronous read. Five following
+        // fetches always drain it (5 or 10 clocks). With no pending RAM
+        // commit, nothing can observe or modify the ROM byte before GETC.
+        // Preserve the full latch state; aliased ROM/RAM with an active
+        // write and irregular ROM maps use the original ordered path.
+        const Bool directRom = romMap.base && !m_RamDelay;
+        if (!directRom) UpdateRomBuffer();
         m_R[xReg]=(Uint16)(m_R[xReg]+m_R[xStep]);
         const Uint32 a=m_R[yReg], b=m_R[yStep], sum=a+b;
         m_R[yReg]=(Uint16)sum;
         m_bCY=sum>0xffffu;
         m_bOV=((~(a^b))&(a^sum)&0x8000)!=0;
-        advance(5); // WITH, ADD, WITH, ADD, GETC: ROM latency has elapsed
-        ColorWrite(m_RomBuffer);
-        AdvanceFetchEvents((Int32)clock); // LOOP
+        if (directRom)
+        {
+            m_RomPendingBank = m_ROMBR;
+            m_RomPendingAddr = m_R[14];
+            m_RomBuffer = romMap.base[m_R[14] & romMap.mask];
+            m_RomBufValid = TRUE;
+            m_RomDelay = 0;
+            m_bRomRead = FALSE;
+            ColorWrite(m_RomBuffer);
+        }
+        else
+        {
+            advance(5); // WITH, ADD, WITH, ADD, GETC
+            ColorWrite(m_RomBuffer);
+            AdvanceFetchEvents((Int32)clock); // LOOP
+        }
         --m_R[12]; SetZSfromWord(m_R[12]);
-        m_Pipeline=0x4c; m_R[15]=m_R[13];
         m_LastStepClocks=(Int32)clock;
         remaining-=(Int32)(10*clock);
         retired+=10;

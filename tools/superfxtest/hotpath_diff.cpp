@@ -871,12 +871,12 @@ static void compareTextureLoops()
     for(unsigned off:{0u,13u,29u,490u,501u})
     for(unsigned count:{0u,1u,2u,4u,20u,65535u})
     for(unsigned budget:{1u,11u,22u,41u,81u,207u})
-    for(unsigned trial=0;trial<8;++trial)
+    for(unsigned trial=0;trial<16;++trial)
     {
         for(auto &v:rom)v=(Uint8)next();
         for(auto &v:ram)v=(Uint8)next();
         alignas(SNGSU) Uint8 storage[sizeof(SNGSU)]={}; SNGSU &g=*new(storage) SNGSU();
-        g.SetMemory(rom,trial==7?1021:sizeof(rom),trial==6?rom:ram,trial==7?509:sizeof(ram));g.Reset();
+        g.SetMemory(rom,trial==7?1021:sizeof(rom),(trial==6||trial==14)?rom:ram,trial==7?509:sizeof(ram));g.Reset();
         for(auto &v:g.m_R)v=(Uint16)next();
         g.m_CBR=trial&1?0xfff0:0x8000;g.m_R[13]=(Uint16)(g.m_CBR+off);
         g.m_CLSR=speed;g.m_bGo=TRUE;g.m_SCMR=0x18|(trial&3);g.m_POR=next()&31;
@@ -898,6 +898,21 @@ static void compareTextureLoops()
         g.UpdateRomBuffer();g.m_RomDelay=trial%7;
         g.m_RamDelay=(trial+3)%7;g.m_RamBufValid=g.m_RamDelay!=0;
         g.m_RamPendingAddr=next()&1023;g.m_RamPendingData=(Uint8)next();
+        if(trial>=8) {
+            // Force immediate texture reads and the same-row/transparent
+            // PLOT paths, as well as a row completion with a pending
+            // write. Include invalid ROMBR and aliased backing memory.
+            g.m_ROMBR=trial==15?0x70:0;
+            g.m_POR=trial&7;
+            g.m_R[1]=0x1200|((trial==13)?7:2);
+            g.m_R[2]=0x2306;
+            g.m_PixOffset[0]=6*32;
+            g.m_PixFlags[0]=trial==13?0x7f:0x03;
+            g.m_Color=trial==8?0:0x52;
+            g.m_RamDelay=trial==14?6:0;
+            g.m_RamBufValid=g.m_RamDelay!=0;
+            g.UpdateRomBuffer();
+        }
 #if SNDBG_LOG
         if(trial==2)g.m_Runaway=1999992;
 #endif
