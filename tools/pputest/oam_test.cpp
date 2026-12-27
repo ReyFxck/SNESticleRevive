@@ -580,6 +580,39 @@ static void CheckOAMBulkEquivalence()
     std::printf("OAM bulk equivalence: %u cases %s\n", cases, g_Failures ? "FAIL" : "PASS");
 }
 
+/* Bulk palette writes must match every byte-side effect, including an
+   odd preexisting latch, odd tail, wrapped palette and renderer updates. */
+static void CheckCGRAMBulkEquivalence()
+{
+    Uint8 data[1025];
+    for (unsigned i=0;i<sizeof(data);++i)
+        data[i]=(Uint8)(i*37u+(i>>3)*19u);
+    unsigned cases=0;
+    for (unsigned start=0;start<256;++start)
+    for (bool odd : {false,true})
+    for (unsigned count : {0u,1u,2u,3u,32u,257u,1025u})
+    {
+        SnesPPU ppu,ref; TestRender r,rr;
+        ppu.SetPPURender(&r); r.SetPPU(&ppu); ppu.Reset();
+        ref.SetPPURender(&rr); rr.SetPPU(&ref); ref.Reset();
+        for (SnesPPU *p : {&ppu,&ref}) {
+            p->Write8(0x2121,(Uint8)start);
+            if (odd) p->WriteCGDATA(0x97);
+        }
+        ppu.WriteCGRAMBlock(data,count);
+        for (unsigned i=0;i<count;++i) ref.WriteCGDATA(data[i]);
+        Check("CGRAM block palette",memcmp(ppu.GetCGData(),ref.GetCGData(),512),0);
+        Check("CGRAM block registers",memcmp(ppu.GetRegs(),ref.GetRegs(),sizeof(SnesPPURegsT)),0);
+        Check("CGRAM block renderer calls",r.uCGRAMCalls,rr.uCGRAMCalls);
+        Check("CGRAM block renderer address",r.uLastCGRAMAddress,rr.uLastCGRAMAddress);
+        Check("CGRAM block renderer data",r.uLastCGRAMData,rr.uLastCGRAMData);
+        ppu.WriteCGDATA(0x7b); ref.WriteCGDATA(0x7b);
+        Check("CGRAM block following latch",memcmp(ppu.GetCGData(),ref.GetCGData(),512),0);
+        ++cases;
+    }
+    std::printf("CGRAM bulk equivalence: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+}
+
 static void CheckFixedPortDMA()
 {
     Uint8 data[544];
@@ -946,7 +979,7 @@ static void CheckHDMAScrollDirect()
         {0,1,2,3},{0,1,0,1},{0,0,0,0},{0,0,1,1}};
     unsigned cases=0;
     for(unsigned mode=1;mode<8;++mode)
-    for(unsigned port : {0x0du,0x0fu,0x11u})
+    for(unsigned port : {0x0du,0x0fu,0x11u,0x1bu,0x1du,0x23u,0x26u,0x2fu})
     for(bool canonical : {false,true})
     for(bool presync : {false,true})
     for(bool pending : {false,true})
@@ -984,7 +1017,7 @@ static void CheckHDMAScrollDirect()
         Check("scroll direct clocks",cpu.Cycles,10000-n*8);
         ++cases;
     }
-    std::printf("HDMA direct scroll guards/latches: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
+    std::printf("HDMA direct register guards/latches: %u cases %s\n",cases,g_Failures?"FAIL":"PASS");
 }
 
 static void CheckHDMAMappedGroup()
@@ -1145,6 +1178,47 @@ static void CheckHDMATableCounters()
                 cases,scanlines,g_Failures?"FAIL":"PASS");
 }
 
+static void CheckHDMACompaction()
+{
+    static Uint8 mem[65536];
+    memset(mem,0,sizeof(mem));
+    SnesPPU ppu; TestRender r;ppu.SetPPURender(&r);r.SetPPU(&ppu);ppu.Reset();
+    SNCpuT cpu={};cpu.Cycles=10000;
+    for(unsigned j=0;j<8;++j){cpu.Bank[j].pMem=mem;cpu.Bank[j].uBankCycle=8;}
+    SnesDMAC dma;dma.SetCPU(&cpu);dma.SetPPU(&ppu);dma.SetHDMAEnable(0xff);
+    for(unsigned ch=0;ch<8;++ch) {
+        const unsigned table=0x1000+ch*32;
+        mem[table]=(Uint8)(ch ? 0x80|ch : 0);
+        for(unsigned j=0;j<ch;++j)mem[table+1+j]=(Uint8)(ch*13+j);
+        dma.m_Channels[ch].a1tx=table;
+        dma.m_Channels[ch].bbadx=0x0d;
+    }
+    for(unsigned frame=0;frame<2;++frame) {
+        dma.BeginHDMA();
+        Check("HDMA compact init",dma.m_HDMAEnded,1);
+#if SNESDMAC_HDMA_ACTIVE_LIST
+        Check("HDMA compact init list",dma.m_HDMAActiveCount,7);
+#endif
+        for(unsigned line=1;line<=7;++line) {
+            cpu.Cycles=10000;cpu.Counter[SNCPU_COUNTER_TOTAL]=10000;
+            dma.ProcessHDMA(line);ppu.Sync(line);
+            const unsigned ended=(1u<<(line+1))-1u;
+            Check("HDMA compact ended",dma.m_HDMAEnded,ended);
+#if SNESDMAC_HDMA_ACTIVE_LIST
+            Check("HDMA compact count",dma.m_HDMAActiveCount,7-line);
+            for(unsigned k=0;k<7-line;++k)
+                Check("HDMA compact order",dma.m_HDMAActiveList[k],line+1+k);
+#endif
+            // Rewriting enable must not re-admit channels that ended.
+            dma.SetHDMAEnable(0);dma.SetHDMAEnable(0xff);
+#if SNESDMAC_HDMA_ACTIVE_LIST
+            Check("HDMA compact enable rewrite",dma.m_HDMAActiveCount,7-line);
+#endif
+        }
+    }
+    std::printf("HDMA staggered channel retirement/restart: %s\n",g_Failures?"FAIL":"PASS");
+}
+
 static void CheckHDMAArbitration()
 {
     static Uint8 mem[65536];
@@ -1220,9 +1294,11 @@ int main(int argc, char **argv)
     CheckHDMACGADD();
     CheckHDMAMappedGroup();
     CheckHDMAScrollDirect();
+    CheckCGRAMBulkEquivalence();
     CheckHDMAArbitration();
     CheckDMASyncAlignment();
     CheckHDMATableCounters();
+    CheckHDMACompaction();
     CheckMode7Mosaic();
     CheckSyncGuard();
     if (argc == 2 && !std::strcmp(argv[1], "--vram-hotpath"))

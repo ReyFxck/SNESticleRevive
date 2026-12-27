@@ -110,7 +110,7 @@ private:
 	void                        ProcessMDMAChRead(Uint32 uChan);
 	void                        ProcessMDMAChFast(Uint32 uChan);
 	void                        ProcessHDMACh(Uint32 uChan, Uint32 uLine);
-    Bool                        TryHDMAScrollGroup(Uint32 line, Uint8 port,
+    Bool                        TryHDMARegisterGroup(Uint32 line, Uint8 port,
         const Uint8 *offsets, const Uint8 *data, Uint32 count);
     Bool                        TryHDMACGADD(Uint32 uLine, Uint8 data);
     void                        WriteHDMACGRAMByte(Uint32 uLine, Uint8 data);

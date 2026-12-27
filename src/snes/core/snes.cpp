@@ -312,6 +312,7 @@ Uint32 g_DbgDMAReadBytes = 0;
 Uint32 g_DbgDMAOAMBytes = 0;
 Uint32 g_DbgDMAVRAMBytes = 0;
 Uint32 g_DbgMDMAZeroCopyBytes = 0;
+Uint32 g_DbgMDMAOtherZeroCopyBytes = 0;
 Uint32 g_DbgDMACGRAMBytes = 0;
 Uint32 g_DbgDMAOtherBytes = 0;
 Uint32 g_DbgDMAWraps = 0;
@@ -325,6 +326,7 @@ Uint32 g_DbgHDMACGRAMFastBytes = 0;
 Uint32 g_DbgHDMACGADDFastBytes = 0;
 Uint32 g_DbgHDMAGroupBytes = 0;
 Uint32 g_DbgHDMAScrollDirectBytes = 0;
+Uint32 g_DbgHDMAOtherDirectBytes = 0;
 static Uint32 g_DbgPPUQueueOnlySyncs = 0;
 static Uint64 g_DbgPPUQueueOnlyTicks = 0;
 Uint32 g_DbgHDMAPairedWrites = 0;
@@ -550,6 +552,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgDMAOAMBytes = 0;
 	g_DbgDMAVRAMBytes = 0;
 	g_DbgMDMAZeroCopyBytes = 0;
+    g_DbgMDMAOtherZeroCopyBytes = 0;
 	g_DbgDMACGRAMBytes = 0;
 	g_DbgDMAOtherBytes = 0;
 	g_DbgDMAWraps = 0;
@@ -563,6 +566,7 @@ static void SnesDbgResetWindow(void)
     g_DbgHDMACGADDFastBytes = 0;
     g_DbgHDMAGroupBytes = 0;
     g_DbgHDMAScrollDirectBytes = 0;
+    g_DbgHDMAOtherDirectBytes = 0;
     g_DbgPPUQueueOnlySyncs = 0;
     g_DbgPPUQueueOnlyTicks = 0;
 	g_DbgHDMAPairedWrites = 0;
@@ -5080,7 +5084,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 g_TmgWinSumCPU - g_TmgWinSumCPUSync : 0;
             const Uint64 hdmaNoSync = g_TmgWinSumHDMA >= g_TmgWinSumHDMASync ?
                 g_TmgWinSumHDMA - g_TmgWinSumHDMASync : 0;
-            DLog("[snes-perf-split] f=%u avg-cpu/sync/no-sync=%u/%u/%u avg-hdma/sync/no-sync=%u/%u/%u cgram-fast/total=%u/%u paired-bytes=%u cgadd-fast=%u group-bytes=%u queue-only-syncs=%u queue-only-avg=%u scroll-direct=%u",
+            DLog("[snes-perf-split] f=%u avg-cpu/sync/no-sync=%u/%u/%u avg-hdma/sync/no-sync=%u/%u/%u cgram-fast/total=%u/%u paired-bytes=%u cgadd-fast=%u group-bytes=%u queue-only-syncs=%u queue-only-avg=%u scroll-direct=%u matrix-window-direct=%u",
                 (unsigned)g_TmgFrameNo,
                 (unsigned)(g_TmgWinSumCPU / g_TmgWinFrames),
                 (unsigned)(g_TmgWinSumCPUSync / g_TmgWinFrames),
@@ -5092,7 +5096,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                 (unsigned)g_DbgHDMAPairedWrites, (unsigned)g_DbgHDMACGADDFastBytes, (unsigned)g_DbgHDMAGroupBytes,
                 (unsigned)g_DbgPPUQueueOnlySyncs,
                 (unsigned)(g_DbgPPUQueueOnlyTicks / g_TmgWinFrames),
-                (unsigned)g_DbgHDMAScrollDirectBytes);
+                (unsigned)g_DbgHDMAScrollDirectBytes,
+                (unsigned)g_DbgHDMAOtherDirectBytes);
             if(m_pRom && (m_pRom->m_Flags&SNROM_FLAG_ST010)) {
                 DLog("[st010-perf] f=%u ops01/02/03/04/05/06/07/08=%u/%u/%u/%u/%u/%u/%u/%u raster-hits=%u cycles01/02/03/04/05/06/07/08=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
                      (unsigned)g_TmgFrameNo,
@@ -5346,8 +5351,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgDMAModes[2], (unsigned)g_DbgDMAModes[3],
 				(unsigned)g_DbgDMAModes[4], (unsigned)g_DbgDMAModes[5],
 				(unsigned)g_DbgDMAModes[6], (unsigned)g_DbgDMAModes[7]);
-            DLog("[snes-dma-copy] direct-vram-bytes=%u",
-                 (unsigned)g_DbgMDMAZeroCopyBytes);
+            DLog("[snes-dma-copy] direct-vram-bytes=%u direct-oam-cgram-bytes=%u",
+                 (unsigned)g_DbgMDMAZeroCopyBytes, (unsigned)g_DbgMDMAOtherZeroCopyBytes);
 			DLog("[snes-hdma] bytes scroll/cgram/window-color/other=%u/%u/%u/%u",
 				(unsigned)g_DbgHDMAScrollBytes,
 				(unsigned)g_DbgHDMACGRAMBytes,

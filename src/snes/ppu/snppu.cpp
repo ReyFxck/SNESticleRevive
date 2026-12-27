@@ -98,6 +98,33 @@ void SnesPPU::WriteCGDATA(Uint8 uData)
 	                         (SNESPPU_CGRAM_NUM - 1));
 }
 
+/* MDMA already established VBlank/forced blank. Write complete palette
+   colors without a per-byte call or a redundant low/high phase check.
+   Odd starts/tails and the 16-bit CGADD wrap still use the real latch. */
+void SnesPPU::WriteCGRAMBlock(const Uint8 *data, Int32 count)
+{
+    if (count <= 0) return;
+    if (m_Regs.cgadd.w & 1u) {
+        WriteCGDATA(*data++);
+        --count;
+    }
+    while (count >= 2) {
+#if SNDBG_LOG
+        ++g_DbgCGRAMWrites;
+#endif
+#if SNDBG_DEEP
+        ++g_DbgPPURegWrites[0x22];
+#endif
+        m_CGRAMLatch = data[0];
+        ++m_Regs.cgadd.w;
+        WriteCGDATATimed(data[1], (m_Regs.cgadd.w >> 1) &
+                                  (SNESPPU_CGRAM_NUM - 1));
+        data += 2;
+        count -= 2;
+    }
+    if (count) WriteCGDATAAlreadySynced(*data);
+}
+
 Uint8 SnesPPU::ReadCGDATATimed(Uint32 uAddress)
 {
 	Uint8 uData;

@@ -2182,6 +2182,177 @@ static bool CheckMappedVRAMDMA()
     return true;
 }
 
+/* Compare the generalized mapped memory-port path to the independent
+   per-byte bus path (trapped but otherwise inert source). Includes all
+   address modes, odd lengths, wraps and split MDMA budgets. */
+static bool CheckMappedMemoryDMA()
+{
+    struct Dst { unsigned mode, port; };
+    const Dst dest[]={{0,4},{2,4},{6,4},{0,0x22},{2,0x22},{6,0x22},
+                      {0,0x18},{2,0x19},{6,0x18},{5,0x18}};
+    std::vector<Uint8> source(65536);
+    for(unsigned i=0;i<source.size();++i) source[i]=(Uint8)(i*73u+(i>>8)*19u+7);
+    unsigned cases=0;
+    for(auto d:dest)
+    for(unsigned step:{0u,8u,16u,24u})
+    for(unsigned from:{0x100u,0x1fffu,0x2000u,0xffffu})
+    for(unsigned count:{1u,3u,63u,257u})
+    for(unsigned budget:{48u,1364u})
+    {
+        SNCpuT cpu[2]; SnesPPU ppu[2]; SnesDMAC dma[2];
+        auto render=std::make_unique<SnesPPURender[]>(2);
+        for(unsigned j=0;j<2;++j) {
+            SNCPUNew(&cpu[j]);cpu[j].pUserData=source.data();
+            if(j) SNCPUSetTrap(&cpu[j],0x7e0000,0x10000,ReadDMATestSource,NULL);
+            else SNCPUSetBank(&cpu[j],0x7e0000,0x10000,source.data(),TRUE);
+            render[j].SetPPU(&ppu[j]);ppu[j].SetPPURender(&render[j]);ppu[j].Reset();
+            ppu[j].Write8(0x2100,0x80);ppu[j].Write8(0x2115,0x80);
+            ppu[j].Write8(0x2116,0xfe);ppu[j].Write8(0x2117,0x7f);
+            ppu[j].Write8(0x2121,0xff);ppu[j].WriteCGDATA(0x8a);
+            ppu[j].Write8(0x2102,0xff);ppu[j].Write8(0x2103,0);
+            dma[j].SetCPU(&cpu[j]);dma[j].SetPPU(&ppu[j]);dma[j].SetVideoLine(225);
+            unsigned regs[]={d.mode|step,d.port,from&255u,from>>8,0x7e,count&255u,count>>8};
+            for(unsigned k=0;k<7;++k)dma[j].Write8(0,k,(Uint8)regs[k]);
+            dma[j].SetMDMAEnable(1);
+        }
+        unsigned slices=0;
+        do {
+            for(unsigned j=0;j<2;++j){
+                SNCPUAddCycles(&cpu[j],budget);dma[j].ProcessMDMA();
+            }
+            bool same=cpu[0].Cycles==cpu[1].Cycles &&
+                cpu[0].uOpenBus==cpu[1].uOpenBus &&
+                dma[0].GetMDMAEnable()==dma[1].GetMDMAEnable() &&
+                !memcmp(ppu[0].GetRegs(),ppu[1].GetRegs(),sizeof(SnesPPURegsT)) &&
+                !memcmp(ppu[0].GetOAM(),ppu[1].GetOAM(),sizeof(SnesOAMT)) &&
+                !memcmp(ppu[0].GetCGData(),ppu[1].GetCGData(),512) &&
+                !memcmp(ppu[0].GetVramPtr(0),ppu[1].GetVramPtr(0),65536);
+            for(unsigned k=0;k<7;++k)same=same&&dma[0].Read8(0,k)==dma[1].Read8(0,k);
+            if(!same || ++slices>1024) {
+                fprintf(stderr,"Memory DMA mismatch mode=%u port=%02x step=%u src=%04x len=%u budget=%u slice=%u\n",
+                        d.mode,d.port,step,from,count,budget,slices);return false;
+            }
+        }while(dma[0].GetMDMAEnable());
+        ++cases;
+    }
+    printf("Mapped OAM/CGRAM/VRAM DMA: PASS (%u differential cases)\n",cases);
+    return true;
+}
+
+struct DMABusEvent { Uint32 address; Int32 clock; Uint8 data; bool write; };
+struct DMABusFixture
+{
+    std::vector<DMABusEvent> events;
+    Uint8 lastWritten=0x30;
+};
+static Uint8 DMABusRead(SNCpuT *cpu, Uint32 addr)
+{
+    auto &f=*static_cast<DMABusFixture *>(cpu->pUserData);
+    const Uint8 value=(Uint8)(f.lastWritten+3u+(addr&7u));
+    f.events.push_back({addr,SNCPUGetCounter(cpu,SNCPU_COUNTER_LINE),value,false});
+    return value;
+}
+static void DMABusWrite(SNCpuT *cpu, Uint32 addr, Uint8 data)
+{
+    auto &f=*static_cast<DMABusFixture *>(cpu->pUserData);
+    f.events.push_back({addr,SNCPUGetCounter(cpu,SNCPU_COUNTER_LINE),data,true});
+    f.lastWritten=data;
+}
+
+/* The source explicitly depends on the preceding B-bus callback. An
+   implementation that reads a whole burst first cannot satisfy this
+   oracle, even if its final destination byte count happens to match. */
+static bool CheckMDMABusOrdering()
+{
+    static const Uint8 pattern[8][4]={
+        {0,0,0,0},{0,1,0,1},{0,0,0,0},{0,0,1,1},
+        {0,1,2,3},{0,1,0,1},{0,0,0,0},{0,0,1,1}};
+    unsigned cases=0;
+    for(unsigned mode=0;mode<8;++mode)
+    for(unsigned step=0;step<4;++step)
+    for(unsigned from:{0x0010u,0xfffeu})
+    for(unsigned count:{3u,9u,33u}) {
+        SNCpuT cpu;SNCPUNew(&cpu);
+        DMABusFixture f;cpu.pUserData=&f;
+        SNCPUSetTrap(&cpu,0x7e0000,0x10000,DMABusRead,NULL);
+        SNCPUSetTrap(&cpu,0x002000,0x2000,NULL,DMABusWrite);
+        SnesPPU ppu;SnesPPURender r;r.SetPPU(&ppu);ppu.SetPPURender(&r);ppu.Reset();
+        SnesDMAC dma;dma.SetCPU(&cpu);dma.SetPPU(&ppu);dma.SetVideoLine(225);
+        unsigned regs[]={mode|(step<<3),0x40u,from&255u,from>>8,0x7eu,count,0};
+        for(unsigned k=0;k<7;++k)dma.Write8(0,k,(Uint8)regs[k]);
+        SNCPUAddCycles(&cpu,4096);dma.SetMDMAEnable(1);dma.ProcessMDMA();
+        Uint8 last=0x30;
+        const int delta=step==0?1:step==2?-1:0;
+        bool ok=f.events.size()==count*2u && !dma.GetMDMAEnable();
+        for(unsigned i=0;ok&&i<count;++i) {
+            Uint32 a=0x7e0000u|(Uint16)(from+delta*(int)i);
+            Uint8 expected=(Uint8)(last+3+(a&7));
+            auto &rd=f.events[i*2];auto &wr=f.events[i*2+1];
+            ok=!rd.write && wr.write && rd.address==a &&
+                wr.address==(0x2140u|pattern[mode][i&3]) &&
+                rd.clock==(Int32)(24+8*i) && wr.clock==rd.clock &&
+                rd.data==expected && wr.data==expected;
+            last=expected;
+        }
+        if(!ok || cpu.uOpenBus!=last) {
+            fprintf(stderr,"MDMA ordered bus mismatch mode=%u step=%u src=%04x count=%u events=%zu\n",
+                mode,step,from,count,f.events.size());return false;
+        }
+        ++cases;
+    }
+    printf("MDMA per-byte A/B trap ordering and clocks: PASS (%u cases)\n",cases);
+    return true;
+}
+
+static bool CheckMDMAPPUTimedSource()
+{
+    unsigned cases=0;
+    // Trapped increment/decrement sources must observe advancing DMA time
+    // even when the destination is a normally bulk-capable PPU port.
+    for(unsigned step : {0u,16u})
+    for(unsigned port : {4u,0x18u,0x22u})
+    for(unsigned from : {0x8000u,0xffffu})
+    {
+        SNCpuT cpu;SNCPUNew(&cpu);
+        DMABusFixture f;cpu.pUserData=&f;
+        SNCPUSetTrap(&cpu,0x7e0000,0x10000,DMABusRead,NULL);
+        SnesPPU ppu;SnesPPURender r;r.SetPPU(&ppu);ppu.SetPPURender(&r);ppu.Reset();
+        ppu.Write8(0x2100,0x80);
+        SnesDMAC dma;dma.SetCPU(&cpu);dma.SetPPU(&ppu);dma.SetVideoLine(225);
+        unsigned regs[]={step,port,from&255u,from>>8,0x7eu,17u,0};
+        for(unsigned k=0;k<7;++k)dma.Write8(0,k,(Uint8)regs[k]);
+        SNCPUAddCycles(&cpu,4096);dma.SetMDMAEnable(1);dma.ProcessMDMA();
+        bool ok=f.events.size()==17 && !dma.GetMDMAEnable();
+        for(unsigned k=0;ok&&k<17;++k)
+            ok=!f.events[k].write && f.events[k].clock==(Int32)(24+8*k) &&
+               f.events[k].address==(0x7e0000u|(Uint16)(from+(step?-1:1)*(int)k));
+        if(!ok) {fprintf(stderr,"MDMA trapped PPU source timing failed\n");return false;}
+        ++cases;
+    }
+    // A zero DAS register is 65,536 bytes, not an empty command.
+    // Completed fixed-source palette DMA must wrap DAS, keep the source
+    // address, and commit the same color to every palette entry.
+    {
+        SNCpuT cpu;SNCPUNew(&cpu);
+        std::vector<Uint8> source(65536,0x35);
+        SNCPUSetBank(&cpu,0x7e0000,0x10000,source.data(),TRUE);
+        SnesPPU ppu;SnesPPURender r;r.SetPPU(&ppu);ppu.SetPPURender(&r);ppu.Reset();
+        ppu.Write8(0x2100,0x80);
+        SnesDMAC dma;dma.SetCPU(&cpu);dma.SetPPU(&ppu);dma.SetVideoLine(225);
+        unsigned regs[]={8u,0x22u,0xffu,0xffu,0x7eu,0u,0u};
+        for(unsigned k=0;k<7;++k)dma.Write8(0,k,(Uint8)regs[k]);
+        const Int32 clocks=65536*8+32; // start, global, channel, resume
+        SNCPUAddCycles(&cpu,clocks);dma.SetMDMAEnable(1);dma.ProcessMDMA();
+        if(dma.GetMDMAEnable() || dma.Read8(0,2)!=0xff || dma.Read8(0,3)!=0xff ||
+           dma.Read8(0,5) || dma.Read8(0,6) || cpu.Cycles!=0 || cpu.uOpenBus!=0x35)
+            return false;
+        for(unsigned k=0;k<256;++k)if(ppu.GetCGData()[k]!=0x3535)return false;
+        ++cases;
+    }
+    printf("MDMA timed PPU source and 64 KiB count: PASS (%u cases)\n",cases);
+    return true;
+}
+
 /* Exercise actual Mode 2 decoding on repeated screen lines, with OPT
    register transitions and mutations in BG3, tilemap and character RAM. */
 static bool CheckOptMapPolicy()
@@ -3153,7 +3324,7 @@ static int SelfTestCommand()
     if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckSA1ROMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckROMActiveSCPUPollDifferential() || !CheckWordSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;
     if (!CheckBGFineXRendering()) return 1;
-    if (!CheckMappedVRAMDMA()) return 1;
+    if (!CheckMappedVRAMDMA() || !CheckMappedMemoryDMA() || !CheckMDMABusOrdering() || !CheckMDMAPPUTimedSource()) return 1;
     if (!SnesPPUCheckOffset8Row()) return 1;
     puts("OPT default row: PASS (270336 tile descriptors; scalar pixel-coordinate reference)");
     if (!CheckOptMapPolicy() || !CheckOptLineRendering()) return 1;

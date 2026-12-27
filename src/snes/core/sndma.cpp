@@ -47,7 +47,7 @@ static const Uint8 _SNDma_HDMABytes[8] =
 	1, 2, 2, 4, 4, 4, 2, 4
 };
 
-static Int8 _SNDma_MDMAInc[4] =
+static const Int8 _SNDma_MDMAInc[4] =
 {
 	1, 0, -1, 0
 };
@@ -133,6 +133,49 @@ Bool SnesDMAC::IsABusForbidden(Uint32 uAddr)
 	    (uLow >= 0x4300 && uLow <= 0x437F))
 		return TRUE;
 	return FALSE;
+}
+
+/* Only mapped, side-effect-free A-bus spans can be staged ahead of the
+   B-bus writes. A DMA burst is at most 256 bytes, so a boundary needs at
+   most two mapping checks. System I/O restrictions apply to the whole
+   span, including the decrement and 16-bit bank-wrap cases. */
+static _INLINE Bool DMAAllowedSpan(Uint32 addr, Uint32 count)
+{
+    if (addr & 0x400000u) return TRUE;
+    const Uint32 lo = addr & 0xffffu;
+    const Uint32 hi = lo + count - 1u;
+    if (lo >= 0x4380u || hi < 0x2100u) return TRUE;
+    return !(lo <= 0x21ffu && hi >= 0x2100u) &&
+           !(lo <= 0x41ffu && hi >= 0x4000u) &&
+           !(lo <= 0x421fu && hi >= 0x4200u) &&
+           !(lo <= 0x437fu && hi >= 0x4300u);
+}
+
+/* Return the first byte of a mapped span in transfer order. dir is -1,
+   0 or 1; the caller may borrow an increasing span or stage it. */
+static _INLINE const Uint8 *DMAMappedSpan(SNCpuT *cpu, Uint32 addr,
+                                          Uint32 count, Int32 dir)
+{
+    const Uint32 page = addr & SNCPU_BANK_MASK;
+    const Uint32 extent = dir ? count : 1u;
+    if ((dir < 0 && extent > page + 1u) ||
+        (dir > 0 && extent > SNCPU_BANK_SIZE - page))
+        return NULL; // also excludes 16-bit bank wrap
+    const Uint32 first = dir < 0 ? addr - (extent - 1u) : addr;
+    const Uint8 *mem = cpu->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
+    if (!mem || !DMAAllowedSpan(first, extent)) return NULL;
+    return mem + addr;
+}
+
+static _INLINE Bool DMACanStageBoundary(SNCpuT *cpu, Uint32 addr,
+                                        Uint32 count, Int32 dir)
+{
+    if (!dir) return FALSE;
+    const Uint32 page = addr & SNCPU_BANK_MASK;
+    const Uint32 first = dir < 0 ? page + 1u : SNCPU_BANK_SIZE - page;
+    if (count <= first || !DMAMappedSpan(cpu, addr, first, dir)) return FALSE;
+    const Uint32 next = (addr & 0xff0000u) | (Uint16)(addr + dir * (Int32)first);
+    return DMAMappedSpan(cpu, next, count - first, dir) != NULL;
 }
 
 Bool SnesDMAC::IsWorkRAMAddress(Uint32 uAddr) const
@@ -556,9 +599,10 @@ void SnesDMAC::SetMDMAEnable(Uint8 uData)
 void SnesDMAC::RebuildHDMAActiveList()
 {
 	Uint8 n = 0;
+    const Uint8 active = m_HDMAEnable & ~m_HDMAEnded;
 	for (Uint32 uChan = 0; uChan < SNESDMAC_CHANNEL_NUM; uChan++)
 	{
-		if (m_HDMAEnable & (1u << uChan))
+		if (active & (1u << uChan))
 			m_HDMAActiveList[n++] = (Uint8)uChan;
 	}
 	m_HDMAActiveCount = n;
@@ -628,10 +672,9 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, const Uint8 *pData, Int32 nBytes)
 	   uploads. Active-display transfers must visit each bus byte because OAM
 	   is redirected and CGRAM has H-clock access windows. */
 	const Uint32 uMode = pChan->dmapx & 7;
-	/* Modes 0, 2 and 6 all target the same B-bus register. Extend only
-	   the existing memory-port bulk paths outside active display. */
-	if (uMode == 0 || ((uMode == 2 || uMode == 6) && !bActive &&
-	    (pChan->bbadx == 0x04 || pChan->bbadx == 0x22)))
+	/* Modes 0, 2 and 6 all target the same B-bus register. The same
+       memory-port bulk guards and timed fallbacks apply to all three. */
+	if (uMode == 0 || uMode == 2 || uMode == 6)
 	{
 		switch (pChan->bbadx)
 		{
@@ -670,7 +713,7 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, const Uint8 *pData, Int32 nBytes)
 
 		case 0x22:
 			if (!bActive)
-				while (nBytes-- > 0) m_pPPU->WriteCGDATA(*pData++);
+				m_pPPU->WriteCGRAMBlock(pData, nBytes);
 			else
 				while (nBytes-- > 0)
 				{
@@ -693,7 +736,7 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, const Uint8 *pData, Int32 nBytes)
 			break;
 		}
 	}
-	else if ((pChan->dmapx & 7) == 1 && pChan->bbadx == 0x18 &&
+	else if ((uMode == 1 || uMode == 5) && pChan->bbadx == 0x18 &&
 	         bVRAMAllowed)
 	{
 		m_pPPU->WriteVMDATABlock(pData, nBytes);
@@ -810,6 +853,21 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
 		return;
 	}
 
+    const Uint32 uStepMode = (pChan->dmapx >> 3) & 3u;
+    const Int32 iDelta = _SNDma_MDMAInc[uStepMode];
+    const Uint32 uMode = pChan->dmapx & 7u;
+    const Uint32 uBank = (Uint32)pChan->a1bx << 16;
+    const Uint8 *pattern = _SNDma_MDMATransfer[uMode];
+    const Uint8 port = pChan->bbadx;
+    /* Ports outside the PPU have clock-sensitive effects (APU, WRAM,
+       expansion registers). A staged burst would deliver them all at the
+       same time and may change the source of a subsequent byte. */
+    const Bool bPeripheral = (Uint32)port + pattern[3] >= 0x40u;
+    const Bool bFixed = uMode == 0 || uMode == 2 || uMode == 6;
+    const Bool bVRAMPair = (uMode == 1 || uMode == 5) && port == 0x18;
+    const Bool bVRAMSingle = bFixed && (port == 0x18 || port == 0x19);
+    const Bool bOtherMemory = bFixed && (port == 0x04 || port == 0x22);
+
     do
 	{
 		Uint8 DmaBuffer[256];
@@ -832,104 +890,74 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
         // any bytes to transfer?
         if (nBytes > 0)
         {
-			/* Most A->B transfers can stay on the 256-byte buffered fast path.
-			   Fall back only when the transfer can touch a shared/forbidden
-			   bus region whose side effects cannot be reproduced after a bulk
-			   source read. */
-			Bool bExactBus = FALSE;
-			Uint32 uMode = pChan->dmapx & 7;
-			for (Int32 iPhase = 0; iPhase < 4; iPhase++)
-			{
-				if (((pChan->bbadx + _SNDma_MDMATransfer[uMode][iPhase]) &
-				     0xFF) == 0x80)
-				{
-					bExactBus = TRUE;
-					break;
-				}
-			}
+            const Uint32 addr = uBank | pChan->a1tx;
+            const Uint8 *mapped = bSA1CC1 ? NULL :
+                DMAMappedSpan(m_pCPU, addr, (Uint32)nBytes, iDelta);
 
-			Uint32 uBank = pChan->a1bx;
-			Uint32 uLow = pChan->a1tx;
-			Bool bSystemBank =
-				(uBank <= 0x3F || (uBank >= 0x80 && uBank <= 0xBF))
-					? TRUE : FALSE;
-			if (bSystemBank && uLow >= 0x1F00 && uLow <= 0x4500)
-				bExactBus = TRUE;
-
-			/* A fixed address is not necessarily a constant byte. Cartridge
-			   registers (notably DSP-4 DR) advance on EACH bus read. The
-			   buffered memset path is valid only for direct mapped memory.
-			   Preserve byte-by-byte bus order and timing for trapped sources. */
-			const Uint32 uStepMode = (pChan->dmapx >> 3) & 3;
-			if ((uStepMode & 1u) &&
-			    !m_pCPU->Bank[((uBank << 16) | uLow) >> SNCPU_BANK_SHIFT].pMem)
+            // The destination cannot mutate the mapped A-bus span. Keep
+            // the existing scheduler chunk, even at a partial final burst.
+            // Super FX shared RAM still requires its explicit owner callback
+            // and is only borrowed for the original VRAM pair destination.
+            const Bool vramAllowed = (bVRAMPair || bVRAMSingle) &&
+                m_pPPU->CanAccessVRAM(m_uVideoLine);
+            const Bool borrow = !bSA1CC1 && iDelta == 1 &&
+                (vramAllowed || (bOtherMemory &&
+                 !m_pPPU->IsActiveDisplay(m_uVideoLine)));
+            if (borrow)
             {
-                bExactBus = TRUE;
-#if SNDBG_LOG
-                if (!bSA1CC1) g_DbgDMAFixedTrapBytes += (Uint32)nBytes;
-#endif
-            }
-
-			if (bExactBus && !bSA1CC1)
-			{
-				Int32 iDelta = _SNDma_MDMAInc[(pChan->dmapx >> 3) & 3];
-				for (Int32 iByte = 0; iByte < nBytes; iByte++)
-				{
-					Uint32 uAddrA =
-						(Uint32)pChan->a1tx |
-						((Uint32)pChan->a1bx << 16);
-					Uint32 uAddrB =
-						0x2100u |
-						((pChan->bbadx +
-						  _SNDma_MDMATransfer[uMode][iByte & 3]) & 0xFFu);
-					Uint32 uHClock =
-						(Uint32)SNCPUGetCounter(
-							m_pCPU, SNCPU_COUNTER_LINE);
-					CopyDMABusByte(uAddrA, uAddrB, FALSE, uHClock);
-					pChan->a1tx =
-						(Uint16)(pChan->a1tx + iDelta);
-					pChan->dasx--;
-					if (!pChan->dasx)
-						break;
-				}
-				continue;
-			}
-
-            // A mapped contiguous source has no read trap. When the B-bus
-            // destination is the VRAM data pair, neither port mutates CPU
-            // memory or its mapping. Borrow the source for this burst;
-            // preserve source bus latch, count and the scheduler's chunk.
-            // Shared Game Pak RAM must be resolved by its owner after
-            // synchronizing the GSU and draining the write buffer.
-            if (!bExactBus && !bSA1CC1 && ((pChan->dmapx >> 3) & 3) == 0 &&
-                uMode == 1 && pChan->bbadx == 0x18 &&
-                m_pPPU->CanAccessVRAM(m_uVideoLine))
-            {
-                const Uint32 addr = (uBank << 16) | uLow;
-                const Uint8 *src = NULL;
-                if ((Uint32)nBytes <= SNCPU_BANK_SIZE - (addr & (SNCPU_BANK_SIZE - 1)) &&
-                    (Uint32)nBytes <= 0x10000u - uLow)
-                {
-                    const Uint8 *mem = m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem;
-                    if (mem) src = mem + addr;
-                    else if (m_pCartVRAMSource)
-                        src = m_pCartVRAMSource(m_pCPU, addr, (Uint32)nBytes);
-                }
+                const Uint8 *src = mapped;
+                if (!src && bVRAMPair && m_pCartVRAMSource &&
+                    (Uint32)nBytes <= SNCPU_BANK_SIZE - (addr & SNCPU_BANK_MASK) &&
+                    DMAAllowedSpan(addr, (Uint32)nBytes))
+                    src = m_pCartVRAMSource(m_pCPU, addr, (Uint32)nBytes);
                 if (src)
                 {
                     m_pCPU->uOpenBus = src[nBytes - 1];
-                    pChan->a1tx = (Uint16)(uLow + nBytes);
+                    pChan->a1tx = (Uint16)(pChan->a1tx + nBytes);
                     TransferData(pChan, src, nBytes);
 #if SNDBG_LOG
-                    g_DbgMDMAZeroCopyBytes += (Uint32)nBytes;
+                    if (bOtherMemory) g_DbgMDMAOtherZeroCopyBytes += (Uint32)nBytes;
+                    else g_DbgMDMAZeroCopyBytes += (Uint32)nBytes;
 #endif
                     pChan->dasx -= nBytes;
                     continue;
                 }
             }
 
+            // Keep the special SA-1 conversion path; all ordinary trapped
+            // reads and peripheral writes now retain their per-byte order.
+            const Bool bExactBus = !bSA1CC1 && (bPeripheral ||
+                (!mapped && !DMACanStageBoundary(m_pCPU, addr,
+                                                (Uint32)nBytes, iDelta)));
+            if (bExactBus)
+            {
+#if SNDBG_LOG
+                if (!iDelta && !m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].pMem)
+                    g_DbgDMAFixedTrapBytes += (Uint32)nBytes;
+#endif
+                for (Int32 iByte = 0; iByte < nBytes; ++iByte)
+                {
+                    const Uint32 uAddrA = uBank | pChan->a1tx;
+                    const Uint32 uAddrB = 0x2100u |
+                        ((port + pattern[iByte & 3]) & 0xffu);
+                    const Uint32 clock = (Uint32)SNCPUGetCounter(
+                        m_pCPU, SNCPU_COUNTER_LINE);
+                    CopyDMABusByte(uAddrA, uAddrB, FALSE, clock);
+                    pChan->a1tx = (Uint16)(pChan->a1tx + iDelta);
+                    --pChan->dasx;
+                }
+                continue;
+            }
+
 		    PROF_ENTER("DMAREADMEM");
-		    switch ((pChan->dmapx>>3) & 3)
+            if (mapped)
+            {
+                if (iDelta > 0) memcpy(DmaBuffer, mapped, nBytes);
+                else if (!iDelta) memset(DmaBuffer, *mapped, nBytes);
+                else for (Int32 i = 0; i < nBytes; ++i) DmaBuffer[i] = mapped[-i];
+                pChan->a1tx = (Uint16)(pChan->a1tx + iDelta*nBytes);
+            }
+            else switch (uStepMode)
 		    {
 		    case 0: //+1 increment
                 {
@@ -986,6 +1014,8 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
 		    }
 		    PROF_LEAVE("DMAREADMEM");
 
+            // The last staged A-bus byte is the visible CPU bus value.
+            if (!bSA1CC1) m_pCPU->uOpenBus = DmaBuffer[nBytes-1];
             // transfer cached data to B-bus
 		    TransferData(pChan, DmaBuffer, nBytes);
 
@@ -1045,7 +1075,14 @@ void SnesDMAC::CancelMDMAForHDMA(Uint8 uHDMAChannels)
 void SnesDMAC::BeginHDMA()
 {
 	Uint8 uEnabled = m_HDMAEnable;
+#if SNESDMAC_HDMA_ACTIVE_LIST
+    const Bool hadEnded = m_HDMAEnded != 0;
+#endif
 	m_HDMAEnded = 0;
+#if SNESDMAC_HDMA_ACTIVE_LIST
+    // Channels retired in the preceding frame must be admitted again.
+    if (hadEnded) RebuildHDMAActiveList();
+#endif
 	m_HDMADoTransfer = uEnabled ? 0xFF : 0;
 
 	if (!uEnabled)
@@ -1115,6 +1152,9 @@ void SnesDMAC::BeginHDMA()
 		}
 	}
 
+#if SNESDMAC_HDMA_ACTIVE_LIST
+    if (m_HDMAEnded) RebuildHDMAActiveList();
+#endif
 	if (bOwnTiming || !m_MDMAEnable)
 		EndDMATiming();
 }
@@ -1165,14 +1205,18 @@ inline void SnesDMAC::WriteHDMACGRAMByte(Uint32 uLine, Uint8 data)
     SnesHDMAWriteB8(m_pCPU, 0x22, data);
 }
 
-/* A synchronized HBlank scroll write cannot affect a row already drawn.
-   Preserve the shared H/V/Mode7 latches by calling the real PPU port
-   implementation for every byte, in exact bus order. */
-inline Bool SnesDMAC::TryHDMAScrollGroup(Uint32 line, Uint8 port,
+/* Synchronized HBlank scroll, matrix and window groups cannot affect a
+   row already drawn. Keep shared latches and renderer flags by applying
+   each register through the real PPU implementation in bus order. */
+inline Bool SnesDMAC::TryHDMARegisterGroup(Uint32 line, Uint8 port,
     const Uint8 *offsets, const Uint8 *data, Uint32 count)
 {
 #if SNPPU_WRITEQUEUE
-    if (port < 0x0d || port > 0x14 || !m_pCanonicalPPUWrite || !m_pPPU)
+    const Uint32 last = port + offsets[count-1];
+    const Bool scroll = port >= 0x0d && last <= 0x14;
+    const Bool matrix = port >= 0x1b && last <= 0x20;
+    const Bool window = port >= 0x23 && last <= 0x32;
+    if (!(scroll || matrix || window) || !m_pCanonicalPPUWrite || !m_pPPU)
         return FALSE;
     const SNCpuBankT &b = m_pCPU->Bank[0x2100u >> SNCPU_BANK_SHIFT];
     const Int32 clock = SNCPUGetCounter(m_pCPU,SNCPU_COUNTER_LINE);
@@ -1181,13 +1225,17 @@ inline Bool SnesDMAC::TryHDMAScrollGroup(Uint32 line, Uint8 port,
         m_pPPU->NeedsSync(line))
         return FALSE;
     for (Uint32 i=0;i<count;++i)
-        if (port+offsets[i] > 0x14) return FALSE;
-    for (Uint32 i=0;i<count;++i)
         m_pPPU->Write8(0x2100u | (port+offsets[i]),data[i]);
     m_pCPU->uOpenBus = data[count-1];
 #if SNDBG_LOG
-    g_DbgHDMAScrollBytes += count;
-    g_DbgHDMAScrollDirectBytes += count;
+    if (scroll) {
+        g_DbgHDMAScrollBytes += count;
+        g_DbgHDMAScrollDirectBytes += count;
+    } else {
+        if (window) g_DbgHDMAWindowColorBytes += count;
+        else g_DbgHDMAOtherBytes += count;
+        g_DbgHDMAOtherDirectBytes += count;
+    }
 #endif
     return TRUE;
 #else
@@ -1331,7 +1379,7 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
             if (mem)
             {
                 const Uint8 low = mem[addr], high = mem[addr + 1];
-                if (TryHDMAScrollGroup(uLine,pChan->bbadx,pTransfer,mem+addr,2))
+                if (TryHDMARegisterGroup(uLine,pChan->bbadx,pTransfer,mem+addr,2))
                 {
                     *offset += 2;
                     ConsumeMasterClocks(2*SNCPU_CYCLE_SLOW);
@@ -1410,7 +1458,7 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
             if (!(addr & 0x400000u))
                 for (Uint32 i = 0; allowed && i < nBytes; ++i)
                     allowed = !IsABusForbidden(addr + i);
-            if (allowed && TryHDMAScrollGroup(uLine,pChan->bbadx,pTransfer,mem+addr,nBytes))
+            if (allowed && TryHDMARegisterGroup(uLine,pChan->bbadx,pTransfer,mem+addr,nBytes))
             {
                 *offset += nBytes;
                 ConsumeMasterClocks(nBytes*SNCPU_CYCLE_SLOW);
@@ -1508,6 +1556,9 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 	m_uVideoLine = uLine;
 	Uint8 uActive = m_HDMAEnable & ~m_HDMAEnded;
 
+#if SNESDMAC_HDMA_ACTIVE_LIST
+    const Uint8 endedBefore = m_HDMAEnded;
+#endif
 	if (!uActive)
 		return;
 
@@ -1536,12 +1587,12 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 	{
 		Uint32 uChan = m_HDMAActiveList[uActiveIndex];
 		Uint8 uMask = (Uint8)(1 << uChan);
-		if ((uActive & uMask) && (m_HDMADoTransfer & uMask))
+		if (uTransfer & uMask)
 #else
 	for (Uint32 uChan = 0; uChan < SNESDMAC_CHANNEL_NUM; uChan++)
 	{
 		Uint8 uMask = (Uint8)(1 << uChan);
-		if ((uActive & uMask) && (m_HDMADoTransfer & uMask))
+		if (uTransfer & uMask)
 #endif
 		{
 #if SNDBG_LOG
@@ -1635,6 +1686,10 @@ void SnesDMAC::ProcessHDMA(Uint32 uLine)
 	}
 #if SNDBG_LOG
 	g_TmgCycHDMATable += ProfCtrGetCycle() - _tHDMATable;
+#endif
+#if SNESDMAC_HDMA_ACTIVE_LIST
+    // Remove stopped channels from both hot loops until the next frame.
+    if (endedBefore != m_HDMAEnded) RebuildHDMAActiveList();
 #endif
 	if (bOwnTiming || !m_MDMAEnable)
 		EndDMATiming();

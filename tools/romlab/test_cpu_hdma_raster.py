@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 
-def make_rom(htime, multi=False):
+def make_rom(htime, multi=False, registers=False):
     rom = bytearray([0xff]) * 0x8000
     header = 0x7fc0
     rom[header:header + 32] = bytes(32)
@@ -32,11 +32,13 @@ def make_rom(htime, multi=False):
     if multi:
         channels += [(3, 3, 0x21, 0x8800), (4, 7, 0x21, 0x8c00),
                      (5, 3, 0x0f, 0x9000)]
+    if registers:
+        channels += [(6, 3, 0x1b, 0x9400), (7, 4, 0x26, 0x9800)]
     for channel, mode, port, table in channels:
         start = 0x4300 + channel * 16
         for i, value in enumerate((mode, port, table & 255, table >> 8, 0)):
             reg(start + i, value)
-    reg(0x420c, 0x3f if multi else 7)
+    reg(0x420c, 0xff if registers else (0x3f if multi else 7))
     reg(0x4207, htime & 255)
     reg(0x4208, htime >> 8)
     reg(0x4200, 0x10)
@@ -52,6 +54,8 @@ def make_rom(htime, multi=False):
     tables = [(0, 0x200, 1), (1, 0x400, 2), (2, 0x600, 2)]
     if multi:
         tables += [(3, 0x800, 4), (4, 0xc00, 4), (5, 0x1000, 4)]
+    if registers:
+        tables += [(6, 0x1400, 4), (7, 0x1800, 4)]
     for channel, base, width in tables:
         table = bytearray()
         for lines in (127, 97):
@@ -76,17 +80,17 @@ def main():
     clocks = (252, 253, 270, 271, 272, 273, 274, 275, 276, 277)
     with tempfile.TemporaryDirectory(prefix="snes-raster-ab-") as tmp:
         root = Path(tmp)
-        for htime, multi in [(h, m) for m in (False, True) for h in clocks]:
+        for htime, multi, registers in [(h, m, r) for m, r in ((False, False), (True, False), (True, True)) for h in clocks]:
             rom = root / f"h{htime}.sfc"
-            rom.write_bytes(make_rom(htime, multi))
+            rom.write_bytes(make_rom(htime, multi, registers))
             traces = [root / f"{name}{htime}.jsonl" for name in ("old", "new")]
             for executable, trace in zip((old, new), traces):
                 subprocess.run([str(executable), "run", "--rom", str(rom),
                                 "--frames", "8", "--trace", str(trace)],
                                stdout=subprocess.DEVNULL, check=True)
-            print(f"HTIME {htime} multi={multi}", flush=True)
+            print(f"HTIME {htime} multi={multi} registers={registers}", flush=True)
             subprocess.run([str(new), "diff", *map(str, traces)], check=True)
-    print(f"Raster CPU/HDMA A/B: {len(clocks) * 16} matching frame checkpoints")
+    print(f"Raster CPU/HDMA A/B: {len(clocks) * 24} matching frame checkpoints")
 
 
 if __name__ == "__main__":
