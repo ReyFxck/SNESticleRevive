@@ -78,3 +78,22 @@ HostFS streaming and diagnostics-disabled builds.
 EE-SIO diagnostics remain unchanged when capture is Off or the file
 destination is HostFS. With a physical file destination, turn capture
 Off to resume the serial mirror.
+
+## Capture identity (1.1.2 Preview)
+
+A [snes-log-identity] line is written and flushed with the file header,
+even before the first gameplay window. It includes version, full source
+commit, CI variant/run/attempt, diagnostic level, target, boot namespace,
+BIOS ROMVER version (not a unique console ID), and read-only EE PRId.
+The packed download's SHA-256 is separately recorded in the release.
+
+A one-time four-trial isolated cache-line probe runs when starting capture
+in the menu. It compares an uncached view before/after a cached store and
+after explicit write-back. writeback-observed means four stale observations
+with successful post-writeback checks; coherent-or-emulated means all four
+stores were immediately visible; mixed or failed checks are inconclusive.
+No unique device ID or serial is read. A real console and an accurate
+emulator can both exhibit write-back behavior; attestation=none explicitly
+prevents treating this as a signed hardware certificate. Always ask testers
+to report the model/platform. The probe does not run during gameplay or in
+diagnostics-disabled builds. Its physical calibration is pending.

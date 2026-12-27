@@ -466,6 +466,15 @@ VERSION_DEFS := $(APP_VERSION_DEF) -DBUILD_DATE=\"$(BUILD_DATE)\" -DBUILD_TIME=\
 # Only these two translation units use the banner/date macros. Globally
 # defining a changing timestamp makes unchanged objects miss compiler caches.
 VERSION_OBJECTS := $(OBJ_DIR)/platform/ps2/system/mainloop_init.o $(OBJ_DIR)/platform/ps2/system/mainloop_menu_runtime.o
+# The diagnostic capture identity changes independently of the core flags.
+# Only its small sink translation unit needs rebuilding on a new commit.
+BUILD_REVISION ?= $(shell git rev-parse --verify HEAD 2>/dev/null || printf unknown)
+BUILD_VARIANT ?= local
+BUILD_RUN_ID ?= local
+DIAG_ID_FILE := $(BUILD_META_DIR)/diag-identity.txt
+DIAG_ID_OBJECT := $(OBJ_DIR)/modules/audio/audio_log.o
+DIAG_ID_DEFS := $(APP_VERSION_DEF) -DBUILD_REVISION=\"$(BUILD_REVISION)\" -DBUILD_VARIANT=\"$(BUILD_VARIANT)\" -DBUILD_RUN_ID=\"$(BUILD_RUN_ID)\"
+
 
 # Cover art: absolute COVERS_PATH takes priority over ROM-relative lookup.
 # Default: <rom>.png, covers/ and Named_Boxarts/ beside the ROM.
@@ -1086,6 +1095,13 @@ $(OBJ_DIR)/platform/ps2/ui/uiIcons.o: $(UI_ICONS_HEADER)
 $(OBJS): $(BUILD_CONFIG_FILE)
 $(TARGET): $(BUILD_CONFIG_FILE)
 $(VERSION_OBJECTS): private CXXFLAGS += $(VERSION_DEFS)
+$(DIAG_ID_OBJECT): private CFLAGS += $(DIAG_ID_DEFS)
+$(DIAG_ID_OBJECT): $(DIAG_ID_FILE)
+$(DIAG_ID_FILE): FORCE_COMPILE_MODE | $(OBJ_DIR)
+	@mkdir -p "$(BUILD_META_DIR)"; \
+	identity='$(APP_VERSION) $(BUILD_REVISION) $(BUILD_VARIANT) $(BUILD_RUN_ID)'; \
+	if [ ! -f "$@" ] || [ "$$(cat "$@")" != "$$identity" ]; then printf '%s\n' "$$identity" > "$@"; fi
+
 # Remove a newly written incomplete target if its recipe fails.
 .DELETE_ON_ERROR:
 

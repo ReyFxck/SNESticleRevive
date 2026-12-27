@@ -20,6 +20,7 @@ STAMP = Path(".meta/compile-mode.txt")
 VOLATILE = {
     "platform/ps2/system/mainloop_init.o",
     "platform/ps2/system/mainloop_menu_runtime.o",
+    "modules/audio/audio_log.o",  # unique build identity, not reusable across revisions
 }
 
 

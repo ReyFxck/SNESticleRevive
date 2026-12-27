@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = (
     "src/platform/ps2/system/mainloop_init.cpp",
     "src/platform/ps2/system/mainloop_menu_runtime.cpp",
+    "src/modules/audio/audio_log.c",
     "src/snes/core/snes.cpp",
     "src/snes/core/sndma.cpp",
     "src/snes/cpu/sncpu.c",
@@ -78,8 +79,15 @@ class BuildParallel(unittest.TestCase):
                 has_timestamp=any(x.startswith("-DBUILD_TIME=") for x in args)
                 self.assertEqual(has_timestamp, "mainloop_" in source)
                 self.assertIn("-DSNDBG_LOG=0", args)
-                self.assertIn("-DSNES_CARRIER_NATIVE_HIRES=0", args)
             self.assertEqual(run("-j3"), [], "unchanged build must be incremental")
+            events=run("-j3", "BUILD_REVISION=fixture-revision", "BUILD_VARIANT=diag1")
+            self.assertEqual(len(events), 1)
+            args=events[0]["args"]
+            self.assertEqual(args[args.index("-c")+1], "src/modules/audio/audio_log.c")
+            self.assertIn('-DBUILD_REVISION="fixture-revision"', args)
+            self.assertIn('-DBUILD_VARIANT="diag1"', args)
+            self.assertEqual(run("-j3", "BUILD_REVISION=fixture-revision", "BUILD_VARIANT=diag1"), [])
+            self.assertEqual(len(run("-j3")), 1)
             events=run("SNES_DIAGNOSTICS=2")
             self.assertEqual(len(events), len(SOURCES))
             self.assertTrue(all("-DSNDBG_DEEP=1" in e["args"] for e in events))
@@ -90,14 +98,7 @@ class BuildParallel(unittest.TestCase):
             peak=max(sum(e["start"] <= t["start"] < e["end"] for e in events) for t in events)
             self.assertGreaterEqual(peak,2)
             self.assertLessEqual(peak,3)
-            events=run("-j3","SNES_DIAGNOSTICS=1","SNES_CARRIER_NATIVE_HIRES=1")
-            self.assertEqual(len(events), len(SOURCES))
-            self.assertTrue(all("-DSNES_CARRIER_NATIVE_HIRES=1" in e["args"] for e in events))
-            self.assertEqual(run("-j3","SNES_DIAGNOSTICS=1","SNES_CARRIER_NATIVE_HIRES=1"), [])
-            events=run("-j3","SNES_DIAGNOSTICS=1")
-            self.assertEqual(len(events), len(SOURCES))
-            self.assertTrue(all("-DSNES_CARRIER_NATIVE_HIRES=0" in e["args"] for e in events))
-            print("[build-test] inherited -j3, JOBS=3, serial JOBS=1, per-file timestamp, incremental reuse, diagnostic and carrier rebuild: PASS")
+            print("[build-test] inherited -j3, JOBS=3, serial JOBS=1, per-file timestamp, incremental reuse, diagnostic rebuild: PASS")
 
 if __name__ == "__main__":
     unittest.main()

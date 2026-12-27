@@ -126,6 +126,12 @@ static void usb(void)
     assert(writes > 2 && closes == 1 && max_write == DLOG_DEVICE_BLOCK);
     assert(io_begin == io_end && !DLogCaptureIsEnabled());
     assert(strstr(saved, "mode=menu-buffered"));
+    assert(strstr(saved, "[snes-log-identity] schema=1 version=1.1.2 commit=0123456789abcdef0123456789abcdef01234567 variant=diag1 ci-run=123.1 diag=1 target=host-test boot=device"));
+    assert(strstr(saved, "cache=inconclusive stale/coherent/invalid=0/0/0 attestation=none"));
+    assert(!strcmp(_DLogCacheEvidence(4, 0, 0), "writeback-observed"));
+    assert(!strcmp(_DLogCacheEvidence(0, 4, 0), "coherent-or-emulated"));
+    assert(!strcmp(_DLogCacheEvidence(3, 1, 0), "inconclusive"));
+    assert(!strcmp(_DLogCacheEvidence(4, 0, 1), "inconclusive"));
     /* Exact sequence survives the 16 KiB splitting and partial retry. */
     assert(strstr(saved, expected));
     assert(strstr(saved, "[snes-file-log] end bytes="));

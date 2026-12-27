@@ -240,6 +240,11 @@ jobs:
       - name: Verify GNU make parallelism and variant flag isolation
         run: python3 tools/ci/test_build_parallel.py
 
+      - name: Verify rolling release commit policy
+        run: |
+          bash -n tools/ci/release-channel.sh
+          python3 tools/ci/test_release_policy.py
+
       - name: Verify incremental cache invalidation
         run: python3 tools/ci/test_object_cache.py
 
@@ -337,3 +342,46 @@ jobs:
 
       - name: Verify pinned Gilyon 65C816 Basic and Full ROMs
         run: python3 tools/romlab/test_gilyon_cpu.py
+
+  release-plan:
+    name: Plan preview / expire nightly
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Expire only managed nightly after five main commits
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/release-channel.sh plan
+
+  publish-preview:
+    name: Publish verified preview / nightly
+    needs: [release-plan, build, host-tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.release-plan.outputs.publish == 'preview' || needs.release-plan.outputs.publish == 'nightly')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: SNESticle-release
+          path: dist/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: SNESticle-diag1
+          path: dist/diag1
+      - name: Publish only the tested packed ELFs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ needs.release-plan.outputs.publish }}
+        run: bash tools/ci/release-channel.sh publish "$RELEASE_MODE"

@@ -6,6 +6,10 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sio.h>
+#include <stdint.h>
+#if defined(_EE) && defined(__mips__)
+#include <kernel.h>
+#endif
 
 #include "audio_log.h"
 #include "embedded_irx.h"
@@ -148,6 +152,99 @@ static int _DLogVerifyExactOrigin(void)
         return 0;
 
     return stat(_capture_boot_path, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+/* Provenance, not cryptographic hardware attestation. The cache test uses
+   one exclusively owned EE cache line in the menu only. A BIOS dump, boot
+   device or PRId alone cannot distinguish a console from an emulator. */
+#ifndef APP_VERSION
+#define APP_VERSION "unknown"
+#endif
+#ifndef BUILD_REVISION
+#define BUILD_REVISION "unknown"
+#endif
+#ifndef BUILD_VARIANT
+#define BUILD_VARIANT "local"
+#endif
+#ifndef BUILD_RUN_ID
+#define BUILD_RUN_ID "local"
+#endif
+#ifndef SNDBG_DEEP
+#define SNDBG_DEEP 0
+#endif
+
+static const char *_DLogCacheEvidence(unsigned stale, unsigned coherent, unsigned invalid)
+{
+    if (!invalid && stale == 4 && !coherent)
+        return "writeback-observed";
+    if (!invalid && coherent == 4 && !stale)
+        return "coherent-or-emulated";
+    return "inconclusive";
+}
+
+static int _DLogWriteIdentity(FILE *fp)
+{
+    unsigned stale = 0, coherent = 0, invalid = 0, prid = 0;
+    const char *target = "host-test";
+    char romver[15] = "unknown";
+#if defined(_EE) && defined(__mips__)
+    /* The user segment at 0x20000000 is the existing uncached EE alias.
+       Never read arbitrary addresses, use console IDs, or access hardware
+       control registers other than the read-only CPU implementation ID. */
+    static volatile uint32_t line[16] __attribute__((aligned(64)));
+    volatile uint32_t *cached = &line[0];
+    uintptr_t address = (uintptr_t)cached;
+    target = "ps2-ee";
+    __asm__ volatile("mfc0 %0, $15" : "=r"(prid));
+    if (address < 0x02000000u)
+    {
+        volatile uint32_t *uncached = (volatile uint32_t *)(address | 0x20000000u);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            const uint32_t old = 0x35A50000u + i;
+            const uint32_t next = ~old;
+            *cached = old;
+            SyncDCache((void *)address, (void *)(address + sizeof(line)));
+            __asm__ volatile("sync" ::: "memory");
+            uint32_t before = *uncached;
+            *cached = next;
+            __asm__ volatile("sync" ::: "memory");
+            uint32_t observed = *uncached;
+            SyncDCache((void *)address, (void *)(address + sizeof(line)));
+            __asm__ volatile("sync" ::: "memory");
+            uint32_t after = *uncached;
+            if (before != old || after != next)
+                ++invalid;
+            else if (observed == old)
+                ++stale;
+            else if (observed == next)
+                ++coherent;
+            else
+                ++invalid;
+        }
+    }
+    /* ROMVER is shared by BIOS-based emulators. It is a version string,
+       not a serial or a unique device identifier. Restrict it to ASCII. */
+    FILE *rom = fopen("rom0:ROMVER", "rb");
+    if (rom)
+    {
+        char raw[14];
+        if (fread(raw, 1, sizeof(raw), rom) == sizeof(raw))
+        {
+            for (unsigned i = 0; i < sizeof(raw); ++i)
+                romver[i] = ((raw[i] >= '0' && raw[i] <= '9') ||
+                             (raw[i] >= 'A' && raw[i] <= 'Z')) ? raw[i] : '_';
+            romver[sizeof(raw)] = 0;
+        }
+        fclose(rom);
+    }
+#endif
+    return fprintf(fp,
+        "[snes-log-identity] schema=1 version=%s commit=%s variant=%s ci-run=%s diag=%u target=%s boot=%s romver=%s prid=%08X cache=%s stale/coherent/invalid=%u/%u/%u attestation=none\n",
+        APP_VERSION, BUILD_REVISION, BUILD_VARIANT, BUILD_RUN_ID,
+        (unsigned)(SNDBG_DEEP ? 2 : 1), target,
+        _capture_menu_only ? "device" : "hostfs", romver, prid,
+        _DLogCacheEvidence(stale, coherent, invalid), stale, coherent, invalid);
 }
 
 static unsigned int _DLogThreshold(void)
@@ -400,6 +497,7 @@ int DLogCaptureStart(void)
                 _DLogThreshold(), (unsigned int)DLOG_STAGING_BYTES,
                 _capture_menu_only ? "menu-buffered" : "host-streaming",
                 _capture_log_path) < 0 ||
+        _DLogWriteIdentity(_capture_fp) < 0 ||
         fflush(_capture_fp) != 0)
     {
         BgmIOEnd();
