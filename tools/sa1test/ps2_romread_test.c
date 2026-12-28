@@ -30,7 +30,7 @@ static Int32 fixture_line, fixture_event_base;
 static unsigned fixture_speed=SNCPU_CYCLE_FAST;
 static unsigned selector_clear,selector_busy,selector_after,selector_iram;
 static SNCPUSA1WordPollCache word_poll_cache;
-static unsigned word_values,word_admitted,word_cached_admitted;
+static unsigned word_values,word_admitted,word_cached_admitted,word_load_admitted;
 static Uint64 word_retired;
 static Uint8 abort_read(SNCpuT *pCpu, Uint32 addr)
 {
@@ -91,7 +91,7 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
         Uint32 done=SNCPUSA1ExecuteCachedWordPoll(&cpu,&word_poll_cache);
         if (done) ++word_cached_admitted;
         else done=SNCPUSA1ExecuteWordPoll(&cpu,&word_poll_cache);
-        if (done) { ++word_admitted;word_retired+=done; }
+        if (done) { ++word_admitted;word_retired+=done; if (word_poll_cache.pair[0].loadAccumulator) ++word_load_admitted; }
         if (cpu.Cycles>0) SNCPUExecute_ASM_SA1Dispatch(&cpu);
     } else if (native==3) {
         const unsigned end=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
@@ -354,15 +354,20 @@ int main(void)
     static const Uint8 pollflags[]={0x04,0x84,0x46};
     static const Uint32 pollphase[]={0,3,5,8};
     unsigned wordcases=0,wordfail=0;
-    for (unsigned type=0;type<3;++type)
+    for (unsigned type=0;type<7;++type)
     for (unsigned mirror=0;mirror<2;++mirror) {
         memset(&word_poll_cache,0,sizeof(word_poll_cache));
         const Uint8 hi=mirror?0x30:0x00;
-        const Uint8 program[]={0x2c,0x10,hi,type==0?0x10:type==1?0x30:0xf0,
+        static const Uint8 loadBranches[]={0x10,0x30,0xd0,0xf0};
+        Uint8 program[]={0x2c,0x10,hi,type==0?0x10:type==1?0x30:0xf0,
             type==0?0xfb:0x05,0x2c,0x12,hi,type==2?0x70:0x30,0xf6,0xea,0xea};
+        if (type>=3) {
+            program[0]=0xad; program[3]=loadBranches[type-3]; program[4]=0xfb;
+            memset(program+5,0xea,sizeof(program)-5);
+        }
         memset(rom+0x8000,0xea,64);
         memcpy(rom+0x8000,program,sizeof(program));
-        for (unsigned phase=0;phase<(type==0?2:4);++phase)
+        for (unsigned phase=0;phase<(type==0||type>=3?2:4);++phase)
         for (unsigned vals=0;vals<3;++vals)
         for (unsigned shared=0;shared<3;++shared)
         for (unsigned b=0;b<sizeof(pollbudgets)/sizeof(pollbudgets[0]);++b)
@@ -408,7 +413,8 @@ int main(void)
     report("SA1 word poll differential: %u cases, %u admitted, %llu retired, %u failures\n",
            wordcases,word_admitted,(unsigned long long)word_retired,wordfail);
     report("SA1 cached short poll coverage: %u slices\n",word_cached_admitted);
-    failures+=wordfail+(!word_admitted)+(!word_cached_admitted);
+    report("SA1 word load-poll coverage: %u slices\n",word_load_admitted);
+    failures+=wordfail+(!word_admitted)+(!word_cached_admitted)+(!word_load_admitted);
     if (!selector_clear || !selector_busy || !selector_after || !selector_iram) ++failures;
     report("SA1 selector coverage: clear=%u busy=%u post-row=%u IRAM-only=%u\n",
         selector_clear,selector_busy,selector_after,selector_iram);

@@ -63,7 +63,8 @@ static Bool SNCPUSA1DecodeWordPollPair(SNCpuT *cpu, const Uint8 *code,
                                     Uint32 pc, SNCPUSA1WordPollPair *pair)
 {
     Uint32 addr,low;
-    if (code[0]!=0x2c) return FALSE;
+    if (code[0]!=0x2c && code[0]!=0xad) return FALSE;
+    const Bool load=code[0]==0xad;
     switch (code[3]) {
     case 0x10:case 0x30:case 0x50:case 0x70:case 0xd0:case 0xf0:break;
     default:return FALSE;
@@ -74,6 +75,8 @@ static Bool SNCPUSA1DecodeWordPollPair(SNCpuT *cpu, const Uint8 *code,
         !((low<0x7ffu)||(low>=0x3000u&&low<0x37ffu)) ||
         cpu->Bank[addr>>SNCPU_BANK_SHIFT].uBankCycle!=SNCPU_CYCLE_FAST)
         return FALSE;
+    if (load && (code[3]==0x50 || code[3]==0x70)) return FALSE;
+    pair->loadAccumulator=load;
     pair->addr=low&0x7ffu;
     pair->target=(pc&0xff0000u)|((pc+5+(Int8)code[4])&0xffffu);
     pair->branch=code[3];pair->rel=code[4];
@@ -130,7 +133,7 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
         Uint32 back,page=pc&~((Uint32)SNCPU_BANK_MASK);
         Uint8 op=bank->pMem[pc];
         SNCPUSA1WordPollCache next = {0};
-        if (op!=0x2c && op!=0x10 && op!=0x30 && op!=0x50 &&
+        if (op!=0x2c && op!=0xad && op!=0x10 && op!=0x30 && op!=0x50 &&
             op!=0x70 && op!=0xd0 && op!=0xf0) return 0;
         if (SNCPUSA1BusType(pc,TRUE)!=SNCPU_SA1_BUS_ROM) return 0;
         for (back=0;back<=8 && back<=pc-page;++back) {
@@ -140,9 +143,9 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
             const Uint8 *code=bank->pMem+start;
             if (!SNCPUSA1DecodeWordPollPair(cpu,code,start,&next.pair[0])) continue;
             next.count=0;
-            if (start-page<=SNCPU_BANK_SIZE-10 && (start&0xffffu)<=0xfff5u &&
+            if (!next.pair[0].loadAccumulator && start-page<=SNCPU_BANK_SIZE-10 && (start&0xffffu)<=0xfff5u &&
                 SNCPUSA1DecodeWordPollPair(cpu,code+5,start+5,&next.pair[1]) &&
-                next.pair[1].target==start &&
+                !next.pair[1].loadAccumulator && next.pair[1].target==start &&
                 (next.pair[0].target==start || next.pair[0].target>=start+10))
                 next.count=2;
             else if (next.pair[0].target==start) next.count=1;
@@ -153,6 +156,8 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
         }
         if (back>8 || back>pc-page || phase<0) return 0;
     }
+    if (c->pair[0].loadAccumulator)
+        return SNCPUSA1ExecuteCachedWordPoll(cpu,c);
     cycle=(Uint32)now; limit=cycle+(Uint32)cpu->Cycles;
     /* Use the exact rows directly for short slices and a contended
        prefix of longer slices. Rows are zero outside their dirty ranges.

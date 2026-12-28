@@ -45,3 +45,45 @@ Native candidate timing is pending CI and paired replay. No claim of
 60 FPS, full gameplay or physical hardware validation. No change to
 guest clocks, frameskip, DSP-4, RF-AUDS2, PPU, GSU or audio.
 Private ROMs/BIOS/logs remain outside Git.
+
+## Paired native result of the short BIT kernel — ad899c8
+
+Identical neutral-input lab configuration and equal source-frame windows:
+
+| Frame | Baseline ms/frame | Cached BIT ms/frame |
+|---:|---:|---:|
+|120|38.028|38.007|
+|240|51.210|49.876|
+|360|57.969|56.886|
+|480|55.111|53.995|
+|600|59.831|58.896|
+
+Mean first 480: 50.580 -> 49.691 ms/frame (-1.76%),
+19.77 -> 20.12 FPS core-only capacity; observed guest cadence
+16.60 -> 17.08 FPS. All five sampled SA-1 registers, scheduled/executed
+ticks, slice counts, word-poll retirement, conflict counts, CPU/SPC state,
+GS pixel and video counters match. No dropped bus events. Full CI passed
+(run 52373928492). Release and Diag1 artifacts were built.
+
+## Additional native LDA absolute wait
+
+A separate portable instruction census (coverage, not target timing)
+counted 16,821,373 SA-1 instructions during the same opening. An
+additional 16-bit LDA absolute / BPL wait contributed 1,274,684 loads
+and an equal number of branches, ~15.2% of all SA-1 instructions.
+This shape was not admitted by the BIT-only decoder.
+
+Admit a single immutable-ROM LDA absolute / BPL, BMI, BEQ or BNE
+backward wait, only in native 16-bit accumulator mode, reading a
+contiguous physical I-RAM word. Preserve the accumulator, N/Z, V,
+branch and open-bus state, every bus byte's contention and exact
+overshoot. Retain the existing 192-unit and 96-unit headroom limit;
+otherwise the R5900 interpreter executes normally. Never combine a
+load with a BIT pair. The native fixture exercises all four branch
+conditions, both I-RAM mirrors and phases and multiple clock budgets.
+The Release CI job now builds and uploads that synthetic fixture for
+independent native replay (no ROM or BIOS included).
+
+Host: 60,000 BIT and 30,000 cold + 30,000 cached LDA comparisons against
+an independent instruction-level reference, all passed, including
+ASan/UBSan. Native LDA timings and fixture execution are pending.

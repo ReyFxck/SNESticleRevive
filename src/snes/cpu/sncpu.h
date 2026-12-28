@@ -234,6 +234,7 @@ Int32 SNCPUExecute_ASM_SA1NoROM(SNCpuT *pCpu);
 typedef struct {
     Uint32 addr,target;
     Uint8 branch,rel,mask,want;
+    Uint8 loadAccumulator;
 } SNCPUSA1WordPollPair;
 typedef struct {
     const Uint8 *mapping;
@@ -247,6 +248,49 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *pCpu, SNCPUSA1WordPollCache *cache);
 #ifdef __cplusplus
 }
 #endif
+/* Single native 16-bit LDA absolute / N-or-Z branch back to the
+   load. Admission and finalized row bounds are checked by the caller.
+   The shared word is never cached across scheduler slices. */
+static _INLINE Uint32 SNCPUSA1ExecuteCachedLoadPoll(SNCpuT *cpu,
+    const SNCPUSA1WordPollCache *c, Uint32 now, Uint32 limit)
+{
+    const SNCPUSA1WordPollPair *pair = &c->pair[0];
+    const Uint8 *rom = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+    const Uint8 *iram = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
+    Uint32 clock = now, pc = cpu->Regs.rPC, p = cpu->Regs.rP;
+    Uint32 acc = cpu->Regs.rA.w, bus = cpu->uOpenBus, machine = 0;
+    do {
+        if (pc == c->start) {
+            const Uint32 lo = g_SNCPU_SA1IRAM[pair->addr];
+            const Uint32 hi = g_SNCPU_SA1IRAM[pair->addr+1];
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            clock += SNCPU_CYCLE_FAST + iram[clock];
+            clock += SNCPU_CYCLE_FAST + iram[clock];
+            machine += 5; pc += 3; bus = hi;
+            acc = lo | (hi << 8);
+            p = (p & ~(SNCPU_FLAG_N | SNCPU_FLAG_Z)) |
+                (hi & SNCPU_FLAG_N) | (acc ? 0 : SNCPU_FLAG_Z);
+            if (clock >= limit) break;
+        }
+        clock += SNCPU_CYCLE_FAST + rom[clock];
+        clock += SNCPU_CYCLE_FAST + rom[clock];
+        machine += 2; bus = pair->rel;
+        if ((p & pair->mask) != pair->want) { pc += 2; break; }
+        clock += SNCPU_CYCLE_FAST; ++machine; pc = c->start;
+    } while (clock < limit);
+    const Uint32 elapsed = clock - now;
+    cpu->Cycles -= (Int32)elapsed;
+    cpu->uCpuCycleCount += machine;
+    cpu->Regs.rPC = pc; cpu->Regs.rP = (Uint8)p;
+    cpu->Regs.rA.w = (Uint16)acc; cpu->uOpenBus = (Uint8)bus;
+    if (p & SNCPU_FLAG_X) { cpu->Regs.rX.w &= 0xff; cpu->Regs.rY.w &= 0xff; }
+    g_SNCPU_SA1BusConflictTicks +=
+        (elapsed - machine * SNCPU_CYCLE_FAST) / SNCPU_CYCLE_FAST;
+    return machine;
+}
+
 /* A cached, short, trap-free slice needs no decoder stack frame or
    dirty-row lookups.  Every fetch/data byte still pays the exact
    finalized contention penalty. Zero means no architectural change;
@@ -270,6 +314,9 @@ static _INLINE Uint32 SNCPUSA1ExecuteCachedWordPoll(SNCpuT *cpu,
     if (bank->pMem != c->mapping || bank->bRAM ||
         bank->uBankCycle != SNCPU_CYCLE_FAST)
         return 0;
+
+    if (c->pair[0].loadAccumulator)
+        return SNCPUSA1ExecuteCachedLoadPoll(cpu,c,(Uint32)now,(Uint32)now+(Uint32)budget);
 
     const Uint8 *rom = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
     const Uint8 *iram = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
