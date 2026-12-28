@@ -1,5 +1,7 @@
 # SNESticle Revive — auditoria SA-1 e regressões V3
 
+> **Historical record:** the standalone SA-1 synthetic test/benchmark directory (`tools/sa1test`) and its CI steps have been retired at the maintainer's request. Commands and synthetic results below describe past revisions only. Future SA-1 performance work should prioritize matched commercial-game scenes with native PS2 Release/Diag1 ELFs under the headless PCSX2 lab, with physical PS2 confirmation when available. Do not treat synthetic or portable-core timings as PS2 FPS or restore the retired suite.
+
 Base: ZIP enviado pelo usuário, commit indicado pelo arquivo ZIP `b4965763f5d2db60457cc527d3f0dbf46c5df2d3`. Os arquivos desta distribuição são substituições completas, não patches. Não há ROM comercial, binário ELF ou dependência de rede no ZIP de correção. Preservam-se a estrutura do projeto e as licenças existentes. A correção substitui os dois patches experimentais anteriores.
 
 ## Evidência inicial

@@ -1,5 +1,7 @@
 # Dedicated SA-1 R5900 interpreter
 
+> **Historical record:** the standalone SA-1 synthetic test/benchmark directory (`tools/sa1test`) and its CI steps have been retired at the maintainer's request. Commands and synthetic results below describe past revisions only. Future SA-1 performance work should prioritize matched commercial-game scenes with native PS2 Release/Diag1 ELFs under the headless PCSX2 lab, with physical PS2 confirmation when available. Do not treat synthetic or portable-core timings as PS2 FPS or restore the retired suite.
+
 Base main: `b713ef156e7fe120bea0727f8d26c4e6462016d6`.
 
 Use the existing compile-time SA-1 instruction variant as a dedicated EE

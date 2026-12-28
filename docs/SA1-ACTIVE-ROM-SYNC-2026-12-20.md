@@ -1,5 +1,7 @@
 # SA-1 active ROM reads and short synchronization slices
 
+> **Historical record:** the standalone SA-1 synthetic test/benchmark directory (`tools/sa1test`) and its CI steps have been retired at the maintainer's request. Commands and synthetic results below describe past revisions only. Future SA-1 performance work should prioritize matched commercial-game scenes with native PS2 Release/Diag1 ELFs under the headless PCSX2 lab, with physical PS2 confirmation when available. Do not treat synthetic or portable-core timings as PS2 FPS or restore the retired suite.
+
 Base main: `d3d5b94842ceaa02caf1c57a37fe4ccbf3bfe581`.
 No frameskip, clock-rate, DSP-4, RF-AUDS2, PPU, or UI changes.
 

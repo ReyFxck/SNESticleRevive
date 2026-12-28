@@ -178,21 +178,6 @@ jobs:
           ccache --zero-stats
           bash tools/ci/build-variant.sh "${{ matrix.variant }}"
 
-      - name: Link native SA-1 regression fixture
-        if: matrix.variant == 'release'
-        run: |
-          mkdir -p sa1-native-probe
-          bash tools/sa1test/build_ps2_romread.sh build/ci-release sa1-native-probe/SA1-native-fixture.elf
-
-      - name: Upload native SA-1 regression fixture
-        if: matrix.variant == 'release'
-        uses: actions/upload-artifact@v4
-        with:
-          name: SA1-native-fixture
-          path: sa1-native-probe/SA1-native-fixture.elf
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Prepare incremental object snapshot
         id: object_snapshot
         if: success() && steps.objectcache.outputs.cache-hit != 'true'
@@ -337,10 +322,8 @@ jobs:
       - name: Verify CPU and HDMA diagnostic splitter
         run: python3 -m unittest discover -s tools/snesdiag -p test_analyze.py
 
-      - name: Verify SA-1 and SuperFX host regressions
+      - name: Verify SuperFX host regressions
         run: |
-          bash tools/sa1test/build.sh
-          tools/sa1test/sa1_test
           bash tools/superfxtest/build.sh
           tools/superfxtest/gsu_test
 

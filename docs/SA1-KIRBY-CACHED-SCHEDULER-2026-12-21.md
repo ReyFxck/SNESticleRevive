@@ -1,5 +1,7 @@
 # Native SA-1 cached polling scheduler entry — 2026-12-21
 
+> **Historical record:** the standalone SA-1 synthetic test/benchmark directory (`tools/sa1test`) and its CI steps have been retired at the maintainer's request. Commands and synthetic results below describe past revisions only. Future SA-1 performance work should prioritize matched commercial-game scenes with native PS2 Release/Diag1 ELFs under the headless PCSX2 lab, with physical PS2 confirmation when available. Do not treat synthetic or portable-core timings as PS2 FPS or restore the retired suite.
+
 Base main: `0ea735d3ce855df05ad028e2b1e73356320ff2a4`.
 
 After normal master clock/timer updates, credit the already decoded

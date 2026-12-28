@@ -1,5 +1,7 @@
 # SA-1 scheduler and bus audit V4
 
+> **Historical record:** the standalone SA-1 synthetic test/benchmark directory (`tools/sa1test`) and its CI steps have been retired at the maintainer's request. Commands and synthetic results below describe past revisions only. Future SA-1 performance work should prioritize matched commercial-game scenes with native PS2 Release/Diag1 ELFs under the headless PCSX2 lab, with physical PS2 confirmation when available. Do not treat synthetic or portable-core timings as PS2 FPS or restore the retired suite.
+
 Base: Audit V3 plus Source Cleanup V3. No ROM-specific PC or CRC rules.
 
 ## Changes
