@@ -1974,11 +1974,10 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 		{
 			SNCPUAddCycles(&m_Cpu,units);
 			FinalizeScheduledBus(nBusClock,pBusCycles);
+            Uint32 retired = SNCPUSA1ExecuteCachedWordPoll(&m_Cpu,&m_WordPollCache);
+            if (!retired) retired = SNCPUSA1ExecuteWordPoll(&m_Cpu,&m_WordPollCache);
 #if SNDBG_LOG
-			const Uint32 retired=SNCPUSA1ExecuteWordPoll(&m_Cpu,&m_WordPollCache);
-			if (retired) {m_uWordPollTicks+=retired;++m_uWordPollSlices;}
-#else
-			SNCPUSA1ExecuteWordPoll(&m_Cpu,&m_WordPollCache);
+            if (retired) {m_uWordPollTicks+=retired;++m_uWordPollSlices;}
 #endif
 			if (m_Cpu.Cycles>0) RunScheduledCpu();
 			++m_State.ExecutionSlices;

@@ -134,6 +134,7 @@ void SNCPUMirror24BitBus(SNCpuT *pCpu);
 extern volatile Uint32 g_SNCPU_SA1BusTrackEnabled;
 extern volatile Uint32 g_SNCPU_SA1BusEventCount;
 extern Uint32 g_SNCPU_SA1BusDroppedEvents;
+extern Uint32 g_SNCPU_SA1BusConflictTicks;
 extern Uint8 g_SNCPU_SA1HostBusPage[0x1000000u / SNCPU_BANK_SIZE];
 extern Uint32 g_SNCPU_SA1BusEventInfo[SNCPU_SA1_BUS_EVENT_MAX];
 extern SNCpuT *g_SNCPU_SA1BusHostCpu;
@@ -224,7 +225,7 @@ static _INLINE void SNCPUAddCycles(SNCpuT *pCpu, Int32 nCycles)
     pCpu->Counter[3] += nCycles;
 }
 
-#if defined(__mips__)
+#if defined(__mips__) || defined(SNCPU_SA1_WORD_POLL_TEST)
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -246,6 +247,75 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *pCpu, SNCPUSA1WordPollCache *cache);
 #ifdef __cplusplus
 }
 #endif
+/* A cached, short, trap-free slice needs no decoder stack frame or
+   dirty-row lookups.  Every fetch/data byte still pays the exact
+   finalized contention penalty. Zero means no architectural change;
+   the caller may then use the existing general decoder. Keep the
+   same 96-unit final-instruction headroom as the general fast prefix. */
+static _INLINE Uint32 SNCPUSA1ExecuteCachedWordPoll(SNCpuT *cpu,
+                                                   const SNCPUSA1WordPollCache *c)
+{
+    const Uint32 start = c->start, initialPC = cpu->Regs.rPC;
+    const Uint32 d = initialPC - start;
+    const Int32 budget = cpu->Cycles;
+    const Int32 now = SNCPUGetCounter(cpu, SNCPU_COUNTER_LINE);
+    Uint32 p = cpu->Regs.rP;
+    if (!c->mapping || budget <= 0 || budget > 192 || now < 0 ||
+        (Uint32)now > SNCPU_SA1_BUS_UNIT_MAX - 96u - (Uint32)budget ||
+        cpu->Regs.rE || (p & SNCPU_FLAG_M) || cpu->uSignal ||
+        cpu->nAbortCycles || !g_SNCPU_SA1IRAM || c->db != cpu->Regs.rDB ||
+        (d != 0 && d != 3 && (c->count != 2 || (d != 5 && d != 8))))
+        return 0;
+    const SNCpuBankT *bank = &cpu->Bank[initialPC >> SNCPU_BANK_SHIFT];
+    if (bank->pMem != c->mapping || bank->bRAM ||
+        bank->uBankCycle != SNCPU_CYCLE_FAST)
+        return 0;
+
+    const Uint8 *rom = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+    const Uint8 *iram = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
+    const Uint32 limit = (Uint32)now + (Uint32)budget;
+    Uint32 clock = (Uint32)now, pc = initialPC, machine = 0;
+    Uint32 bus = cpu->uOpenBus;
+    const Uint32 acc = cpu->Regs.rA.w;
+    do {
+        const Uint32 off = pc - start;
+        const Uint32 second = off >= 5;
+        const SNCPUSA1WordPollPair *pair = &c->pair[second];
+        if (off == (second ? 5u : 0u)) {
+            const Uint32 addr = pair->addr;
+            const Uint32 lo = g_SNCPU_SA1IRAM[addr];
+            const Uint32 hi = g_SNCPU_SA1IRAM[addr + 1];
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            clock += SNCPU_CYCLE_FAST + iram[clock];
+            clock += SNCPU_CYCLE_FAST + iram[clock];
+            machine += 5; bus = hi; pc += 3;
+            p = (p & ~(SNCPU_FLAG_N | SNCPU_FLAG_V | SNCPU_FLAG_Z)) |
+                (hi & (SNCPU_FLAG_N | SNCPU_FLAG_V)) |
+                (((lo | (hi << 8)) & acc) ? 0 : SNCPU_FLAG_Z);
+            if (clock >= limit) break;
+        }
+        clock += SNCPU_CYCLE_FAST + rom[clock];
+        clock += SNCPU_CYCLE_FAST + rom[clock];
+        machine += 2; bus = pair->rel;
+        if ((p & pair->mask) == pair->want) {
+            clock += SNCPU_CYCLE_FAST; ++machine; pc = pair->target;
+        } else pc += 2;
+        if (pc != start && (c->count != 2 || pc != start + 5)) break;
+    } while (clock < limit);
+
+    const Uint32 elapsed = clock - (Uint32)now;
+    cpu->Cycles -= (Int32)elapsed;
+    cpu->uCpuCycleCount += machine;
+    cpu->Regs.rPC = pc; cpu->Regs.rP = (Uint8)p; cpu->uOpenBus = (Uint8)bus;
+    if (p & SNCPU_FLAG_X) { cpu->Regs.rX.w &= 0xff; cpu->Regs.rY.w &= 0xff; }
+    g_SNCPU_SA1BusConflictTicks +=
+        (elapsed - machine * SNCPU_CYCLE_FAST) / SNCPU_CYCLE_FAST;
+    return machine;
+}
+
+#if defined(__mips__)
 static _INLINE Bool SNCPUSA1CanOmitROMChecks(SNCpuT *pCpu)
 {
     const Uint32 end = g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
@@ -260,6 +330,7 @@ static _INLINE Int32 SNCPUExecute_ASM_SA1Dispatch(SNCpuT *pCpu)
         ? SNCPUExecute_ASM_SA1NoROM(pCpu)
         : SNCPUExecute_ASM_SA1Special(pCpu);
 }
+#endif
 #endif
 
 #endif

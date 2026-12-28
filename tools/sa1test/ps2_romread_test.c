@@ -30,7 +30,7 @@ static Int32 fixture_line, fixture_event_base;
 static unsigned fixture_speed=SNCPU_CYCLE_FAST;
 static unsigned selector_clear,selector_busy,selector_after,selector_iram;
 static SNCPUSA1WordPollCache word_poll_cache;
-static unsigned word_values,word_admitted;
+static unsigned word_values,word_admitted,word_cached_admitted;
 static Uint64 word_retired;
 static Uint8 abort_read(SNCpuT *pCpu, Uint32 addr)
 {
@@ -88,7 +88,9 @@ static Result execute(Uint32 pc, Uint8 flags, Int32 budget, int shared, int nati
     cpu.Counter[SNCPU_COUNTER_LINE]+=fixture_line;
     cpu.bRunning=TRUE;
     if (native==4) {
-        const Uint32 done=SNCPUSA1ExecuteWordPoll(&cpu,&word_poll_cache);
+        Uint32 done=SNCPUSA1ExecuteCachedWordPoll(&cpu,&word_poll_cache);
+        if (done) ++word_cached_admitted;
+        else done=SNCPUSA1ExecuteWordPoll(&cpu,&word_poll_cache);
         if (done) { ++word_admitted;word_retired+=done; }
         if (cpu.Cycles>0) SNCPUExecute_ASM_SA1Dispatch(&cpu);
     } else if (native==3) {
@@ -405,7 +407,8 @@ int main(void)
     word_values=fixture_line=fixture_event_base=0;
     report("SA1 word poll differential: %u cases, %u admitted, %llu retired, %u failures\n",
            wordcases,word_admitted,(unsigned long long)word_retired,wordfail);
-    failures+=wordfail+(!word_admitted);
+    report("SA1 cached short poll coverage: %u slices\n",word_cached_admitted);
+    failures+=wordfail+(!word_admitted)+(!word_cached_admitted);
     if (!selector_clear || !selector_busy || !selector_after || !selector_iram) ++failures;
     report("SA1 selector coverage: clear=%u busy=%u post-row=%u IRAM-only=%u\n",
         selector_clear,selector_busy,selector_after,selector_iram);

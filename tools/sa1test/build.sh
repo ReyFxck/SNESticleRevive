@@ -12,6 +12,13 @@ CFLAGS="-O2 -ffunction-sections -fdata-sections -DCODE_PLATFORM=1 -DCODE_DEBUG=0
 "$CXX" $CFLAGS -c sa1_test.cpp -o sa1_test.o
 "$CXX" -Wl,--gc-sections sa1_test.o snsa1.o sncpu.o sncpu_c.o -o sa1_test
 
+# Portable differential for the same cached kernel used by native R5900.
+cached_test="$(mktemp)"
+trap 'rm -f "$cached_test"' EXIT
+"$CC" $CFLAGS -DSNCPU_SA1_WORD_POLL_TEST=1 -Wl,--gc-sections \
+    cached_poll_test.c "$ROOT/src/snes/cpu/sncpu.c" -o "$cached_test"
+"$cached_test"
+
 # Compile-only check of save-state layout and API integration.
 "$CXX" $CFLAGS \
     -I "$ROOT/src/app" \

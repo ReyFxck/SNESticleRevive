@@ -53,7 +53,7 @@ static Uint8 SNCPUSA1BusType(Uint32 uAddr, Bool bSA1Side)
 	return SNCPU_SA1_BUS_NONE;
 }
 
-#if defined(__mips__)
+#if defined(__mips__) || defined(SNCPU_SA1_WORD_POLL_TEST)
 /* Immutable ROM decoding is cached, never the shared I-RAM data. On a
    slice boundary the scheduler has materialized all host accesses for
    that slice. A pure BIT/conditional-branch loop may therefore execute
