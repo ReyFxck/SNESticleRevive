@@ -1769,7 +1769,10 @@ static inline void FinalizeScheduledBus(Int32 nBusClock, Uint32 *pBusCycles)
 #if SNDBG_LOG
 	const Uint32 start = pBusCycles ? ProfCtrGetCycle() : 0;
 #endif
-	SNCPUSA1BusFinalize((Uint32)nBusClock);
+#if defined(__mips__)
+    if (!SNCPUSA1BusFinalizeSingleIRAM((Uint32)nBusClock))
+#endif
+        SNCPUSA1BusFinalize((Uint32)nBusClock);
 #if SNDBG_LOG
 	if (pBusCycles) *pBusCycles += ProfCtrGetCycle() - start;
 #else

@@ -87,3 +87,36 @@ independent native replay (no ROM or BIOS included).
 Host: 60,000 BIT and 30,000 cold + 30,000 cached LDA comparisons against
 an independent instruction-level reference, all passed, including
 ASan/UBSan. Native LDA timings and fixture execution are pending.
+
+### Native outcome: LDA experiment rejected
+
+The second revision (`1c0b787`) was tested using the same neutral-input
+native lab. Mean first 480 frames: **49.910 ms/frame** and **16.92 FPS**
+observed cadence, versus 49.691 ms/frame / 17.08 FPS for `ad899c8`.
+Sampled architectural state, conflict counts, slices and clock values
+matched; native poll retirement grew by only 115 ticks and nine slices
+over the entire comparison. The portable dispatch census dramatically
+overestimated the opportunity in the native workload. Native synthetic
+word-poll comparison passed 9,800 cases (3,456 load-poll admissions),
+and the ROM/native differential passed 5,808 cases with zero failures;
+the subsequent host recorder suite did not finish within the observation
+limit. The LDA executor and its extra hot-path check were removed.
+It is not retained merely because portable tests passed.
+
+## Single pending I-RAM bus event
+
+Instead of the rejected LDA trial, the scheduler now materializes one
+pending slow I-RAM access inline when the event prefix, event count and
+clock are exact. Empty queues and future events need no general decoder;
+all other events continue through the original finalizer. The same
+four/five tick occupancy and stronger overlapping penalties are
+preserved. This directly addresses the measured native bus-finalization
+cost in the tightly synchronized polling workload. No event is dropped
+or reordered.
+
+Host differential: 30,000 randomized event streams, including every
+intermediate row and finalization index, 127,544 inline admissions and
+94,521 fallback calls, no differences. ASan/UBSan passed, as did the
+60,000 BIT cases. An independent native test compares finalization of
+a slow I-RAM read overlapping a fast event at clocks across the full
+row. Native timing of this finalizer is pending the paired replay.
