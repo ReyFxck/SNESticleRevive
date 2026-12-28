@@ -1313,6 +1313,9 @@ Uint32 SNSA1::MirrorRomOffset(Uint32 uSize, Uint32 uPos)
 
 void SNSA1::MapRomGroup(Uint32 uWhich, Uint8 uMap)
 {
+#if defined(__mips__)
+    m_WordPollCache.mapping=NULL;
+#endif
 	Uint32 uBank, uPage;
 	Uint32 uFullSegment;
 	Uint32 uLoSegment;
@@ -1900,6 +1903,48 @@ void SNSA1::RunScheduledCpu()
 			break;
 	}
 }
+
+#if defined(__mips__)
+/* A mutually read-only polling block does not observe intermediate timer
+   counters or drive IRQs. Retire its exact logical micro-slices with the
+   paired executor, then publish the free-running timebase once. The normal
+   scheduler continues at any mutable memory, interrupt, DMA or mapping
+   boundary. No savestate fields or guest clocks are changed. */
+Bool SNSA1::RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
+    Uint32 count, Uint32 clock, Uint32 lineLimit, SNCPUSA1PairedResult *r)
+{
+    if (!m_State.Running || m_bIdlePollSleeping || m_State.DMARunning ||
+        m_State.ArithmeticPending || m_State.NMIPending || m_State.TimerMatch ||
+        (m_State.Registers[0x010]&0x83) || m_Cpu.uSignal || m_Cpu.uIrqPending ||
+        m_Cpu.uNmiDmaDelay || SCPUIRQPending() ||
+        m_State.MasterRemainder>1u || m_State.TimerRemainder>1u ||
+        m_State.HCounter>=SNES_CYCLESPERLINE ||
+        m_State.VCounter>=(m_State.TimerScanlines?m_State.TimerScanlines:262u) ||
+        g_SNCPU_SA1IRAM!=m_IRAM
+#if SNDBG_DEEP
+        || g_DbgCaptureActive
+#endif
+        )
+        return FALSE;
+    if (!SNCPUSA1ExecutePairedPoll(host,&m_Cpu,&m_WordPollCache,pairs,count,
+            clock,m_State.MasterRemainder,lineLimit,r)) return FALSE;
+    if (r->syncs) {
+        const Uint32 elapsed=r->endClock-clock;
+        m_State.MasterCycles+=elapsed;
+        UpdateTimer(elapsed);
+        m_State.MasterRemainder=(Uint8)((elapsed+m_State.MasterRemainder)&1u);
+        m_State.LastSliceCycles=r->lastTicks;
+        m_State.ScheduledCycles+=r->masterTicks;
+        m_State.ExecutedCycles+=r->masterTicks;
+        m_State.ExecutionSlices+=r->slices;
+#if SNDBG_LOG
+        m_uWordPollTicks+=r->retired;
+        m_uWordPollSlices+=r->pollSlices;
+#endif
+    }
+    return TRUE;
+}
+#endif
 
 void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusCycles)
 {

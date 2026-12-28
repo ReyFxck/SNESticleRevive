@@ -475,6 +475,269 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 	}
 	if (i != initial) g_SNCPU_SA1BusFinalized=i;
 }
+#if defined(__mips__)
+/* This is a dynamically specialized, read-only block plan, not a general
+   65C816 JIT. Four phases describe two potential load/test and branch pairs.
+   Flags and branch outcomes are evaluated only once against unchanged I-RAM.
+   The original per-byte bus horizons still govern execution. */
+typedef struct {
+    Uint32 pc, value, flags;
+    Uint8 next, ticks, bus, data;
+} SA1PairedPhase;
+
+static inline Int32 SA1PairedPhaseAt(const SA1PairedPhase *phase, Uint32 count, Uint32 pc)
+{
+    for (Uint32 i=0; i<count; ++i) if (phase[i].pc==pc) return (Int32)i;
+    return -1;
+}
+
+static inline Uint32 SA1PairedWord(Uint32 addr, Uint32 bytes)
+{
+    const Uint32 lo=g_SNCPU_SA1IRAM[addr&0x7ffu];
+    return lo | (bytes==2 ? (Uint32)g_SNCPU_SA1IRAM[(addr+1)&0x7ffu]<<8 : 0);
+}
+
+/* Mark only the preclassified ROM and I-RAM events emitted by our block.
+   This is the same occupancy rule as SNCPUSA1BusFinalize. Materialize
+   events only at an original advancing CPU micro-slice, never ahead
+   of it: an instruction may overshoot a synchronization boundary. */
+static inline void SA1PairedMark(Uint32 info, Uint32 *romEnd, Uint32 *iramEnd)
+{
+    const Uint32 end=info&0xffffu;
+    const Uint32 bytes=(info>>17)&3u;
+    const Uint32 fast=(info>>16)&1u;
+    const Uint32 first=(end-(fast?6u:8u)*bytes)>>1;
+    const Uint32 last=(end-1u)>>1;
+    const Uint32 dirty=last*SNCPU_CYCLE_FAST+1u;
+    Uint8 *p;
+    if (((info>>19)&3u)==SNCPU_SA1_BUS_ROM) {
+        if (dirty>*romEnd) *romEnd=dirty;
+        p=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM]+first*SNCPU_CYCLE_FAST;
+        /* Grouped instruction fetches share one continuous ROM occupation. */
+        for (Uint32 i=first; i<=last; ++i,p+=SNCPU_CYCLE_FAST) *p=SNCPU_CYCLE_FAST;
+    } else {
+        if (dirty>*iramEnd) *iramEnd=dirty;
+        p=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM]+first*SNCPU_CYCLE_FAST;
+        /* Only one byte per I-RAM event; preserve stronger overlapping
+           fast-I-RAM contention just as the canonical finalizer does. */
+        const Uint8 penalty=(Uint8)(fast?2*SNCPU_CYCLE_FAST:SNCPU_CYCLE_FAST);
+        for (Uint32 i=first; i<=last; ++i,p+=SNCPU_CYCLE_FAST)
+            if (*p<penalty) *p=penalty;
+    }
+}
+
+Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
+    const SNCPUSA1WordPollCache *cache, const SNCPUSA1HostPollPair *pairs,
+    Uint32 count, Uint32 initialClock, Uint32 remainder, Uint32 lineLimit,
+    SNCPUSA1PairedResult *result)
+{
+    SA1PairedPhase hostPhase[4]={0}, saPhase[4]={0};
+    Uint32 hcount=count*2u, scount=cache->count*2u;
+    Uint32 hpc=host->Regs.rPC, spc=sa1->Regs.rPC;
+    Uint32 hp=host->Regs.rP, sp=sa1->Regs.rP, ha=host->Regs.rA.w;
+    Uint32 hb=host->uOpenBus, sb=sa1->uOpenBus;
+    const Int32 hostNow=SNCPUGetCounter(host,SNCPU_COUNTER_LINE);
+    const Int32 saNow=SNCPUGetCounter(sa1,SNCPU_COUNTER_LINE);
+    const Int32 saDeadline=sa1->Counter[SNCPU_COUNTER_LINE];
+    if (!count || count>2 || !cache->count || cache->count>2 ||
+        !cache->mapping || hostNow<0 || saNow<0 || saDeadline<0 ||
+        (Uint32)hostNow<initialClock || (Uint32)hostNow>=lineLimit ||
+        (Uint32)saNow>SNCPU_SA1_BUS_UNIT_MAX-96u || sa1->Cycles>0 ||
+        !g_SNCPU_SA1IRAM || host->Cycles<=0 || host->nAbortCycles ||
+        sa1->nAbortCycles || host->uSignal || sa1->uSignal ||
+        host->Regs.rE || sa1->Regs.rE || (sp&SNCPU_FLAG_M) ||
+        cache->db!=sa1->Regs.rDB || !g_SNCPU_SA1BusTrackEnabled ||
+        g_SNCPU_SA1BusHostCpu!=host ||
+        remainder>1u || ((hp&SNCPU_FLAG_X) && ((host->Regs.rX.w|host->Regs.rY.w)&0xff00u)) ||
+        ((sp&SNCPU_FLAG_X) && ((sa1->Regs.rX.w|sa1->Regs.rY.w)&0xff00u)))
+        return FALSE;
+    const SNCpuBankT *bank=&sa1->Bank[spc>>SNCPU_BANK_SHIFT];
+    if (bank->pMem!=cache->mapping || bank->bRAM || bank->uBankCycle!=SNCPU_CYCLE_FAST)
+        return FALSE;
+    /* Resolve immutable SA-1 control flow with live shared values. Only a
+       closed read-only path is admitted. No stores, traps or I/O occur. */
+    for (Uint32 i=0; i<cache->count; ++i) {
+        const SNCPUSA1WordPollPair *p=&cache->pair[i];
+        SA1PairedPhase *load=&saPhase[i*2], *br=load+1;
+        const Uint32 value=SA1PairedWord(p->addr,2);
+        load->pc=cache->start+5u*i; load->value=value;
+        load->flags=((value>>8)&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
+                    ((value&sa1->Regs.rA.w)?0:SNCPU_FLAG_Z);
+        load->next=(Uint8)(i*2+1); load->ticks=5;
+        load->bus=(Uint8)(value>>8); load->data=1;
+        br->pc=load->pc+3; br->bus=p->rel;
+        const Bool taken=(load->flags&p->mask)==p->want;
+        const Uint32 dest=taken?p->target:load->pc+5;
+        br->ticks=(Uint8)(2+(taken?1:0));
+        br->next=dest==cache->start?0:(cache->count==2&&dest==cache->start+5?2:0xff);
+    }
+    Int32 si=SA1PairedPhaseAt(saPhase,scount,spc);
+    if (si<0) return FALSE;
+    if (si&1) {
+        const SNCPUSA1WordPollPair *p=&cache->pair[(Uint32)si>>1];
+        if (((sp&p->mask)==p->want)!=((saPhase[si-1].flags&p->mask)==p->want))
+            return FALSE;
+    }
+    /* Require every reachable edge to stay in the decoded loop; unused
+       phases may have an exit but must never be executed in this block. */
+    Uint32 seen=0, check=(Uint32)si;
+    while (!(seen&(1u<<check))) {
+        seen|=1u<<check;
+        check=saPhase[check].next;
+        if (check>=scount) return FALSE;
+    }
+    for (Uint32 i=0; i<count; ++i) {
+        const SNCPUSA1HostPollPair *p=&pairs[i];
+        SA1PairedPhase *load=&hostPhase[i*2], *br=load+1;
+        if (!p->iramPrefix || p->loadBytes<2 || p->loadBytes>4 ||
+            (p->romPrefix && (p->loadBytes>3 || ((p->romPrefix>>19)&3u)!=SNCPU_SA1_BUS_ROM)) ||
+            ((p->iramPrefix>>19)&3u)!=SNCPU_SA1_BUS_IRAM ||
+            (p->dataBytes!=1 && p->dataBytes!=2) ||
+            (p->fetchSpeed!=6 && p->fetchSpeed!=8) ||
+            (p->dataSpeed!=6 && p->dataSpeed!=8) ||
+            (p->addr&0x40f800u)!=0x003000u ||
+            (p->dataBytes==2 && (p->addr&0x7ffu)==0x7ffu))
+            return FALSE;
+        const Uint32 value=SA1PairedWord(p->addr,p->dataBytes);
+        const Uint32 hi=p->dataBytes==2?value>>8:value;
+        load->pc=p->pc; load->value=value; load->bus=(Uint8)hi;
+        load->flags=p->bitTest?((hi&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
+                    ((value&ha)?0:SNCPU_FLAG_Z)):
+                    ((hi&SNCPU_FLAG_N)|(value?0:SNCPU_FLAG_Z));
+        load->next=(Uint8)(i*2+1); load->ticks=(Uint8)(p->loadBytes+p->dataBytes);
+        load->data=1;
+        br->pc=p->pc+p->loadBytes; br->bus=p->rel;
+        const Bool taken=(load->flags&p->mask)==p->want;
+        const Uint32 dest=taken?p->target:br->pc+2;
+        br->ticks=(Uint8)(2+(taken?1:0));
+        br->next=dest==pairs[0].pc?0:(count==2&&dest==pairs[1].pc?2:0xff);
+    }
+    Int32 hi=SA1PairedPhaseAt(hostPhase,hcount,hpc);
+    if (hi<0) return FALSE;
+    if (hi&1) {
+        const SNCPUSA1HostPollPair *p=&pairs[(Uint32)hi>>1];
+        if (((hp&p->mask)==p->want)!=((hostPhase[hi-1].flags&p->mask)==p->want))
+            return FALSE;
+    }
+    seen=0; check=(Uint32)hi;
+    while (!(seen&(1u<<check))) {
+        seen|=1u<<check;
+        check=hostPhase[check].next;
+        if (check>=hcount) return FALSE;
+    }
+
+    Uint32 clock=(Uint32)hostNow, endClock=initialClock, tickRemainder=remainder;
+    Uint32 saClock=(Uint32)saNow, deadline=(Uint32)saDeadline;
+    Uint32 hmachine=0, smachine=0, ticksTotal=0, lastTicks=0;
+    Uint32 reads=0, wordReads=0, syncs=0, slices=0, pollSlices=0;
+    Uint32 events=g_SNCPU_SA1BusEventCount, finalized=g_SNCPU_SA1BusFinalized;
+    const Uint32 prior=events;
+    if (events>SNCPU_SA1_BUS_EVENT_MAX || finalized>events) return FALSE;
+    Uint32 romEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
+    Uint32 iramEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM];
+    const Uint8 *rom=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+    const Uint8 *iram=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
+    const Uint32 limit=clock+(Uint32)host->Cycles;
+
+    /* Stop before any incomplete instruction or boundary case, leaving the
+       tail to the original dispatch. All state stays local across the
+       admitted instruction run, including both processors' timing budgets. */
+    while (clock<limit) {
+        const SA1PairedPhase *h=&hostPhase[hi];
+        const SNCPUSA1HostPollPair *p=&pairs[(Uint32)hi>>1];
+        const Uint32 cost=h->data?
+            p->loadBytes*p->fetchSpeed+p->dataBytes*p->dataSpeed:
+            2u*p->fetchSpeed+(h->ticks==3?SNCPU_CYCLE_FAST:0);
+        const Uint32 needed=(p->romPrefix?1u:0u)+(h->data?p->dataBytes:0u);
+        if (cost>limit-clock || cost>lineLimit-clock ||
+            needed>SNCPU_SA1_BUS_EVENT_MAX-events ||
+            /* Conservative upper bound including final SA-1 instruction. */
+            deadline+((clock+cost-endClock+tickRemainder)>>1)*SNCPU_CYCLE_FAST>SNCPU_SA1_BUS_UNIT_MAX-96u)
+            break;
+        if (h->data) {
+            clock+=p->loadBytes*p->fetchSpeed;
+            if (p->romPrefix) g_SNCPU_SA1BusEventInfo[events++]=
+                clock|p->romPrefix|((Uint32)p->loadBytes<<17);
+            for (Uint32 byte=0; byte<p->dataBytes; ++byte) {
+                clock+=p->dataSpeed;
+                g_SNCPU_SA1BusEventInfo[events++]=clock|p->iramPrefix;
+                const Uint32 total=clock-endClock+tickRemainder;
+                lastTicks=total>>1; tickRemainder=total&1;
+                endClock=clock; ++syncs; ++reads;
+                if (p->bitTest) ++wordReads;
+                if (lastTicks) {
+                    ++slices; ticksTotal+=lastTicks;
+                    deadline+=lastTicks*SNCPU_CYCLE_FAST;
+                }
+                if (lastTicks && saClock<deadline) {
+                    /* The first active micro-slice may still have events
+                       from the general CPU interpreter or DMA. Finish that
+                       prefix through its canonical decoder. Subsequent
+                       events belong exclusively to this read-only block. */
+                    if (finalized<prior) {
+                        g_SNCPU_SA1BusEventCount=events;
+                        SNCPUSA1BusFinalize(clock);
+                        finalized=g_SNCPU_SA1BusFinalized;
+                        romEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
+                        iramEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM];
+                    } else {
+                        while (finalized<events)
+                            SA1PairedMark(g_SNCPU_SA1BusEventInfo[finalized++],&romEnd,&iramEnd);
+                    }
+                    ++pollSlices;
+                    do {
+                        const SA1PairedPhase *q=&saPhase[si];
+                        /* Each opcode/operand and I-RAM byte uses the
+                           original exact penalty row at its actual clock. */
+                        saClock+=SNCPU_CYCLE_FAST+rom[saClock];
+                        saClock+=SNCPU_CYCLE_FAST+rom[saClock];
+                        if (q->data) {
+                            saClock+=SNCPU_CYCLE_FAST+rom[saClock];
+                            saClock+=SNCPU_CYCLE_FAST+iram[saClock];
+                            saClock+=SNCPU_CYCLE_FAST+iram[saClock];
+                            sp=(sp&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|q->flags;
+                        } else if (q->ticks==3) saClock+=SNCPU_CYCLE_FAST;
+                        smachine+=q->ticks; sb=q->bus; si=q->next;
+                    } while (saClock<deadline);
+                }
+            }
+            if (p->bitTest)
+                hp=(hp&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|h->flags;
+            else {
+                hp=(hp&~(SNCPU_FLAG_N|SNCPU_FLAG_Z))|h->flags;
+                ha=p->dataBytes==2?h->value:((ha&0xff00u)|h->value);
+            }
+        } else {
+            if (p->romPrefix) g_SNCPU_SA1BusEventInfo[events++]=
+                (clock+2u*p->fetchSpeed)|p->romPrefix|(2u<<17);
+            clock+=cost;
+        }
+        hmachine+=h->ticks; hb=h->bus; hi=h->next;
+    }
+    if (!hmachine) return FALSE;
+
+    /* Publish the two contexts once, including the last logical slice,
+       overshoot, unfinalized host accesses, and every base/conflict tick. */
+    host->Cycles-=(Int32)(clock-(Uint32)hostNow);
+    host->Regs.rPC=hostPhase[hi].pc; host->Regs.rA.w=(Uint16)ha;
+    host->Regs.rP=(Uint8)hp; host->uOpenBus=(Uint8)hb;
+    host->uCpuCycleCount+=hmachine;
+    SNCPUAddCycles(sa1,(Int32)(ticksTotal*SNCPU_CYCLE_FAST));
+    sa1->Cycles-=(Int32)(saClock-(Uint32)saNow);
+    sa1->Regs.rPC=saPhase[si].pc; sa1->Regs.rP=(Uint8)sp;
+    sa1->uOpenBus=(Uint8)sb; sa1->uCpuCycleCount+=smachine;
+    g_SNCPU_SA1BusEventCount=events; g_SNCPU_SA1BusFinalized=finalized;
+    g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM]=romEnd;
+    g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM]=iramEnd;
+    g_SNCPU_SA1BusConflictTicks+=(saClock-(Uint32)saNow-smachine*SNCPU_CYCLE_FAST)/SNCPU_CYCLE_FAST;
+    result->endClock=endClock; result->masterTicks=ticksTotal;
+    result->lastTicks=lastTicks; result->slices=slices; result->retired=smachine;
+    result->pollSlices=pollSlices; result->reads=reads; result->wordReads=wordReads;
+    result->syncs=syncs;
+    return TRUE;
+}
+#endif
+
 Uint32 SNCPUSA1BusPenalty(SNCpuT *pSA1Cpu, Uint32 uAddr, Uint32 uCyclesPerByte)
 {
     Uint8 uType=SNCPUSA1BusType(uAddr,TRUE);

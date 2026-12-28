@@ -265,6 +265,9 @@ private:
     Bool    TryFastForwardSCPUPoll();
     Bool    TryFastForwardSA1ROMPoll(Uint32 pc, const SNCpuBankT &bank);
     Bool    TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank);
+#if defined(__mips__)
+    Bool    TryPairedSA1Poll(const SNCPUSA1HostPollPair *pairs, Uint32 count);
+#endif
     Bool    TryFastForwardWRAMPoll();
     Bool    TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank);
     Bool    TryExecuteAPUPoll(Uint32 pc, const SNCpuBankT &bank);

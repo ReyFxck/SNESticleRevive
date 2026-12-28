@@ -114,6 +114,8 @@ static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
 static Uint32 g_WRAMPollSkipped = 0, g_HVBJOYPollSkipped = 0;
 static Uint32 g_CPUBlockMoveBytes = 0, g_CPUAPUPollReads = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0, g_SCPUPollWordReads = 0, g_SCPUPollROM = 0;
+static Uint32 g_SA1PairedAttempts=0, g_SA1PairedBlocks=0, g_SA1PairedSyncs=0, g_SA1PairedReads=0;
+static Uint64 g_SA1PairedCycles=0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
 static Uint32 g_DbgGSUStopFreeRuns = 0, g_DbgGSUStopFreeClocks = 0;
@@ -460,6 +462,7 @@ static void SnesDbgResetWindow(void)
 	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = g_SCPUPollWordReads = g_SCPUPollROM = 0;
+	g_SA1PairedAttempts=g_SA1PairedBlocks=g_SA1PairedSyncs=g_SA1PairedReads=0; g_SA1PairedCycles=0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
     memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
     g_DbgGSUStopFreeRuns = g_DbgGSUStopFreeClocks = 0;
@@ -2543,6 +2546,35 @@ static Bool DecodeSCPUIRAMPollPair(const SNCpuT &cpu, Uint32 pc,
     return TRUE;
 }
 
+#if defined(__mips__) && !SNESTICLE_ROMLAB
+Bool SnesSystem::TryPairedSA1Poll(const SNCPUSA1HostPollPair *pairs, Uint32 count)
+{
+    if (m_nSA1LineClock<0 || m_Cpu.Cycles<96 || m_bLineIRQReschedule ||
+        m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_Cpu.uSignal ||
+        m_Cpu.nAbortCycles || m_nSA1LineClock>SNES_CYCLESPERLINE)
+        return FALSE;
+    SNCPUSA1PairedResult result;
+#if SNDBG_LOG
+    ++g_SA1PairedAttempts;
+    const Uint32 start=ProfCtrGetCycle();
+#endif
+    if (!m_SA1.RunPairedHostPoll(&m_Cpu,pairs,count,(Uint32)m_nSA1LineClock,
+            SNES_CYCLESPERLINE,&result)) return FALSE;
+    m_nSA1LineClock=(Int32)result.endClock;
+    RefreshSCPUIRQ();
+#if SNDBG_LOG
+    ++g_SA1PairedBlocks;
+    g_SA1PairedSyncs+=result.syncs;
+    g_SA1PairedReads+=result.reads;
+    g_DbgChipReads[SNDBG_CHIP_SA1]+=result.reads;
+    g_SCPUPollIRAMExecuted+=result.reads;
+    g_SCPUPollWordReads+=result.wordReads;
+    g_SA1PairedCycles+=(Uint32)(ProfCtrGetCycle()-start);
+#endif
+    return TRUE;
+}
+#endif
+
 Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
 {
     const Uint8 op = bank.pMem[pc];
@@ -2620,6 +2652,19 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
             ((SNCPU_SA1_BUS_IRAM<<19) | (1u<<17) |
                 (pairs[i].speed<SNCPU_CYCLE_SLOW ? (1u<<16) : 0)) : 0;
     }
+#if defined(__mips__) && !SNESTICLE_ROMLAB
+    SNCPUSA1HostPollPair fused[2]={};
+    for (unsigned i=0;i<count;++i) {
+        const SCPUIRAMPollPair &p=pairs[i];
+        fused[i].pc=p.pc; fused[i].addr=p.addr;
+        fused[i].target=(p.pc&0xff0000u)|((p.pc+p.loadBytes+2+(Int8)p.rel)&0xffffu);
+        fused[i].iramPrefix=p.eventPrefix; fused[i].loadBytes=p.loadBytes;
+        fused[i].dataBytes=1; fused[i].fetchSpeed=bank.uBankCycle;
+        fused[i].dataSpeed=p.speed; fused[i].mask=SNCPU_FLAG_Z;
+        fused[i].want=p.branch==0xf0?SNCPU_FLAG_Z:0; fused[i].rel=p.rel;
+    }
+    if (TryPairedSA1Poll(fused,count)) return TRUE;
+#endif
     m_Cpu.nAbortCycles=0;
     m_Cpu.bRunning=TRUE;
     while (m_Cpu.Cycles>0 && !m_Cpu.uSignal && !m_bLineIRQReschedule) {
@@ -2806,6 +2851,15 @@ Bool SnesSystem::TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
     const Uint32 ramPrefix=(SNCPU_SA1_BUS_IRAM<<19)|(1u<<17) |
         (dataSpeed==SNCPU_CYCLE_FAST?1u<<16:0u);
     const bool wantZero=code[3]==0xf0;
+#if defined(__mips__) && !SNESTICLE_ROMLAB
+    SNCPUSA1HostPollPair fused={};
+    fused.pc=pc; fused.addr=addr; fused.target=pc;
+    fused.romPrefix=romPrefix; fused.iramPrefix=ramPrefix;
+    fused.loadBytes=3; fused.dataBytes=word?2:1;
+    fused.fetchSpeed=speed; fused.dataSpeed=dataSpeed;
+    fused.mask=SNCPU_FLAG_Z; fused.want=wantZero?SNCPU_FLAG_Z:0; fused.rel=code[4];
+    if (TryPairedSA1Poll(&fused,1)) return TRUE;
+#endif
     m_Cpu.nAbortCycles=0; m_Cpu.bRunning=TRUE;
     while (m_Cpu.Cycles>0 && !m_Cpu.uSignal && !m_bLineIRQReschedule) {
         if (!branch) {
@@ -2935,6 +2989,22 @@ Bool SnesSystem::TryExecuteSCPUWordPoll(Uint32 pc, const SNCpuBankT &bank)
         count=0;
     }
     if (!count) return FALSE;
+#if defined(__mips__) && !SNESTICLE_ROMLAB
+    SNCPUSA1HostPollPair fused[2]={};
+    Bool allIRAM=TRUE;
+    for (unsigned i=0;i<count;++i) {
+        const Pair &p=pairs[i];
+        allIRAM=allIRAM && p.iram;
+        fused[i].pc=p.pc; fused[i].addr=p.addr; fused[i].target=p.target;
+        fused[i].iramPrefix=p.prefix; fused[i].loadBytes=3; fused[i].dataBytes=2;
+        fused[i].fetchSpeed=bank.uBankCycle; fused[i].dataSpeed=p.speed;
+        fused[i].mask=(p.branch==0xf0||p.branch==0xd0)?SNCPU_FLAG_Z:
+            ((p.branch==0x10||p.branch==0x30)?SNCPU_FLAG_N:SNCPU_FLAG_V);
+        fused[i].want=(p.branch==0xf0||p.branch==0x30||p.branch==0x70)?fused[i].mask:0;
+        fused[i].rel=p.rel; fused[i].bitTest=1;
+    }
+    if (allIRAM && TryPairedSA1Poll(fused,count)) return TRUE;
+#endif
     m_Cpu.nAbortCycles=0;
     m_Cpu.bRunning=TRUE;
     while (m_Cpu.Cycles>0 && !m_Cpu.uSignal && !m_bLineIRQReschedule) {
@@ -5467,6 +5537,9 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				     (unsigned)g_SCPUPollVBlank, (unsigned)g_SCPUPollIRAM);
 				DLog("[snes-cpu-poll-active] iram-reads=%u rom-wram-iterations=%u", (unsigned)g_SCPUPollIRAMExecuted, (unsigned)g_SCPUPollROM);
 				DLog("[snes-cpu-poll-word] reads=%u", (unsigned)g_SCPUPollWordReads);
+				DLog("[snes-sa1-paired] attempts=%u blocks=%u logical-syncs=%u reads=%u fused-ee-cycles=%llu",
+				    (unsigned)g_SA1PairedAttempts,(unsigned)g_SA1PairedBlocks,(unsigned)g_SA1PairedSyncs,
+				    (unsigned)g_SA1PairedReads,(unsigned long long)g_SA1PairedCycles);
 				DLog("[snes-sa1-bus] conflict-ticks=%u dropped-events=%u",(unsigned)SNCPUSA1BusGetConflictTicks(),(unsigned)SNCPUSA1BusGetDroppedEvents());
 				DLog("[snes-sa1-wordwait] retired-ticks=%llu slices=%llu",
 					(unsigned long long)m_SA1.GetWordPollTicks(),

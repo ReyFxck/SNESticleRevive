@@ -126,6 +126,10 @@ public:
 
 	// Add master-clock time and execute the independent SA-1 65C816 slice.
 	void StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock = -1, Uint32 *pBusCycles = NULL);
+#if defined(__mips__)
+    Bool RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
+        Uint32 count, Uint32 clock, Uint32 lineLimit, SNCPUSA1PairedResult *result);
+#endif
 
 	Bool   IsRunning() const { return m_State.Running; }
 	Bool   IsDMARunning() const { return m_State.DMARunning; }

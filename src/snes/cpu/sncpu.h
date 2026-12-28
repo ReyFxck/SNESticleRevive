@@ -244,6 +244,26 @@ typedef struct {
 /* Execute a trap-free polling slice, including exact bus contention. */
 Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *pCpu, SNCPUSA1WordPollCache *cache);
 
+/* A read-only host polling block already checked against the real mapping.
+   The paired executor specializes both CPUs' control-flow at entry, rather
+   than re-entering the scheduler for each I-RAM byte. No guest time is lost. */
+typedef struct {
+    Uint32 pc, addr, target, romPrefix, iramPrefix;
+    Uint8 loadBytes, dataBytes, fetchSpeed, dataSpeed;
+    Uint8 mask, want, rel, bitTest;
+} SNCPUSA1HostPollPair;
+typedef struct {
+    Uint32 endClock, masterTicks, lastTicks, slices;
+    Uint32 retired, pollSlices, reads, wordReads, syncs;
+} SNCPUSA1PairedResult;
+#if defined(__mips__)
+Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
+    const SNCPUSA1WordPollCache *cache, const SNCPUSA1HostPollPair *pairs,
+    Uint32 count, Uint32 initialClock, Uint32 remainder, Uint32 lineLimit,
+    SNCPUSA1PairedResult *result);
+#endif
+
+
 #ifdef __cplusplus
 }
 #endif
