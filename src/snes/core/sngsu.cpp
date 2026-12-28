@@ -636,12 +636,24 @@ SNGSU_HOT_TEXT_N(1) void SNGSU::UpdateRomBuffer()
 SNGSU_ALWAYS_INLINE void SNGSU::AdvanceFetchEvents(Int32 clocks)
 {
     if (__builtin_expect(!HasBusEvents(), 1)) return;
-    // ROM event not completing and no RAM event: decrement inline
-    // instead of calling AdvancePendingClocks out of the hot cluster.
-    if (!m_RamDelay && m_RomDelay > clocks)
+    // A ROM-only event never needs to inspect or update the RAM latch.
+    // Most completions use the power-of-two cartridge map; keep the
+    // uncommon irregular/missing ROM and simultaneous events ordered by
+    // AdvancePendingClocks. The latch is still read at completion time.
+    if (!m_RamDelay)
     {
-        m_RomDelay = (Int16)(m_RomDelay - clocks);
-        return;
+        const Int32 delay = m_RomDelay - clocks;
+        if (delay > 0) { m_RomDelay = (Int16)delay; return; }
+#if !SNDBG_DEEP
+        if (m_pRomFast && m_RomPendingBank <= 0x5f)
+        {
+            m_RomBuffer = FastRomRead(m_RomPendingBank, m_RomPendingAddr);
+            m_RomDelay = 0;
+            m_RomBufValid = TRUE;
+            m_bRomRead = FALSE;
+            return;
+        }
+#endif
     }
     if (!m_RomDelay)
     {

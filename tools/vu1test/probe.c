@@ -7,6 +7,8 @@
 #include <tamtypes.h>
 #include <kernel.h>
 #include <debug.h>
+#include <sio.h>
+#include <stdarg.h>
 #include "quad_packet.h"
 #include "quad_micro.h"
 
@@ -28,9 +30,18 @@ static int wait_vif(void)
     }
     return 0;
 }
+static void probe_log(const char *fmt, ...)
+{
+    char buf[192];
+    va_list ap;
+    va_start(ap,fmt);
+    vsnprintf(buf,sizeof(buf),fmt,ap);
+    va_end(ap);
+    sio_putsn(buf);
+}
 static unsigned clock_now(void)
 {
-    unsigned v; __asm__ volatile("mfc0 %0,$9":"=r"(v)); return v;
+    unsigned v; __asm__ volatile("mfc0 %0,$9":"=r"(v)::"memory"); return v;
 }
 static int send(unsigned words)
 {
@@ -54,15 +65,17 @@ static int load_micro(void)
     memcpy(packet.w+4,quad_micro,bytes);
     return send(4+bytes/4);
 }
-static int run(unsigned n, unsigned *ticks)
+static int run(unsigned n, unsigned *cpu_ticks, unsigned *vu_ticks)
 {
     unsigned p=4, i;
     ReviveQuad tag=ReviveQuadTag(n), count={{n,0,0,0}};
-    output[0]=tag;
-    for(i=0;i<n;i++){
+    for(i=0;i<n;i++)
         input[i]=ReviveQuadMake((int)(i*7%264)-8,(int)(i*13%264)-8,i*73%1024,i%4);
-        ReviveQuadExpand(input[i],output+1+2*i);
-    }
+    unsigned begin=clock_now();
+    output[0]=tag;
+    for(i=0;i<n;i++) ReviveQuadExpand(input[i],output+1+2*i);
+    *cpu_ticks=clock_now()-begin;
+    begin=clock_now();
     packet.w[0]=0x01000101; // STCYCL 1,1
     packet.w[1]=0x05000000; // STMOD normal
     packet.w[2]=0;
@@ -72,14 +85,13 @@ static int run(unsigned n, unsigned *ticks)
     memcpy(packet.w+p,input,n*16);p+=n*4;
     packet.w[p++]=0x14000000; // MSCAL 0
     packet.w[p++]=0x10000000; // FLUSHE
-    unsigned begin=clock_now();
     if(!send(p)) return 0;
-    *ticks=clock_now()-begin;
+    *vu_ticks=clock_now()-begin;
     for(i=0;i<1+2*n;i++){
         union { u128 q; ReviveQuad v; } got;
         got.q=VU1_MEM[REVIVE_VU1_OUTPUT+i];
         if(memcmp(&got.v,&output[i],16)) {
-            printf("VU1 mismatch n=%u q=%u: %08x %08x %08x %08x\n",n,i,
+            probe_log("VU1 mismatch n=%u q=%u: %08x %08x %08x %08x\n",n,i,
                    (unsigned)got.v.w[0],(unsigned)got.v.w[1],(unsigned)got.v.w[2],(unsigned)got.v.w[3]);
             return 0;
         }
@@ -89,22 +101,23 @@ static int run(unsigned n, unsigned *ticks)
 int main(void)
 {
     init_scr();
-    printf("Revive VU1 REGLIST readback probe (no XGKICK)\n");
+    sio_init(38400,0,0,0,0);
+    probe_log("Revive VU1 REGLIST readback probe (no XGKICK)\n");
     scr_printf("Revive VU1 REGLIST readback probe\n");
     REG32(0x1000e000) |= 1u; // DMAC enable in this dedicated probe
-    if (!load_micro()) { scr_printf("VIF1 upload failed\n"); printf("VU1 FAIL upload\n"); }
+    if (!load_micro()) { scr_printf("VIF1 upload failed\n"); probe_log("VU1 FAIL upload\n"); }
     else {
         const unsigned sizes[]={1,2,7,16,48,80,176};
         unsigned i;
         for(i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++){
-            unsigned ticks=0;
-            if(!run(sizes[i],&ticks)){
-                scr_printf("FAIL %u\n",sizes[i]); printf("VU1 FAIL %u\n",sizes[i]);break;
+            unsigned cpu_ticks=0, vu_ticks=0;
+            if(!run(sizes[i],&cpu_ticks,&vu_ticks)){
+                scr_printf("FAIL %u\n",sizes[i]); probe_log("VU1 FAIL %u\n",sizes[i]);break;
             }
-            scr_printf("%u quads: PASS, Count=%u\n",sizes[i],ticks);
-            printf("VU1 PASS quads=%u count=%u\n",sizes[i],ticks);
+            scr_printf("%u quads: PASS, EE=%u VU=%u\n",sizes[i],cpu_ticks,vu_ticks);
+            probe_log("VU1 PASS quads=%u ee-pack=%u vu-submit=%u\n",sizes[i],cpu_ticks,vu_ticks);
         }
-        if(i==sizeof(sizes)/sizeof(sizes[0])) {scr_printf("ALL PASS\n");printf("VU1 ALL PASS\n");}
+        if(i==sizeof(sizes)/sizeof(sizes[0])) {scr_printf("ALL PASS\n");probe_log("VU1 ALL PASS\n");}
     }
     // Keep results visible on a physical PS2; do not change VIF/GS state again.
     SleepThread();

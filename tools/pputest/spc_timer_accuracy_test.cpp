@@ -42,6 +42,63 @@ static void randomized(unsigned tick)
         check("enabled",timer.bEnabled,ref.enabled);
     }
 }
+/* Exercise every normal packed stage/phase value, plus the reciprocal
+   cutoff and full-width elapsed fallback. Independent tick quotient and
+   closed-form target-edge reference; the existing randomized slow oracle
+   still validates the counter semantics. */
+static void checkPacked(unsigned tick, unsigned old, unsigned delta,
+                        unsigned target, bool enabled, bool gated)
+{
+    SNSpcTimerT t;
+    SNSpcTimerReset(&t,tick);
+    t.nElapsedCycles=(Int32)old;
+    t.bEnabled=enabled;
+    t.uTestGate=gated?0xA5:0;
+    t.uCompare=(Uint8)target;
+    t.uUpCounter=7;
+
+    unsigned stage=(old/tick)&255u, phase=old%tick;
+    unsigned total=phase+delta, pulses=total/tick;
+    unsigned output=7;
+    if(enabled&&!gated){
+        unsigned distance=target>stage?target-stage:256+target-stage;
+        if(pulses<distance) stage=(stage+pulses)&255u;
+        else {
+            const unsigned period=target?target:256;
+            pulses-=distance;
+            output=(output+1+pulses/period)&15u;
+            stage=pulses%period;
+        }
+    }
+    SNSpcTimerSync(&t,(Int32)delta);
+    check("packed stage/phase",t.nElapsedCycles,stage*tick+total%tick);
+    check("packed output",t.uUpCounter,output);
+}
+static void packedDomain(unsigned tick)
+{
+    for(unsigned old=0;old<256*tick;++old) {
+        checkPacked(tick,old,1,(old/tick+1)&255u,true,false);
+        checkPacked(tick,old,tick+(old%tick),17,(old&1)!=0,(old&2)!=0);
+    }
+    // Include values around the reciprocal bound, wrapped packed counters,
+    // long cycle deltas, and arbitrary legacy fixture divisors.
+    const unsigned step=tick==336?16:tick==2688?128:1;
+    const unsigned edge=13108u*step;
+    for(int i=-64;i<=64;++i) {
+        const unsigned value=edge+i;
+        checkPacked(tick,value,1,0,true,false);
+        checkPacked(tick,17,value,11,true,false);
+    }
+    unsigned seed=0x66770000u+tick;
+    for(unsigned i=0;i<10000;++i){
+        seed=seed*1664525u+1013904223u;
+        const unsigned old=seed;
+        seed=seed*1664525u+1013904223u;
+        const unsigned delta=(seed&0x7fffffffu)|1;
+        checkPacked(tick,old,delta,seed>>24,seed&1,seed&2);
+    }
+}
+
 int main()
 {
     const unsigned tick=16*21;
@@ -78,6 +135,7 @@ int main()
     SNSpcTimerSetTestGate(&t,5*tick+1,FALSE);
     check("low phase gate no falling edge",SNSpcTimerGetCounter(&t,6*tick),0);
     randomized(128*21); randomized(tick);
+    packedDomain(tick); packedDomain(128*21); packedDomain(997);
     SNSpcT spc; std::memset(&spc,0,sizeof(spc));
     spc.Mem[0]=0x12; spc.Mem[0xffff]=0x34; spc.Mem[1]=0x56;
     Uint8 buf[3]; SNSPCPeekMem(&spc,0xffff,buf,3);

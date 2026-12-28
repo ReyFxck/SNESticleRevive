@@ -384,8 +384,9 @@ void SNCPUSA1BusBeginLine(void)
     /* This bitset is written only when a BWRAM event raises its penalty
        row's high-water mark. Many ROM/I-RAM-only scanlines have no BWRAM
        traffic; do not touch that cache line on those scanlines. */
-    if (g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_BWRAM])
+    if (g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_BWRAM]) {
         memset(g_SNCPU_SA1BusBWBits,0,sizeof(g_SNCPU_SA1BusBWBits));
+    }
 	/* The only writer is SNCPUSA1BusMark. The ASM side only reads these
 	   rows. Clear every previously touched byte, including a BW-RAM
 	   preceding tick, rather than all 24 KiB on every scanline. */
@@ -509,31 +510,34 @@ Uint32 SNCPUSA1BusPenalty(SNCpuT *pSA1Cpu, Uint32 uAddr, Uint32 uCyclesPerByte)
 }
 Uint32 SNCPUSA1BusDMAPenaltyTicks(SNCpuT *pSA1Cpu, Uint8 uSourceDevice, Bool bDestBWRAM)
 {
-	Uint32 uLineUnits, uTick, uMask, uPenalty = 0;
-	Bool bROM, bBW, bIRAM;
-	if (!g_SNCPU_SA1BusTrackEnabled || !pSA1Cpu) return 0;
-	uLineUnits=(Uint32)SNCPUGetCounter(pSA1Cpu,SNCPU_COUNTER_LINE);
-	uTick=uLineUnits/SNCPU_CYCLE_FAST;
-	if (uTick>=SNCPU_SA1_BUS_TICK_MAX) return 0;
-	uMask=1u<<(uTick&31);
-	bROM=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM][uTick*SNCPU_CYCLE_FAST]!=0;
-    bBW=(g_SNCPU_SA1BusBWBits[uTick>>5]&uMask)?TRUE:FALSE;
-    bIRAM=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM][uTick*SNCPU_CYCLE_FAST]!=0;
+    Uint32 uLineUnits, uTick, uUnit, uMask, uPenalty = 0;
+    Bool bBW, bIRAM;
+    if (!g_SNCPU_SA1BusTrackEnabled || !pSA1Cpu) return 0;
+    uLineUnits=(Uint32)SNCPUGetCounter(pSA1Cpu,SNCPU_COUNTER_LINE);
+    uTick=uLineUnits/SNCPU_CYCLE_FAST;
+    if (uTick>=SNCPU_SA1_BUS_TICK_MAX) return 0;
+    uUnit=uTick*SNCPU_CYCLE_FAST;
 
-	if (uSourceDevice==0 && !bDestBWRAM) {
-		if (bROM || bIRAM) uPenalty++;
-		if (bIRAM) uPenalty++;
-	} else if (uSourceDevice==0 && bDestBWRAM) {
-		if (bBW) uPenalty+=2;
-	} else if ((uSourceDevice==1 && !bDestBWRAM) ||
-	           (uSourceDevice==2 && bDestBWRAM)) {
-		if (bBW || bIRAM) uPenalty++;
-		if (bBW) uPenalty++;
-	}
-	g_SNCPU_SA1BusConflictTicks+=uPenalty;
-	return uPenalty;
+    /* Only the source/destination bus pair matters for DMA. Avoid
+       touching unrelated occupancy rows (or the BW bitset). The
+       established overlap table and true BW occupancy stay unchanged. */
+    if (uSourceDevice==0 && !bDestBWRAM) {
+        bIRAM=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM][uUnit]!=0;
+        uPenalty=bIRAM ? 2u :
+            (g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM][uUnit]!=0);
+    } else if (uSourceDevice==0 && bDestBWRAM) {
+        uMask=1u<<(uTick&31);
+        uPenalty=(g_SNCPU_SA1BusBWBits[uTick>>5]&uMask)?2u:0u;
+    } else if ((uSourceDevice==1 && !bDestBWRAM) ||
+               (uSourceDevice==2 && bDestBWRAM)) {
+        uMask=1u<<(uTick&31);
+        bBW=(g_SNCPU_SA1BusBWBits[uTick>>5]&uMask)!=0;
+        uPenalty=bBW ? 2u :
+            (g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM][uUnit]!=0);
+    }
+    g_SNCPU_SA1BusConflictTicks+=uPenalty;
+    return uPenalty;
 }
-
 Uint32 SNCPUSA1BusGetConflictTicks(void){return g_SNCPU_SA1BusConflictTicks;}
 Uint32 SNCPUSA1BusGetDroppedEvents(void){return g_SNCPU_SA1BusDroppedEvents;}
 

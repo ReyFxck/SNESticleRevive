@@ -321,7 +321,7 @@ static void TestPackedBusDifferential()
                     }
                 }
                 const bool r=bits[1][t]!=0,b=bits[2][t]!=0,iRam=bits[3][t]!=0;
-                for (unsigned src=0;src<3;++src)
+                for (unsigned src=0;src<4;++src)
                 for (unsigned dst=0;dst<2;++dst) {
                     Uint32 penalty=0;
                     if (src==0&&!dst) penalty=(r||iRam)+iRam;

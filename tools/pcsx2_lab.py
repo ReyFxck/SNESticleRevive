@@ -237,20 +237,41 @@ def linear_rom_identity(path):
     return binascii.crc32(data), len(data)
 
 
+def validated_checkpoint(checkpoint, rom_crc, rom_size):
+    state = checkpoint.read_bytes()
+    if len(state) < 64 or state[:8] != b"SNRSTATE":
+        raise ValueError("invalid checkpoint signature")
+    version, header_size, payload_size, _, crc, size, _, slot = struct.unpack_from("<8I", state, 8)
+    if version != 1 or header_size != 64 or payload_size != len(state) - 64:
+        raise ValueError("invalid checkpoint header or payload size")
+    if crc != rom_crc or size != rom_size:
+        raise ValueError("checkpoint belongs to a different ROM")
+    if slot != 0:
+        raise ValueError("checkpoint must be slot 1")
+    return state
+
+def inject_hostfs_checkpoint(guest, checkpoint, rom_crc, rom_size):
+    """Use the current Revive HostFS save target, avoiding a card template.
+    Guest is an empty private per-run directory, never the caller's library.
+    The regular frontend reads state.cfg and loads bank A through its
+    ordinary quick-load path; no ROM-specific code or emulator savestate.
+    """
+    state = validated_checkpoint(checkpoint, rom_crc, rom_size)
+    directory = guest / "SNESticle"
+    (directory / "SNES").mkdir(parents=True, exist_ok=False)
+    (directory / "NES").mkdir()
+    # SNRSCFG1 version 2, 32 bytes, HOSTFS=5, zero-based slot 0.
+    (directory / "state.cfg").write_bytes(
+        b"SNRSCFG1" + struct.pack("<6I", 2, 32, 5, 0, 0, 0))
+    (directory / "SNES/000-workload.s1a").write_bytes(state)
+
 def inject_checkpoint(card, template, checkpoint, rom_crc, rom_size):
     """Copy a private PCSX2 folder-memory-card template into the sandbox.
 
     The raw folder filename sanitizes a colon; the PS2 directory entry
     must retain the original colon and correct file length in its metadata.
     """
-    state = checkpoint.read_bytes()
-    if len(state) < 64 or state[:8] != b"SNRSTATE":
-        raise ValueError("invalid checkpoint signature")
-    version, header_size, payload_size, _, crc, size = struct.unpack_from("<6I", state, 8)
-    if version != 1 or header_size != 64 or payload_size != len(state) - 64:
-        raise ValueError("invalid checkpoint header or payload size")
-    if crc != rom_crc or size != rom_size:
-        raise ValueError("checkpoint belongs to a different ROM")
+    state = validated_checkpoint(checkpoint, rom_crc, rom_size)
     name = "host_000-workload.s1a"
     relative = Path("SNESticle/SNES")
     metadata_path = relative / "_pcsx2_meta" / name
@@ -301,12 +322,15 @@ def _run_one(args, variant, out, scratch):
     shutil.copyfile(args.ps2_bios, data/"bios"/"lab-bios.bin")
     ini = (ASSETS / "PCSX2.ini").read_text()
     if args.checkpoint:
-        inject_checkpoint(data/"memcards"/"Mcd001.ps2", args.card_template,
-                          args.checkpoint, rom_crc, rom_size)
+        if args.card_template:
+            inject_checkpoint(data/"memcards"/"Mcd001.ps2", args.card_template,
+                              args.checkpoint, rom_crc, rom_size)
+            ini = ini.replace("[EmuCore]", "[EmuCore]\nMcdFolderAutoManage = false")
+            ini = ini.replace("[UI]", "[UI]\nMcdFolderAutoManage = false")
+            ini += "\n[MemoryCards]\nSlot1_Enable = true\nSlot1_Filename = Mcd001.ps2\nMcdFolderAutoManage = false\n"
+        else:
+            inject_hostfs_checkpoint(guest, args.checkpoint, rom_crc, rom_size)
         ini = ini.replace("L2 = Keyboard/1", "L2 = Keyboard/L")
-        ini = ini.replace("[EmuCore]", "[EmuCore]\nMcdFolderAutoManage = false")
-        ini = ini.replace("[UI]", "[UI]\nMcdFolderAutoManage = false")
-        ini += "\n[MemoryCards]\nSlot1_Enable = true\nSlot1_Filename = Mcd001.ps2\nMcdFolderAutoManage = false\n"
     # Normal timing runs keep Null output. PCM capture is a separate,
     # private signal-quality experiment with SDL's file-backed audio driver.
     env = dict(os.environ)
@@ -349,6 +373,9 @@ def _run_one(args, variant, out, scratch):
             # generated fixture is sorted before either SNESticle ELF.
             press("Down"); press("k")
             time.sleep(1.2)
+            # HostFS saves introduce a directory sorted before the workload.
+            if args.checkpoint and not args.card_template:
+                press("Down")
             press("k")
             start = time.monotonic()
             previous = None
@@ -432,7 +459,7 @@ def main():
     p.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
     p.add_argument("--rom", type=Path, help="Optional user-supplied SNES ROM (observation only)")
     p.add_argument("--checkpoint", type=Path, help="Private SNRSTATE slot-1 checkpoint matching --rom")
-    p.add_argument("--card-template", type=Path, help="Private PCSX2 folder memory card containing a native slot-1 save")
+    p.add_argument("--card-template", type=Path, help="Optional legacy folder card template; otherwise use Revive HostFS")
     p.add_argument("--capture", action="store_true", help="Keep the final virtual screen in the private result folder")
     p.add_argument("--capture-pcm", action="store_true",
                    help="Save private raw SDL/SPU2 output; not for timing comparisons")
@@ -454,13 +481,16 @@ def main():
         if (not args.rom.is_file() or args.rom.suffix.lower() not in (".sfc", ".smc")
                 or not 32768 <= args.rom.stat().st_size <= 16*1024*1024):
             p.error("provide a local SNES .sfc/.smc ROM (32 KiB–16 MiB)")
-    if bool(args.checkpoint) != bool(args.card_template):
-        p.error("--checkpoint and --card-template must be supplied together")
+    if args.card_template and not args.checkpoint:
+        p.error("--card-template requires --checkpoint")
     if args.checkpoint:
         args.checkpoint = args.checkpoint.resolve()
-        args.card_template = args.card_template.resolve()
-        if not args.rom or not args.checkpoint.is_file() or not args.card_template.is_dir():
-            p.error("checkpoint mode requires a local ROM, state file and folder card template")
+        if args.card_template:
+            args.card_template = args.card_template.resolve()
+            if not args.card_template.is_dir():
+                p.error("card template must be a local folder memory card")
+        if not args.rom or not args.checkpoint.is_file():
+            p.error("checkpoint mode requires a local ROM and state file")
         if not args.events:
             args.events = ["2:l:0.5"]  # L2+Cross: load slot 1
     if not math.isfinite(args.seconds) or not math.isfinite(args.snapshot_every) or not 1 <= args.snapshot_every <= 300:

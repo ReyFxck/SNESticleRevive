@@ -11,13 +11,26 @@
 typedef char SNSpcTimerLegacySize[(sizeof(SNSpcTimerT) == 20) ? 1 : -1];
 static const Uint8 kTestGated = 0xA5;
 
-// The two hardware prescalers have fixed divisors. Express them as
-// constants so the EE compiler can use multiplication/shift rather than
-// serial integer division. Keep arbitrary saved/fixture ticks exact.
+// A packed hardware counter is normally below 256 * tick. For either
+// prescaler, scale away its power-of-two factor, then divide by 21.
+// ceil(65536/21) = 3121; 3121*21 = 65536+5. For scaled <= 13107,
+// 5*scaled < 65536, so the reciprocal cannot round up past floor(n/21).
+// The 32-bit product is bounded by 40,906,947. This avoids the long
+// 64-bit shift/add sequence emitted on EE for the full-width division.
+// Retain exact full-range behavior for long elapsed spans and old states.
+template<unsigned Shift>
+static inline Uint32 DivideHardwareTick(Uint32 value)
+{
+    const Uint32 scaled = value >> Shift;
+    if (scaled <= 13107u)
+        return (scaled * 3121u) >> 16;
+    return scaled / 21u;
+}
+
 static inline Uint32 DivideTick(Uint32 value, Uint32 tick)
 {
-    if (tick == 16u * SNSPC_CYCLE) return value / (16u * SNSPC_CYCLE);
-    if (tick == 128u * SNSPC_CYCLE) return value / (128u * SNSPC_CYCLE);
+    if (tick == 16u * SNSPC_CYCLE) return DivideHardwareTick<4>(value);
+    if (tick == 128u * SNSPC_CYCLE) return DivideHardwareTick<7>(value);
     return value / tick;
 }
 

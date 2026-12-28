@@ -106,6 +106,28 @@ class LabTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "payload size"):
                 lab.inject_checkpoint(root / "short", template, state, 1234, 32768)
 
+    def test_hostfs_checkpoint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state = root / "source.state"
+            payload = b"fixture"
+            header = b"SNRSTATE" + struct.pack("<14I", 1, 64, len(payload),
+                0, 1234, 32768, 0, 0, 1, 0, 0, 0, 0, 0)
+            state.write_bytes(header + payload)
+            guest = root / "guest"
+            lab.inject_hostfs_checkpoint(guest, state, 1234, 32768)
+            self.assertEqual((guest / "SNESticle/SNES/000-workload.s1a").read_bytes(), header + payload)
+            self.assertEqual((guest / "SNESticle/state.cfg").read_bytes(),
+                             b"SNRSCFG1" + struct.pack("<6I", 2, 32, 5, 0, 0, 0))
+            self.assertEqual(state.read_bytes(), header + payload)
+            with self.assertRaisesRegex(ValueError, "different ROM"):
+                lab.inject_hostfs_checkpoint(root / "wrong", state, 5678, 32768)
+            bad = bytearray(header)
+            struct.pack_into("<I", bad, 36, 1)
+            state.write_bytes(bad + payload)
+            with self.assertRaisesRegex(ValueError, "slot 1"):
+                lab.inject_hostfs_checkpoint(root / "wrong-slot", state, 1234, 32768)
+
     def test_gsu_source_windows(self):
         def window(end, core, retired=3000):
             return (f"[snes-core-state] cpu pc/p/e/signal=008001/34/0/00 spc pc/psw=FFCF/00\n"

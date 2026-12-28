@@ -13,7 +13,7 @@ hardware físico nem um teste auditivo.
 
 - Linux, Python 3, Xvfb, xauth, xwininfo, xdpyinfo, ImageMagick `import`,
   bibliotecas libX11 e libXtst, Mesa llvmpipe.
-- PCSX2 2.8.2 (AppImage extraída / AppRun ou binário equivalente),
+- PCSX2 2.8.2 ou 2.9.269 (AppImage extraída / AppRun ou binário equivalente),
   com suporte a `-datapath` e `-logfile`.
 - BIOS PS2 de 4 MiB fornecida pelo usuário e os três ELFs da mesma
   revisão: `SNESticle.elf`, `SNESticle-diag1.elf`, `SNESticle-diag2.elf`.
@@ -42,11 +42,22 @@ autenticado do laboratório NooDS. Não o execute em máquina comum:
 
 ```sh
 SNES_ISOLATED_DISPLAY=1 SNES_X_DISPLAY=122 XVFB_BIN=/caminho/Xvfb \
-  tools/pcsx2-lab/run-isolated-display.sh \
+  bash tools/pcsx2-lab/run-isolated-display.sh \
   python3 tools/pcsx2_lab.py --pcsx2 /caminho/pcsx2/AppRun \
   --ps2-bios /dados/ps2-bios.bin --builds /builds/snesticle \
   --out /tmp/snesticle-lab
 ```
+
+Em workers sem Xvfb, pode-se optar por `XORG_BIN=/usr/lib/xorg/Xorg`
+com o driver dummy instalado, no lugar de `XVFB_BIN`. O wrapper cria um
+display virtual autenticado, sem dispositivos físicos, e encerra o
+servidor ao terminar. O worker deve ser isolado porque X11 TCP é ativado.
+PCSX2 2.9.269 foi recuperado de um artefato oficial do
+[PCSX2](https://github.com/PCSX2/pcsx2/actions) e executado nesse ambiente.
+A fixture original de áudio passou com 41 heartbeats, 10 janelas core e
+10 de áudio. O probe VU1 anterior passou os 7 tamanhos (1, 2, 7, 16,
+48, 80, 176 quads) em readback. Isso não comprova velocidade em hardware
+físico nem a integração XGKICK/GS.
 
 O runner verifica três observações alternadas de cor (verde/azul) da ROM homebrew
 gerada em `make_audio_rom.py`. O 65816 envia o programa ao SPC700 pelo IPL
@@ -165,16 +176,18 @@ same common windows, keeping an absent legacy metric distinct from zero.
 ## Checkpoints de cena (privados, dezembro de 2026)
 
 Para comparar a mesma cena sem percorrer toda a abertura novamente, o
-runner aceita um checkpoint SNRSTATE v1 do slot 1 e um modelo local de
-memory card em pasta do PCSX2 (criado pelo próprio SNESticle ao salvar
-no slot 1, usando o nome do ROM do lab `000-workload.sfc` ou `.smc`).
-O runner copia esse cartão para o diretório temporário, preserva o nome
-PS2 original na metadata do arquivo e corrige o tamanho gravado.
+runner aceita um checkpoint SNRSTATE v1 do slot 1. Por padrão, o runner
+configura o HostFS no diretório temporário do guest e deposita o checkpoint
+no slot 1 de `000-workload` antes do boot. Não exige um memory card
+preparado. Para ELFs antigos sem suporte ao HostFS, passe
+`--card-template /dados/cartao-modelo` (cartão PCSX2 em pasta criado pelo
+próprio SNESticle ao salvar o ROM de nome `000-workload.sfc` ou `.smc`).
+Nesse modo, o runner copia o cartão e corrige o tamanho na metadata.
 
 ```sh
 # Acrescentar às opções normais, com caminhos exclusivamente privados:
 --rom /dados/rom.sfc --checkpoint /dados/cena.state \
---card-template /dados/cartao-modelo --variants diag1 --seconds 24 \
+--variants diag1 --seconds 24 \
 --capture-periodic --snapshot-every 3
 ```
 
@@ -207,24 +220,3 @@ selecionam janelas completas comuns, e não mudam a execução. A janela
 pré-load nunca é incluída. Logs sem marcador de load e source-end são
 rejeitados; não se deve apresentar a abertura como gameplay. Use ROM
 sem cabeçalho de copier quando comparar a identidade de um savestate.
-
-### Private SPU2 waveform capture
-
-For a separate signal-quality replay add `--capture-pcm` to the same lab
-command. This selects SDL's disk audio driver instead of Null and keeps
-the host SDL output in `spu2.raw` inside the private result directory.
-Set PCSX2 `SyncMode = Disabled` explicitly; the former value `None` was
-not recognized by the 2.8.2 parser and could silently fall back to its
-default time-stretch. The capture uses a 150 ms host-side buffer instead
-of the 50 ms default to reduce host callback starvation. Even with sync
-disabled, host buffering and timing can introduce discontinuities; this
-capture is not a direct DSP trace. The JSON records these capture settings.
-The PCSX2 2.8.2 AppImage used in the lab logged F32LE, two channels at
-48 kHz; verify the actual SDL format in `stdout.txt` before analyzing
-other builds. No speaker output or graphics window is required.
-
-Do not upload the raw capture, ROM, BIOS, memory card or save state.
-A PCM capture is not a timing benchmark, because the output backend is
-different. Keep a separate Null-output replay for guest-cycle comparisons.
-A flat queue underrun counter does not rule out phase cancellation,
-discontinuous PCM, duplicated/omitted packets or other signal distortion.
