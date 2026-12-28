@@ -5540,6 +5540,12 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				DLog("[snes-sa1-paired] attempts=%u blocks=%u logical-syncs=%u reads=%u fused-ee-cycles=%llu",
 				    (unsigned)g_SA1PairedAttempts,(unsigned)g_SA1PairedBlocks,(unsigned)g_SA1PairedSyncs,
 				    (unsigned)g_SA1PairedReads,(unsigned long long)g_SA1PairedCycles);
+#if defined(__mips__)
+                { Uint32 attempts,hits,built,reads;
+                  SNCPUSA1TraceStats(&attempts,&hits,&built,&reads);
+                  DLog("[snes-sa1-trace] attempts=%u hits=%u built=%u replay-reads=%u",
+                      (unsigned)attempts,(unsigned)hits,(unsigned)built,(unsigned)reads); }
+#endif
 				DLog("[snes-sa1-bus] conflict-ticks=%u dropped-events=%u",(unsigned)SNCPUSA1BusGetConflictTicks(),(unsigned)SNCPUSA1BusGetDroppedEvents());
 				DLog("[snes-sa1-wordwait] retired-ticks=%llu slices=%llu",
 					(unsigned long long)m_SA1.GetWordPollTicks(),
