@@ -121,6 +121,7 @@ void SNSA1::RestoreState(const SA1SaveState *pState)
 	if (!pState)
 		return;
 
+	SNCPUSA1BusRebuildHistory();
 	m_State = pState->State;
 	memcpy(m_IRAM, pState->IRAM, sizeof(m_IRAM));
 
@@ -148,6 +149,7 @@ void SNSA1::RestoreState(const SA1SaveState *pState)
 
 void SNSA1::ResetCPUContext()
 {
+    SNCPUSA1BusRebuildHistory();
 	SNCPUResetCounters(&m_Cpu);
 	SNCPUResetRegs(&m_Cpu);
 	m_Cpu.pUserData = this;
