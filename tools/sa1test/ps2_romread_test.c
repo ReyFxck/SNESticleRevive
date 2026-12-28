@@ -413,39 +413,6 @@ int main(void)
     report("SA1 selector coverage: clear=%u busy=%u post-row=%u IRAM-only=%u\n",
         selector_clear,selector_busy,selector_after,selector_iram);
     report("SA1 ROM native differential: %u cases, %u failures\n",cases,failures);
-    /* Verify the inlined single slow I-RAM event against the normal
-       finalizer on the EE, including overlap with a faster access. */
-    {
-        static Uint8 expected[SNCPU_SA1_BUS_UNIT_MAX];
-        unsigned buscases=0,busfail=0;
-        const Uint32 slow=(SNCPU_SA1_BUS_IRAM<<19)|(1u<<17);
-        for(Uint32 e=8;e<=2048;e+=3) {
-            Uint32 dirty=0, finalized=0;
-            for(unsigned run=0;run<2;++run) {
-                SNCPUSA1BusBeginLine();
-                SNCPUSA1BusAppendEvent(e-1,slow|(1u<<16));
-                SNCPUSA1BusFinalize(e-1);
-                SNCPUSA1BusAppendEvent(e,slow);
-                if(run) {
-                    if(!SNCPUSA1BusFinalizeSingleIRAM(e-1) ||
-                       g_SNCPU_SA1BusFinalized!=1 ||
-                       !SNCPUSA1BusFinalizeSingleIRAM(e)) ++busfail;
-                } else SNCPUSA1BusFinalize(e);
-                if(!run) {
-                    memcpy(expected,g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM],sizeof(expected));
-                    dirty=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM];
-                    finalized=g_SNCPU_SA1BusFinalized;
-                } else if(memcmp(expected,g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM],sizeof(expected)) ||
-                          dirty!=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM] ||
-                          finalized!=g_SNCPU_SA1BusFinalized) ++busfail;
-            }
-            ++buscases;
-        }
-        SNCPUSA1BusBeginLine();
-        report("SA1 single I-RAM finalize differential: %u cases, %u failures\n",buscases,busfail);
-        failures+=busfail;
-    }
-
     unsigned hostcases=0, hostfailures=0;
     static const Uint32 hostpcs[]={0xC08000,0xC09FFC,0xC09FFF,0xC0FFFE,0x002800,0x003000,0x0037FE,0x7E0100};
     static const Int32 hostbudgets[]={1,7,24,48,3800};

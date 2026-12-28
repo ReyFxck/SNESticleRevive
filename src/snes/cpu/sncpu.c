@@ -26,7 +26,7 @@ Uint32 g_SNCPU_SA1BWRAMWriteEnabled = 0;
 Uint32 g_SNCPU_SA1BWRAMProtectedBytes = 0xFFFFFFFFu;
 Uint32 g_SNCPU_SA1BWRAMMap = 0;
 Uint8 g_SNCPU_SA1BusPenaltyUnits[4][SNCPU_SA1_BUS_UNIT_MAX];
-Uint32 g_SNCPU_SA1BusFinalized = 0;
+static Uint32 g_SNCPU_SA1BusFinalized = 0;
 /* ROM and I-RAM penalty rows encode exact occupancy (and I-RAM speed).
    Only BW-RAM needs a separate true-occupancy map: its CPU penalty row
    intentionally also marks the preceding tick for a two-tick access. */

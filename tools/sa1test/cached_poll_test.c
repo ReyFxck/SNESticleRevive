@@ -11,59 +11,6 @@ static Uint8 rom[65536], iram[2048];
 static Uint32 rng = 0x13579bdfu;
 static Uint32 next(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
 
-/* Replay a short bus stream with alternating finalization horizons.
-   Compare the new inlined single-read path against the old decoder,
-   including stronger overlapping I-RAM penalties and future events. */
-static int test_bus(void)
-{
-    static Uint8 expected[13][4][SNCPU_SA1_BUS_UNIT_MAX];
-    Uint32 dirty[13][4], fast=0, fallback=0;
-    for(unsigned t=0;t<30000;++t) {
-        Uint32 info[12], horizon[12], oldEnd[12];
-        const unsigned n=1+next()%12;
-        Uint32 clock=next()%2000;
-        for(unsigned j=0;j<n;++j) {
-            clock+=next()%10;
-            const Uint32 type=(next()%5)?SNCPU_SA1_BUS_IRAM:1+next()%3;
-            const Uint32 bytes=(next()%4)?1:1+next()%3;
-            const Uint32 speed=(next()%4)?0:1;
-            info[j]=(clock&0xffffu)|(type<<19)|(bytes<<17)|(speed<<16);
-            horizon[j]=clock-((next()%4==0 && clock)?1u:0u);
-        }
-        for(unsigned run=0;run<2;++run) {
-            SNCPUSA1BusBeginLine();
-            for(unsigned j=0;j<n;++j) {
-                SNCPUSA1BusAppendEvent(info[j]&0xffffu,info[j]&~0xffffu);
-                if(run && SNCPUSA1BusFinalizeSingleIRAM(horizon[j])) ++fast;
-                else { if(run) ++fallback; SNCPUSA1BusFinalize(horizon[j]); }
-                if(!run) {
-                    oldEnd[j]=g_SNCPU_SA1BusFinalized;
-                    memcpy(expected[j],g_SNCPU_SA1BusPenaltyUnits,sizeof(expected[j]));
-                    memcpy(dirty[j],g_SNCPU_SA1BusDirtyEnd,sizeof(dirty[j]));
-                } else if(oldEnd[j]!=g_SNCPU_SA1BusFinalized ||
-                           memcmp(expected[j],g_SNCPU_SA1BusPenaltyUnits,sizeof(expected[j])) ||
-                           memcmp(dirty[j],g_SNCPU_SA1BusDirtyEnd,sizeof(dirty[j]))) {
-                    fprintf(stderr,"bus finalize index mismatch at %u/%u\n",t,j);return 1;
-                }
-            }
-            if(run && SNCPUSA1BusFinalizeSingleIRAM(0xffffu)) ++fast;
-            else SNCPUSA1BusFinalize(0xffffu);
-            if(!run) {
-                memcpy(expected[n],g_SNCPU_SA1BusPenaltyUnits,sizeof(expected[n]));
-                memcpy(dirty[n],g_SNCPU_SA1BusDirtyEnd,sizeof(dirty[n]));
-            } else if(memcmp(expected[n],g_SNCPU_SA1BusPenaltyUnits,sizeof(expected[n])) ||
-                      memcmp(dirty[n],g_SNCPU_SA1BusDirtyEnd,sizeof(dirty[n])) ||
-                      g_SNCPU_SA1BusFinalized!=g_SNCPU_SA1BusEventCount) {
-                fprintf(stderr,"bus finalize row mismatch at %u\n",t);return 1;
-            }
-        }
-    }
-    SNCPUSA1BusBeginLine();
-    if(!fast || !fallback)return 1;
-    printf("SA1 single-event finalize differential: 30000 streams, %u inline, %u fallback, zero failures\n",fast,fallback);
-    return 0;
-}
-
 int main(void)
 {
     unsigned cases = 0, admitted = 0, fallback = 0;
@@ -125,7 +72,5 @@ int main(void)
     }
     if (!admitted || !fallback) return 1;
     printf("SA1 cached poll differential: %u cases, %u cached, %u fallback, zero failures\n",cases,admitted,fallback);
-    memset(g_SNCPU_SA1BusPenaltyUnits,0,sizeof(g_SNCPU_SA1BusPenaltyUnits));
-    memset(g_SNCPU_SA1BusDirtyEnd,0,sizeof(g_SNCPU_SA1BusDirtyEnd));
-    return test_bus();
+    return 0;
 }

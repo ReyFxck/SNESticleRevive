@@ -120,3 +120,20 @@ intermediate row and finalization index, 127,544 inline admissions and
 60,000 BIT cases. An independent native test compares finalization of
 a slow I-RAM read overlapping a fast event at clocks across the full
 row. Native timing of this finalizer is pending the paired replay.
+
+### Native outcome: single-event trial rejected
+
+The matched native replay of `e2f3611` produced 66.652, 101.122 and
+99.579 ms/frame for the first three 120-frame windows, compared with
+38.007, 49.876 and 56.886 for `ad899c8`. The architectural SA-1
+and CPU state matched, but target timing regressed substantially.
+The inline finalizer and its experimental tests are removed; the
+verified BIT executor and original general finalizer are restored.
+The CI synthetic fixture artifact remains available. These performance
+figures are EE-cycle measurements in PCSX2, not physical hardware.
+
+A private checkpoint now enables paired native replay in the first
+Green Greens stage. Baseline first 480 frames: 51.860 ms/frame core
+mean, 15.26 FPS observed guest cadence. Subsequent test results are
+reported separately. No private game data, BIOS, or checkpoint is
+committed.

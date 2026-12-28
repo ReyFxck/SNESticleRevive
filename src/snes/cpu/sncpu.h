@@ -133,7 +133,6 @@ void SNCPUMirror24BitBus(SNCpuT *pCpu);
 
 extern volatile Uint32 g_SNCPU_SA1BusTrackEnabled;
 extern volatile Uint32 g_SNCPU_SA1BusEventCount;
-extern Uint32 g_SNCPU_SA1BusFinalized;
 extern Uint32 g_SNCPU_SA1BusDroppedEvents;
 extern Uint32 g_SNCPU_SA1BusConflictTicks;
 extern Uint8 g_SNCPU_SA1HostBusPage[0x1000000u / SNCPU_BANK_SIZE];
@@ -160,37 +159,6 @@ static _INLINE void SNCPUSA1BusAppendEvent(Uint32 end, Uint32 prefix)
     }
     g_SNCPU_SA1BusEventInfo[index] = (end & 0xffffu) | prefix;
     g_SNCPU_SA1BusEventCount = index + 1;
-}
-
-/* A single pending slow I-RAM read is the frequent inter-CPU polling
-   case. Materialize its exact row in the scheduler without entering
-   the general event decoder. Leave larger queues, other devices and
-   unusual clocks to that decoder; a future event remains pending. */
-static _INLINE Bool SNCPUSA1BusFinalizeSingleIRAM(Uint32 clock)
-{
-    const Uint32 count = g_SNCPU_SA1BusEventCount;
-    const Uint32 index = g_SNCPU_SA1BusFinalized;
-    if (index == count) return TRUE;
-    if (index >= count || count-index != 1) return FALSE;
-    const Uint32 info = g_SNCPU_SA1BusEventInfo[index], end = info & 0xffffu;
-    if (end > clock) return TRUE;
-    if ((info & ~0xffffu) != ((SNCPU_SA1_BUS_IRAM<<19)|(1u<<17)) ||
-        end < 8 || end > 2*SNCPU_SA1_BUS_TICK_MAX) return FALSE;
-    const Uint32 first = (end-8)>>1;
-    const Uint32 dirty = ((end-1)>>1)*SNCPU_CYCLE_FAST+1;
-    Uint8 *p = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM] +
-               first*SNCPU_CYCLE_FAST;
-    /* A previous fast access may already have established a stronger
-       two-tick penalty. Preserve it byte for byte. */
-    if (dirty > g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM])
-        g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM] = dirty;
-    p[0] = p[0] ? p[0] : SNCPU_CYCLE_FAST;
-    p[6] = p[6] ? p[6] : SNCPU_CYCLE_FAST;
-    p[12] = p[12] ? p[12] : SNCPU_CYCLE_FAST;
-    p[18] = p[18] ? p[18] : SNCPU_CYCLE_FAST;
-    if (end & 1) p[24] = p[24] ? p[24] : SNCPU_CYCLE_FAST;
-    g_SNCPU_SA1BusFinalized = count;
-    return TRUE;
 }
 
 void SNCPUSA1BusSetHost(SNCpuT *pCpu);
