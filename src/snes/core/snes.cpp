@@ -2450,7 +2450,8 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 	{
 		/* DSP-4 racing software also rewrites HTIME inside an IRQ and
 		   waits for a second match on the same line before palette DMA.
-		   Use the existing reschedulable timer; do not modify DMA counts. */
+		   Retain their established CPU slice boundaries; all carts now use
+		   the same reschedulable timer. */
 		m_bDynamicHVIRQ =
 			(m_pRom->m_Flags & (SNROM_FLAG_PILOTWINGS_DYNAMIC_HVIRQ | SNROM_FLAG_DSP4))
 				? TRUE : FALSE;
@@ -2493,10 +2494,10 @@ Int32 SnesSystem::CalculateLineIRQCycle()
 
 void SnesSystem::RescheduleLineIRQ(Bool bAllowImmediate)
 {
-	/* Games with raster IRQ reprogramming change $4200/$4207-$420A after
-	   ExecuteLine() calculated the timer event. Stop the CPU batch and give its unused
-	   clocks back so the new compare can take effect on this scanline. */
-	if (!m_bDynamicHVIRQ || !m_bLineIRQActive)
+	/* All cartridges can reprogram the H/V compare while a scanline is
+	   running. Stop the CPU batch and give its unused clocks back so the
+	   new compare can take effect on this scanline. */
+	if (!m_bLineIRQActive)
 		return;
 
 	m_nLineIRQCycle = CalculateLineIRQCycle();
@@ -4385,7 +4386,9 @@ void SnesSystem::ExecuteLine()
 		nHIRQCycles = SNES_HIRQ_CYCLES(m_IO.m_Regs.htime.w);
 	}
 
-	m_bLineIRQActive = m_bDynamicHVIRQ;
+	/* A line-start compare alone misses later same-line HTIME writes
+	   and H/V enable changes. Use the reschedulable scheduler for all carts. */
+	m_bLineIRQActive = TRUE;
 	m_bLineIRQReschedule = FALSE;
 	m_bLineIRQFired = FALSE;
 	m_bLineIRQInstant = TRUE;
@@ -4417,10 +4420,10 @@ void SnesSystem::ExecuteLine()
 	Uint32 _apuBeforeCPU = g_TmgCycAPU;
 #endif
     /* The software pixel width (1024 clocks) is not a CPU-visible event.
-       For plain carts without dynamic IRQ rescheduling, execute the continuous
-       budget up to real HBlank in one call. ExecuteTimedSlice still splits at
-       the light-gun event and ExecuteWithIRQ still splits at the timer.
-       Keep the existing SA-1 / dynamic IRQ slice boundaries. */
+       For plain carts, execute the continuous budget up to real HBlank in
+       one call. ExecuteTimedSlice still splits at the light-gun event
+       and ExecuteWithIRQ handles timer changes inside each slice. Keep
+       the established SA-1 / legacy raster-sensitive slice boundaries. */
     if (m_bSuperFX)
     {
         // @yan00png's reference restores the refresh pause to its actual
@@ -4432,7 +4435,7 @@ void SnesSystem::ExecuteLine()
                           nHIRQCycles, nLineClock);
         ExecuteTimedSlice(nToHBlank, nHIRQCycles, nLineClock);
     }
-    else if (!m_bSA1 && !m_bLineIRQActive)
+    else if (!m_bSA1 && !m_bDynamicHVIRQ)
         ExecuteTimedSlice(SNES_HBLANK_START_CYCLES, nHIRQCycles, nLineClock);
     else
     {

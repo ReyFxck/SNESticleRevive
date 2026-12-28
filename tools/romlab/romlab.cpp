@@ -1374,6 +1374,67 @@ static bool CheckDSP4RasterIRQ()
     return true;
 }
 
+// Plain and Super FX carts can reprogram a compare just like any other
+// cartridge. The marker and latched V counter prove the second WAI woke in
+// this frame, on the same line, instead of waiting an entire field.
+static bool CheckGenericRasterIRQ()
+{
+    const Uint8 horizontal[] = {
+        0x78,
+        0xa9, 50, 0x8d, 0x07, 0x42, 0x9c, 0x08, 0x42,
+        0xa9, 100, 0x8d, 0x09, 0x42, 0x9c, 0x0a, 0x42,
+        0xa9, 0x30, 0x8d, 0x00, 0x42,
+        0xcb, 0xad, 0x11, 0x42,
+        0xa9, 248, 0x8d, 0x07, 0x42,
+        0xcb, 0xad, 0x11, 0x42,
+        0xad, 0x37, 0x21, 0xad, 0x3d, 0x21, 0x85, 0x00,
+        0xa9, 0x5a, 0x85, 0x01, 0xdb
+    };
+    const Uint8 vertical[] = {
+        0x78,
+        0xa9, 100, 0x8d, 0x09, 0x42, 0x9c, 0x0a, 0x42,
+        0xa9, 0x20, 0x8d, 0x00, 0x42,
+        0xcb, 0xad, 0x11, 0x42,
+        0x9c, 0x00, 0x42,
+        0xa9, 0x20, 0x8d, 0x00, 0x42,
+        0xcb, 0xad, 0x11, 0x42,
+        0xad, 0x37, 0x21, 0xad, 0x3d, 0x21, 0x85, 0x00,
+        0xa9, 0x5a, 0x85, 0x01, 0xdb
+    };
+    for (unsigned cart = 0; cart < 2; ++cart)
+        for (unsigned mode = 0; mode < 2; ++mode)
+        {
+            auto image = BuildSelfTestRom();
+            auto *header = reinterpret_cast<SNRomInfoT *>(&image[0x7FC0]);
+            header->RomType = cart ? 0x13 : 0;
+            memcpy(image.data(), mode ? vertical : horizontal,
+                   mode ? sizeof(vertical) : sizeof(horizontal));
+            CMemFileIO file;
+            file.Open(image.data(), (Uint32)image.size());
+            SnesRom rom;
+            if (rom.LoadRom(&file) != Emu::Rom::LOADERROR_NONE ||
+                bool(rom.m_Flags & SNROM_FLAG_SUPERFX) != bool(cart)) return false;
+            Options options;
+            options.Frames = 1;
+            options.Video = false;
+            auto initial = std::make_unique<SnesStateT>();
+            std::string error;
+            if (!PrepareInitialState(rom, options, initial.get(), &error)) return false;
+            RunResult result = RunOnce(rom, options, *initial, InputMovie{},
+                                       nullptr, nullptr, &error);
+            if (!error.empty() || result.Records.size() != 1 ||
+                result.FinalState->Ram[0] != 100 || result.FinalState->Ram[1] != 0x5a)
+            {
+                fprintf(stderr, "Generic raster IRQ cart=%u mode=%u V=%u marker=%02X: %s\n",
+                        cart, mode, result.FinalState->Ram[0],
+                        result.FinalState->Ram[1], error.c_str());
+                return false;
+            }
+        }
+    puts("Plain and Super FX same-line H/V timer rearm: PASS (4 cases)");
+    return true;
+}
+
 static bool CheckExHiRomSramMirrors()
 {
     std::vector<uint8_t> image(0x600000, 0xFF);
@@ -3320,6 +3381,7 @@ static int SelfTestCommand()
     puts("DSP-3 cartridge detection, stream, map and savestate: PASS");
     if (!CheckDSP4Bus()) { fprintf(stderr, "DSP-4 bus integration failed\n"); return 1; }
     if (!CheckDSP4RasterIRQ()) { fprintf(stderr, "DSP-4 raster IRQ failed\n"); return 1; }
+    if (!CheckGenericRasterIRQ()) { fprintf(stderr, "Generic raster IRQ failed\n"); return 1; }
     if (!CheckPlainWordDifferential()) return 1;
     if (!CheckWRAMPollDifferential() || !CheckLoadPollDifferential() || !CheckCpuSpanDifferential() || !CheckSA1ROMPollDifferential() || !CheckActiveSCPUPollDifferential() || !CheckROMActiveSCPUPollDifferential() || !CheckWordSCPUPollDifferential() || !CheckSCPUPollDifferential()) return 1;
     if (!CheckEmptyMathRendering()) return 1;

@@ -165,10 +165,9 @@ private:
 
 	Uint32		m_uSramSize;
 
-	/* Pilotwings and DSP-4 racing software rewrite the H/V timer while
-	   a scanline is already running.
-	   These fields are transient scheduler state and are intentionally not
-	   part of save states. */
+	/* Preserve the historical extra CPU slice boundary for the older
+	   raster-sensitive cartridge profiles. All carts reschedule H/V IRQs.
+	   The following scheduler fields are transient, not save-state data. */
 	Bool		m_bDynamicHVIRQ;
 	Bool		m_bLineIRQActive;
 	Bool		m_bLineIRQReschedule;
