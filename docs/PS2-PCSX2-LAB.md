@@ -26,12 +26,12 @@ Em um sistema Linux comum, dentro de uma sessão Xvfb exclusiva:
 ```sh
 xvfb-run -a --server-args="-screen 0 800x600x24" \
   env SNES_ISOLATED_DISPLAY=1 QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 \
-  python3 tools/pcsx2_lab.py \
+  python3 .github/lab/pcsx2_lab.py \
   --pcsx2 /caminho/pcsx2/AppRun --ps2-bios /dados/ps2-bios.bin \
-  --builds /builds/snesticle --out /tmp/snesticle-lab
+  --builds /builds/snesticle --rom /dados/meu-jogo.sfc --out /tmp/snesticle-lab
 ```
 
-O preset `tools/pcsx2-lab/PCSX2.ini` é copiado para o datapath exclusivo
+O preset `.github/lab/pcsx2-lab/PCSX2.ini` é copiado para o datapath exclusivo
 de cada variante. A BIOS, a ROM e os memory cards de teste são temporários.
 O resultado guarda somente logs e JSON (e uma captura virtual opcional
 via `--capture`). Use um novo diretório de saída para cada execução;
@@ -42,10 +42,10 @@ autenticado do laboratório NooDS. Não o execute em máquina comum:
 
 ```sh
 SNES_ISOLATED_DISPLAY=1 SNES_X_DISPLAY=122 XVFB_BIN=/caminho/Xvfb \
-  bash tools/pcsx2-lab/run-isolated-display.sh \
-  python3 tools/pcsx2_lab.py --pcsx2 /caminho/pcsx2/AppRun \
+  bash .github/lab/pcsx2-lab/run-isolated-display.sh \
+  python3 .github/lab/pcsx2_lab.py --pcsx2 /caminho/pcsx2/AppRun \
   --ps2-bios /dados/ps2-bios.bin --builds /builds/snesticle \
-  --out /tmp/snesticle-lab
+  --rom /dados/meu-jogo.sfc --out /tmp/snesticle-lab
 ```
 
 Em workers sem Xvfb, pode-se optar por `XORG_BIN=/usr/lib/xorg/Xorg`
@@ -54,46 +54,12 @@ display virtual autenticado, sem dispositivos físicos, e encerra o
 servidor ao terminar. O worker deve ser isolado porque X11 TCP é ativado.
 PCSX2 2.9.269 foi recuperado de um artefato oficial do
 [PCSX2](https://github.com/PCSX2/pcsx2/actions) e executado nesse ambiente.
-A fixture original de áudio passou com 41 heartbeats, 10 janelas core e
-10 de áudio. O probe VU1 anterior passou os 7 tamanhos (1, 2, 7, 16,
-48, 80, 176 quads) em readback. Isso não comprova velocidade em hardware
-físico nem a integração XGKICK/GS.
+A partir da reorganização da main, o runner exige uma ROM local com `--rom`.
+Não gera ROM de teste artificial. Para Diag1/Diag2, verifica a identidade CRC e registra frames/core e áudio; se houver janelas suficientes, indica progresso observado. Release permite observação de tela, sem contadores Diag. Progresso não prova precisão, compatibilidade ou FPS em hardware físico.
 
-O runner verifica três observações alternadas de cor (verde/azul) da ROM homebrew
-gerada em `make_audio_rom.py`. O 65816 envia o programa ao SPC700 pelo IPL
-e só começa o heartbeat depois da confirmação de que os registradores
-S-DSP foram configurados: oito vozes, BRR com preditor e loop, echo e
-oito coeficientes FIR não nulos. A fixture não contém conteúdo de jogos.
+A CI pública compila e empacota os ELFs, sem ROMs/BIOS e sem PCSX2. O laboratório privado compara o mesmo jogo, cena, configuração e janelas de frames entre revisões. Não publique arquivos privados.
 
-Para Diag1/Diag2, exige adicionalmente identidade CRC da ROM e ao menos
-duas janelas completas de frames/core e áudio. O JSON inclui tempos de
-CP0 Count, capacidade estimada pelo profiler, cadência, SPC/mixer,
-underruns, silêncio, tamanho de fila, RPC e rebuffer. Os logs são
-mantidos para diagnóstico de falhas. Release exige somente o heartbeat,
-pois não possui os contadores de áudio/frame dos Diags.
-
-Ajuste duração, variante ou carga: `--variants diag1 --seconds 30`.
-Para ROMs SNES legítimas já fornecidas pelo usuário, use
-`--rom /dados/meu-jogo.sfc --capture`. Nesse caso o runner grava a
-execução como **observação**, não aprovação de correção: uma ROM comum
-não possui o heartbeat da fixture. A captura e a contagem de amostras
-de tela distintas auxiliam a investigação de tela preta; os Diags podem
-confirmar progresso de frames. Não há verificação de áudio audível.
-
-Para A/B rode os mesmos comandos com ELFs de duas revisões, em sequência,
-sob o mesmo preset, ROM e duração; compare a mediana de `core[].core_ms`
-após a primeira janela, e contadores de áudio nas mesmas janelas.
-Repita a série antes de concluir sobre variações pequenas.
-
-```sh
-python3 tools/pcsx2-lab/test_lab.py
-```
-
-Esse teste host, também executado na CI, valida o cabeçalho/checksum,
-tabela SPC700/BRR, reconhecimento das cores e parser. A CI pública não
-usa BIOS nem executa PCSX2: a execução nativa é feita no lab privado.
-
-## Primeira medição — 2026-12-15
+## Registro histórico — primeira medição de 2026-12-15 (fixture retirada)
 
 PCSX2 2.8.2, GS software/llvmpipe, preset estrito, carga original gerada,
 15 segundos de observação por variante, sem saves. Candidate
@@ -134,8 +100,7 @@ Os nomes são as teclas do preset (Return = Start, k = Cross, l = Circle,
 setas = direcional). Cada ação aceita duração opcional em segundos,
 por exemplo `11:Return:0.2`. O JSON registra o instante agendado e o
 instante observado das ações que foram executadas. Os eventos são em
-tempo do host, não em frames SNES: para reprodução frame a frame,
-use o movie de controles do ROM Lab portátil.
+tempo do host, não em frames SNES; para comparações, use checkpoints de cena privados e janelas equivalentes.
 
 O JSON inclui hashes periódicos da amostra central da tela e a maior
 duração observada sem mudança dessa amostra. Uma tela estática por si
@@ -150,7 +115,7 @@ Consulte [o diagnóstico da matriz de três jogos](PCSX2-GAME-DIAGNOSTICS-2026-1
 ## Comparação A/B por janela e checkpoint
 
 ```sh
-python3 tools/pcsx2-lab/compare.py /dados/base/summary.json \
+python3 .github/lab/pcsx2-lab/compare.py /dados/base/summary.json \
   /dados/candidate/summary.json --variant diag1 --first-frame 240
 ```
 
@@ -209,7 +174,7 @@ uma janela nova com o frame de origem restaurado. Use o comparador
 dedicado; ele não usa a posição numa sequência de timestamps de host:
 
 ```sh
-python3 tools/pcsx2-lab/compare_gsu_windows.py \
+python3 .github/lab/pcsx2-lab/compare_gsu_windows.py \
     /dados/base/diag1/emulog.txt /dados/candidato/diag1/emulog.txt \
     --skip 1 --limit 8
 ```

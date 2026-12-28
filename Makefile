@@ -498,7 +498,7 @@ cover ?= $(COVER)
 COVER_SYSTEM ?= auto
 COVER_JOBS ?= 6
 COVER_BASE_URL ?= https://thumbnails.libretro.com
-COVER_FETCH_TOOL ?= $(CURDIR)/tools/fetch_libretro_covers.py
+COVER_FETCH_TOOL ?= $(CURDIR)/.github/maintenance/fetch_libretro_covers.py
 PYTHON ?= python3
 
 # ---- Trilha de fundo do menu (BGM) -----------------------------------

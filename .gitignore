@@ -11,7 +11,8 @@ build/
 *.log
 *.bak*
 __pycache__/
-tools/superfxtest/planes_test
 
+# Local lab data (keep private ROMs/BIOS/checkpoints outside the checkout)
+/.lab-private/
 # Local PS2DEV environment
 .ps2dev-env

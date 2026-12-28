@@ -12,7 +12,7 @@ The current source tree does not include the former ZSNES-derived DSP-4 HLE.
 DSP-4 HLE implementation: Copyright (c) StackBlender LLC.
 Adapted from https://github.com/StackBlender/snes-dsp4 at revision
 3155961302d89b7af215d23f0089574ed1de896e, GPL-3.0-or-later.
-Original notices retained in src/snes/core/dsp4 and tools/dsp4test.
+Original notices retained in src/snes/core/dsp4; the former independent test suite is archived in Git history.
 Revive changes: measured identity command, integer arithmetic optimization
 and bus integration. No original cartridge firmware is distributed.
 

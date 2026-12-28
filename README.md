@@ -1005,11 +1005,12 @@ src/nes/       NES frontend + MesenCE adapter (vendored core kept in third_party
 src/platform/  PlayStation 2 platform (gs, system, input, ui)
 src/modules/   shared modules (audio, netplay, ...)
 src/common/    shared helpers (render, base, io, debug)
-tools/         host‑side test harnesses (chip + OBJ verification)
+docs/          technical notes and development documentation
+.github/ci/    PS2 build, cache and release automation
+.github/lab/   private native PCSX2 game observation and log comparison
 ```
 
-For whole-core ROM/save-state reproduction and frame-by-frame regression
-traces, see [`tools/romlab`](tools/romlab/README.md).
+For measuring actual games with the normal PS2 ELF, see the [headless PCSX2 lab](docs/PS2-PCSX2-LAB.md). Historical notes are collected in [docs/notes](docs/notes/README.md).
 
 </details>
 
@@ -1031,8 +1032,7 @@ traces, see [`tools/romlab`](tools/romlab/README.md).
   pseudo-hires and SETINI work. Revive keeps its own branding and its v1.1.1
   implementation is maintained independently.
 - **[SingleStepTests/65816](https://github.com/SingleStepTests/65816)** —
-  complete per-opcode state, memory and bus-cycle vectors used by
-  `tools/cputest`.
+  complete per-opcode state, memory and bus-cycle vectors used during CPU development.
 - **[tmaul/SNESticle](https://github.com/tmaul/SNESticle)** — many later improvements.
 - **[Wolf3s/SNESticle](https://github.com/Wolf3s/SNESticle)** — fork used as one of the bases for this repository.
 - **Sardu** — for releasing the recovered source under the MIT license (2022).
