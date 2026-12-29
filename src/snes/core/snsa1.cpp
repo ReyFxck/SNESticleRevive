@@ -1965,6 +1965,98 @@ Bool SNSA1::RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
     }
     return TRUE;
 }
+
+/* Execute a private WRAM status-poll loop as one scheduler operation, even
+   while SA-1 is running ordinary code. Every low-byte read observes the
+   status after advancing to its precise clock. The high byte sees the
+   retained low byte. End the block after the complete word if the SA-1
+   raised an enabled host IRQ. A mixed plan ends before an I-RAM phase. */
+Bool SNSA1::RunHostStatusPoll(SNCpuT *host,const SNCPUSA1HostPollPair *pairs,
+    Uint32 count,Uint32 clock,Uint32 lineLimit,SNCPUSA1PairedResult *out)
+{
+    const Int32 now=SNCPUGetCounter(host,SNCPU_COUNTER_LINE);
+    if (!count || count>2 || now<0 || (Uint32)now<clock ||
+        (Uint32)now>=lineLimit || host->Cycles<=0 || host->Regs.rE ||
+        (host->Regs.rP&SNCPU_FLAG_M) || host->uSignal || host->uIrqPending ||
+        host->uNmiDmaDelay || host->nAbortCycles
+#if SNDBG_DEEP
+        || g_DbgCaptureActive
+#endif
+        )
+        return FALSE;
+    for (Uint32 i=0;i<count;++i) {
+        const SNCPUSA1HostPollPair &p=pairs[i];
+        if (p.iramPrefix) continue;
+        if (p.romPrefix || (p.addr&0x40ffffu)!=0x2300u ||
+            !p.bitTest || p.loadBytes!=3 || p.dataBytes!=2 ||
+            p.fetchSpeed!=SNCPU_CYCLE_SLOW ||
+            (p.dataSpeed!=SNCPU_CYCLE_FAST && p.dataSpeed!=SNCPU_CYCLE_SLOW))
+            return FALSE;
+    }
+
+    Uint32 time=(Uint32)now, deadline=time+(Uint32)host->Cycles;
+    if (deadline>lineLimit) return FALSE;
+    Uint32 pc=host->Regs.rPC, flags=host->Regs.rP;
+    Uint32 openBus=host->uOpenBus, machine=0, reads=0;
+    while (time<deadline) {
+        Uint32 i=0;
+        while (i<count && pc!=pairs[i].pc && pc!=pairs[i].pc+3u) ++i;
+        if (i==count || pairs[i].iramPrefix) break;
+        const SNCPUSA1HostPollPair &p=pairs[i];
+        if (pc==p.pc) {
+            if (3u*p.fetchSpeed+2u*p.dataSpeed>deadline-time) break;
+            time+=3u*p.fetchSpeed+p.dataSpeed;
+            StepMasterCycles((Int32)(time-clock),(Int32)time);
+            openBus=ReadRegister(0x2300);
+            time+=p.dataSpeed;
+            /* The second logical slice often only repays a previous
+               instruction's overshoot. Retire it in the block with the
+               same timer and counter updates as StepMasterCycles. */
+            const Uint32 total=p.dataSpeed+m_State.MasterRemainder;
+            const Uint32 ticks=total/2u;
+            const Int32 units=(Int32)(ticks*SNCPU_CYCLE_FAST);
+            if (m_State.Running && !m_State.DMARunning && !m_bIdlePollSleeping &&
+                !(m_Cpu.uSignal&SNCPU_SIGNAL_STP) && m_Cpu.Cycles<=-units) {
+                m_State.MasterCycles+=p.dataSpeed;
+                UpdateTimer(p.dataSpeed);
+                m_State.MasterRemainder=(Uint8)(total&1u);
+                m_State.LastSliceCycles=ticks;
+                m_State.ScheduledCycles+=ticks;
+                SNCPUAddCycles(&m_Cpu,units);
+                ++m_State.ExecutionSlices;
+                m_State.ExecutedCycles+=ticks;
+            } else StepMasterCycles(p.dataSpeed,(Int32)time);
+            clock=time;
+            reads+=2;
+            machine+=5;
+            flags=(flags&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|
+                  (openBus&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
+                  ((host->Regs.rA.w&(openBus*0x0101u))?0:SNCPU_FLAG_Z);
+            pc+=3;
+            if (SCPUIRQPending()) break;
+        } else {
+            const Bool taken=(flags&p.mask)==p.want;
+            const Uint32 cost=2u*p.fetchSpeed+(taken?SNCPU_CYCLE_FAST:0);
+            if (cost>deadline-time) break;
+            time+=cost;
+            machine+=taken?3u:2u;
+            pc=taken?p.target:pc+2u;
+            openBus=p.rel;
+        }
+    }
+    if (!machine) return FALSE;
+    host->Cycles-=(Int32)(time-(Uint32)now);
+    host->uCpuCycleCount+=machine;
+    host->Regs.rPC=pc;
+    host->Regs.rP=(Uint8)flags;
+    host->uOpenBus=(Uint8)openBus;
+    memset(out,0,sizeof(*out));
+    out->endClock=clock;
+    out->reads=reads;
+    out->wordReads=reads;
+    out->syncs=reads;
+    return TRUE;
+}
 #endif
 
 void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusCycles)
@@ -2030,7 +2122,7 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 		// dispatch. If it leaves the loop, resume the normal executor
 		// with the remaining *already credited* budget.
 		if (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u &&
-			!(m_Cpu.Regs.rP&SNCPU_FLAG_M) && !m_Cpu.Regs.rE &&
+			m_WordPollCache.dataBytes==((m_Cpu.Regs.rP&SNCPU_FLAG_M)?1u:2u) && !m_Cpu.Regs.rE &&
 			!m_Cpu.uSignal && !m_Cpu.nAbortCycles && !m_State.NMIPending &&
 			!m_State.ArithmeticPending && !m_State.TimerMatch
 #if SNDBG_DEEP
