@@ -1948,7 +1948,7 @@ Bool SNSA1::RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
         )
         return FALSE;
     if (!SNCPUSA1ExecutePairedPoll(host,&m_Cpu,&m_WordPollCache,pairs,count,
-            clock,m_State.MasterRemainder,lineLimit,r)) return FALSE;
+            clock,m_State.MasterRemainder,lineLimit,ReadRegister(0x2300),r)) return FALSE;
     if (r->syncs) {
         const Uint32 elapsed=r->endClock-clock;
         m_State.MasterCycles+=elapsed;
@@ -2030,7 +2030,7 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 		// dispatch. If it leaves the loop, resume the normal executor
 		// with the remaining *already credited* budget.
 		if (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u &&
-			!(m_Cpu.Regs.rP&SNCPU_FLAG_M) && !m_Cpu.Regs.rE &&
+			m_WordPollCache.dataBytes==((m_Cpu.Regs.rP&SNCPU_FLAG_M)?1u:2u) && !m_Cpu.Regs.rE &&
 			!m_Cpu.uSignal && !m_Cpu.nAbortCycles && !m_State.NMIPending &&
 			!m_State.ArithmeticPending && !m_State.TimerMatch
 #if SNDBG_DEEP

@@ -2567,7 +2567,7 @@ Bool SnesSystem::TryPairedSA1Poll(const SNCPUSA1HostPollPair *pairs, Uint32 coun
     g_SA1PairedSyncs+=result.syncs;
     g_SA1PairedReads+=result.reads;
     g_DbgChipReads[SNDBG_CHIP_SA1]+=result.reads;
-    g_SCPUPollIRAMExecuted+=result.reads;
+    g_SCPUPollIRAMExecuted+=result.iramReads;
     g_SCPUPollWordReads+=result.wordReads;
     g_SA1PairedCycles+=(Uint32)(ProfCtrGetCycle()-start);
 #endif
@@ -2991,19 +2991,17 @@ Bool SnesSystem::TryExecuteSCPUWordPoll(Uint32 pc, const SNCpuBankT &bank)
     if (!count) return FALSE;
 #if defined(__mips__) && !SNESTICLE_ROMLAB
     SNCPUSA1HostPollPair fused[2]={};
-    Bool allIRAM=TRUE;
     for (unsigned i=0;i<count;++i) {
         const Pair &p=pairs[i];
-        allIRAM=allIRAM && p.iram;
         fused[i].pc=p.pc; fused[i].addr=p.addr; fused[i].target=p.target;
-        fused[i].iramPrefix=p.prefix; fused[i].loadBytes=3; fused[i].dataBytes=2;
+        fused[i].iramPrefix=p.iram?p.prefix:0; fused[i].loadBytes=3; fused[i].dataBytes=2;
         fused[i].fetchSpeed=bank.uBankCycle; fused[i].dataSpeed=p.speed;
         fused[i].mask=(p.branch==0xf0||p.branch==0xd0)?SNCPU_FLAG_Z:
             ((p.branch==0x10||p.branch==0x30)?SNCPU_FLAG_N:SNCPU_FLAG_V);
         fused[i].want=(p.branch==0xf0||p.branch==0x30||p.branch==0x70)?fused[i].mask:0;
         fused[i].rel=p.rel; fused[i].bitTest=1;
     }
-    if (allIRAM && TryPairedSA1Poll(fused,count)) return TRUE;
+    if (TryPairedSA1Poll(fused,count)) return TRUE;
 #endif
     m_Cpu.nAbortCycles=0;
     m_Cpu.bRunning=TRUE;

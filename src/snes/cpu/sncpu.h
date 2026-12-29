@@ -239,7 +239,7 @@ typedef struct {
 typedef struct {
     const Uint8 *mapping;
     Uint32 start,db;
-    Uint8 count;
+    Uint8 count, dataBytes, loadsAccumulator;
     SNCPUSA1WordPollPair pair[2];
 } SNCPUSA1WordPollCache;
 /* Execute a trap-free polling slice, including exact bus contention. */
@@ -255,7 +255,7 @@ typedef struct {
 } SNCPUSA1HostPollPair;
 typedef struct {
     Uint32 endClock, masterTicks, lastTicks, slices;
-    Uint32 retired, pollSlices, reads, wordReads, syncs;
+    Uint32 retired, pollSlices, reads, iramReads, wordReads, syncs;
 } SNCPUSA1PairedResult;
 #if defined(__mips__)
 void SNCPUSA1TraceStats(Uint32 *attempts,Uint32 *hits,Uint32 *built,Uint32 *reads);
@@ -293,7 +293,7 @@ void SNCPUSA1NativeStats(Uint32 *calls,Uint32 *hits,Uint32 *blocks,Uint32 *retir
 Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     const SNCPUSA1WordPollCache *cache, const SNCPUSA1HostPollPair *pairs,
     Uint32 count, Uint32 initialClock, Uint32 remainder, Uint32 lineLimit,
-    SNCPUSA1PairedResult *result);
+    Uint8 hostStatus, SNCPUSA1PairedResult *result);
 #endif
 
 
@@ -313,7 +313,7 @@ static _INLINE Uint32 SNCPUSA1ExecuteCachedWordPoll(SNCpuT *cpu,
     const Int32 budget = cpu->Cycles;
     const Int32 now = SNCPUGetCounter(cpu, SNCPU_COUNTER_LINE);
     Uint32 p = cpu->Regs.rP;
-    if (!c->mapping || budget <= 0 || budget > 192 || now < 0 ||
+    if (c->loadsAccumulator || !c->mapping || budget <= 0 || budget > 192 || now < 0 ||
         (Uint32)now > SNCPU_SA1_BUS_UNIT_MAX - 96u - (Uint32)budget ||
         cpu->Regs.rE || (p & SNCPU_FLAG_M) || cpu->uSignal ||
         cpu->nAbortCycles || !g_SNCPU_SA1IRAM || c->db != cpu->Regs.rDB ||

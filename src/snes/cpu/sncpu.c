@@ -64,15 +64,18 @@ static Bool SNCPUSA1DecodeWordPollPair(SNCpuT *cpu, const Uint8 *code,
                                     Uint32 pc, SNCPUSA1WordPollPair *pair)
 {
     Uint32 addr,low;
-    if (code[0]!=0x2c) return FALSE;
+    const Bool load=code[0]==0xadu;
+    const Bool byte=(cpu->Regs.rP&SNCPU_FLAG_M)!=0;
+    if (!load && (code[0]!=0x2c || byte)) return FALSE;
     switch (code[3]) {
     case 0x10:case 0x30:case 0x50:case 0x70:case 0xd0:case 0xf0:break;
     default:return FALSE;
     }
+    if (load && (code[3]==0x50u || code[3]==0x70u)) return FALSE;
     addr=cpu->Regs.rDB|code[1]|((Uint32)code[2]<<8);
     low=addr&0xffffu;
     if (SNCPUSA1BusType(addr,TRUE)!=SNCPU_SA1_BUS_IRAM ||
-        !((low<0x7ffu)||(low>=0x3000u&&low<0x37ffu)) ||
+        !((low<=0x7ffu-!byte)||(low>=0x3000u&&low<=0x37ffu-!byte)) ||
         cpu->Bank[addr>>SNCPU_BANK_SHIFT].uBankCycle!=SNCPU_CYCLE_FAST)
         return FALSE;
     pair->addr=low&0x7ffu;
@@ -111,6 +114,54 @@ static inline Uint32 SNCPUSA1WordPollByte(Uint32 clock,const Uint8 *row,
     return clock+SNCPU_CYCLE_FAST+penalty;
 }
 
+/* A closed absolute LDA wait uses the same immutable decode and shared
+   RAM timing as BIT, while retaining the accumulator and open bus. */
+static Uint32 SNCPUSA1ExecuteLoadPoll(SNCpuT *cpu,const SNCPUSA1WordPollCache *c,
+    Int32 phase, Uint32 now)
+{
+    const SNCPUSA1WordPollPair *pair=&c->pair[0];
+    const Uint32 limit=now+(Uint32)cpu->Cycles;
+    if (limit>SNCPU_SA1_BUS_UNIT_MAX-96u) return 0;
+    const Uint8 *rom=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+    const Uint8 *iram=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
+    const Uint32 lo=g_SNCPU_SA1IRAM[pair->addr];
+    const Uint32 hi=c->dataBytes==2?g_SNCPU_SA1IRAM[pair->addr+1u]:lo;
+    const Uint32 value=c->dataBytes==2?lo|(hi<<8):lo;
+    const Uint32 nz=(hi&SNCPU_FLAG_N)|(value?0:SNCPU_FLAG_Z);
+    Uint32 clock=now, pc=c->start+(phase?3u:0u), p=cpu->Regs.rP;
+    Uint32 machine=0, bus=cpu->uOpenBus, a=cpu->Regs.rA.w;
+    while (clock<limit) {
+        if (pc==c->start) {
+            clock+=SNCPU_CYCLE_FAST+rom[clock];
+            clock+=SNCPU_CYCLE_FAST+rom[clock];
+            clock+=SNCPU_CYCLE_FAST+rom[clock];
+            clock+=SNCPU_CYCLE_FAST+iram[clock];
+            if (c->dataBytes==2) clock+=SNCPU_CYCLE_FAST+iram[clock];
+            machine+=3u+c->dataBytes;
+            a=c->dataBytes==2?value:((a&0xff00u)|value);
+            p=(p&~(SNCPU_FLAG_N|SNCPU_FLAG_Z))|nz;
+            bus=hi; pc+=3;
+            if (clock>=limit) break;
+        }
+        clock+=SNCPU_CYCLE_FAST+rom[clock];
+        clock+=SNCPU_CYCLE_FAST+rom[clock];
+        machine+=2;
+        bus=pair->rel;
+        if ((p&pair->mask)!=pair->want) {pc+=2;break;}
+        ++machine;
+        clock+=SNCPU_CYCLE_FAST;
+        pc=c->start;
+    }
+    const Uint32 elapsed=clock-now;
+    cpu->Cycles-=(Int32)elapsed;
+    cpu->uCpuCycleCount+=machine;
+    cpu->Regs.rPC=pc; cpu->Regs.rP=(Uint8)p;
+    cpu->Regs.rA.w=(Uint16)a; cpu->uOpenBus=(Uint8)bus;
+    if (p&SNCPU_FLAG_X) {cpu->Regs.rX.w&=0xff;cpu->Regs.rY.w&=0xff;}
+    g_SNCPU_SA1BusConflictTicks+=(elapsed-machine*SNCPU_CYCLE_FAST)/SNCPU_CYCLE_FAST;
+    return machine;
+}
+
 Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
 {
     Uint32 pc=cpu->Regs.rPC, p=cpu->Regs.rP, cycle, limit, elapsed, machine=0, conflict=0;
@@ -122,16 +173,17 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
     const Int32 now=SNCPUGetCounter(cpu,SNCPU_COUNTER_LINE);
     const SNCpuBankT *bank=&cpu->Bank[pc>>SNCPU_BANK_SHIFT];
     Int32 phase;
-    if (cpu->Cycles<=0 || now<0 || cpu->Regs.rE || (p&SNCPU_FLAG_M) ||
+    const Uint8 dataBytes=(p&SNCPU_FLAG_M)?1:2;
+    if (cpu->Cycles<=0 || now<0 || cpu->Regs.rE ||
         cpu->uSignal || cpu->nAbortCycles || !g_SNCPU_SA1IRAM ||
         !bank->pMem || bank->bRAM || bank->uBankCycle!=SNCPU_CYCLE_FAST)
         return 0;
     phase=SNCPUSA1WordPollPhase(c,pc);
-    if (phase<0 || c->mapping!=bank->pMem || c->db!=cpu->Regs.rDB) {
+    if (phase<0 || c->mapping!=bank->pMem || c->db!=cpu->Regs.rDB || c->dataBytes!=dataBytes) {
         Uint32 back,page=pc&~((Uint32)SNCPU_BANK_MASK);
         Uint8 op=bank->pMem[pc];
         SNCPUSA1WordPollCache next = {0};
-        if (op!=0x2c && op!=0x10 && op!=0x30 && op!=0x50 &&
+        if (op!=0xad && op!=0x2c && op!=0x10 && op!=0x30 && op!=0x50 &&
             op!=0x70 && op!=0xd0 && op!=0xf0) return 0;
         if (SNCPUSA1BusType(pc,TRUE)!=SNCPU_SA1_BUS_ROM) return 0;
         for (back=0;back<=8 && back<=pc-page;++back) {
@@ -141,7 +193,10 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
             const Uint8 *code=bank->pMem+start;
             if (!SNCPUSA1DecodeWordPollPair(cpu,code,start,&next.pair[0])) continue;
             next.count=0;
-            if (start-page<=SNCPU_BANK_SIZE-10 && (start&0xffffu)<=0xfff5u &&
+            next.loadsAccumulator=code[0]==0xadu;
+            next.dataBytes=dataBytes;
+            if (!next.loadsAccumulator && start-page<=SNCPU_BANK_SIZE-10 &&
+                (start&0xffffu)<=0xfff5u && code[5]==0x2cu &&
                 SNCPUSA1DecodeWordPollPair(cpu,code+5,start+5,&next.pair[1]) &&
                 next.pair[1].target==start &&
                 (next.pair[0].target==start || next.pair[0].target>=start+10))
@@ -154,6 +209,7 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
         }
         if (back>8 || back>pc-page || phase<0) return 0;
     }
+    if (c->loadsAccumulator) return SNCPUSA1ExecuteLoadPoll(cpu,c,phase,(Uint32)now);
     cycle=(Uint32)now; limit=cycle+(Uint32)cpu->Cycles;
     /* Use the exact rows directly for short slices and a contended
        prefix of longer slices. Rows are zero outside their dirty ranges.
@@ -567,7 +623,7 @@ typedef struct {
 typedef struct {
     Uint16 clock;
     Int16 endClock, deadline, saClock;
-    Uint16 hmachine, smachine, ticksTotal, lastTicks, reads, wordReads;
+    Uint16 hmachine, smachine, ticksTotal, lastTicks, reads, iramReads, wordReads;
     Uint16 slices, pollSlices, events, finalized, ops;
     Uint8 hi, si, tickRemainder;
 } SA1TraceStep;
@@ -631,7 +687,7 @@ static SA1ScheduleTrace *SA1TraceLookup(const SA1TraceKey *key, Bool *matched)
 }
 
 typedef struct {
-    Uint32 clock,endClock,tickRemainder,saClock,deadline,hmachine,smachine,ticksTotal,lastTicks,reads,wordReads,syncs,slices,pollSlices,events,finalized,romEnd,iramEnd,hp,sp,ha,hb,sb,hi,si;
+    Uint32 clock,endClock,tickRemainder,saClock,deadline,hmachine,smachine,ticksTotal,lastTicks,reads,iramReads,wordReads,syncs,slices,pollSlices,events,finalized,romEnd,iramEnd,hp,sp,ha,sa,hb,sb,hi,si;
 } SA1PairedState;
 
 /* Both the host clock and event count increase along the timeline.
@@ -651,7 +707,8 @@ static const SA1TraceStep *SA1TracePrefix(const SA1ScheduleTrace *trace,
 
 static void SA1TraceReplay(SA1PairedState *st, const SA1ScheduleTrace *trace,
     const SA1TraceStep *step, const SA1PairedPhase *hostPhase,
-    const SA1PairedPhase *saPhase, const SNCPUSA1HostPollPair *pairs)
+    const SA1PairedPhase *saPhase, const SNCPUSA1HostPollPair *pairs,
+    Bool saLoadsAccumulator)
 {
     const Uint32 clock=st->clock, origin=clock*3u;
     Uint32 *out=g_SNCPU_SA1BusEventInfo+st->events;
@@ -685,7 +742,13 @@ static void SA1TraceReplay(SA1PairedState *st, const SA1ScheduleTrace *trace,
             st->ha=pair->dataBytes==2?phase->value:((st->ha&0xff00u)|phase->value);
         }
     }
-    if (sl<4u) st->sp=(st->sp&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|saPhase[sl].flags;
+    if (sl<4u) {
+        const SA1PairedPhase *phase=&saPhase[sl];
+        if (saLoadsAccumulator) {
+            st->sp=(st->sp&~(SNCPU_FLAG_N|SNCPU_FLAG_Z))|phase->flags;
+            st->sa=phase->data==2?phase->value:((st->sa&0xff00u)|phase->value);
+        } else st->sp=(st->sp&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|phase->flags;
+    }
     if (hlast<4u) st->hb=hostPhase[hlast].bus;
     if (slast<4u) st->sb=saPhase[slast].bus;
     st->hi=step->hi;
@@ -695,6 +758,7 @@ static void SA1TraceReplay(SA1PairedState *st, const SA1ScheduleTrace *trace,
     st->ticksTotal+=step->ticksTotal;
     if (step->reads) st->lastTicks=step->lastTicks;
     st->reads+=step->reads;
+    st->iramReads+=step->iramReads;
     st->wordReads+=step->wordReads;
     st->syncs+=step->reads;
     st->slices+=step->slices;
@@ -708,7 +772,7 @@ static void SA1TraceReplay(SA1PairedState *st, const SA1ScheduleTrace *trace,
 static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedState *st,
     const SA1PairedPhase *hostPhase,const SA1PairedPhase *saPhase,
     const SNCPUSA1HostPollPair *pairs,Uint32 limit,Uint32 lineLimit,
-    Bool warmup,SA1ScheduleTrace *record)
+    Bool saLoadsAccumulator,Bool warmup,SA1ScheduleTrace *record)
 {
     Uint32 clock=st->clock;
     Uint32 endClock=st->endClock;
@@ -719,7 +783,7 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
     Uint32 smachine=st->smachine;
     Uint32 ticksTotal=st->ticksTotal;
     Uint32 lastTicks=st->lastTicks;
-    Uint32 reads=st->reads;
+    Uint32 reads=st->reads, iramReads=st->iramReads;
     Uint32 wordReads=st->wordReads;
     Uint32 syncs=st->syncs;
     Uint32 slices=st->slices;
@@ -730,7 +794,7 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
     Uint32 iramEnd=st->iramEnd;
     Uint32 hp=st->hp;
     Uint32 sp=st->sp;
-    Uint32 ha=st->ha;
+    Uint32 ha=st->ha, sa=st->sa;
     Uint32 hb=st->hb;
     Uint32 sb=st->sb;
     Uint32 traceOps=0xffffu;
@@ -755,7 +819,8 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
                 clock|p->romPrefix|((Uint32)p->loadBytes<<17);
             for (Uint32 byte=0; byte<p->dataBytes; ++byte) {
                 clock+=p->dataSpeed;
-                g_SNCPU_SA1BusEventInfo[events++]=clock|p->iramPrefix;
+                if (p->iramPrefix)
+                    g_SNCPU_SA1BusEventInfo[events++]=clock|p->iramPrefix;
                 const Uint32 total=clock-endClock+tickRemainder;
                 lastTicks=total>>1; tickRemainder=total&1;
                 endClock=clock; ++syncs; ++reads;
@@ -792,8 +857,11 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
                         if (q->data) {
                             saClock+=SNCPU_CYCLE_FAST+rom[saClock];
                             saClock+=SNCPU_CYCLE_FAST+iram[saClock];
-                            saClock+=SNCPU_CYCLE_FAST+iram[saClock];
-                            sp=(sp&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|q->flags;
+                            if (q->data==2) saClock+=SNCPU_CYCLE_FAST+iram[saClock];
+                            if (saLoadsAccumulator) {
+                                sp=(sp&~(SNCPU_FLAG_N|SNCPU_FLAG_Z))|q->flags;
+                                sa=q->data==2?q->value:((sa&0xff00u)|q->value);
+                            } else sp=(sp&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|q->flags;
                         } else if (q->ticks==3) saClock+=SNCPU_CYCLE_FAST;
                         if (record) {
                             traceOps=(traceOps&~0xf00u)|((Uint32)si<<8);
@@ -803,6 +871,7 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
                     } while (saClock<deadline);
                 }
             }
+            if (p->iramPrefix) iramReads+=p->dataBytes;
             if (p->bitTest)
                 hp=(hp&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z))|h->flags;
             else {
@@ -830,6 +899,7 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
             step->ticksTotal=(Uint16)(ticksTotal-st->ticksTotal);
             step->lastTicks=(Uint16)lastTicks;
             step->reads=(Uint16)(reads-st->reads);
+            step->iramReads=(Uint16)(iramReads-st->iramReads);
             step->wordReads=(Uint16)(wordReads-st->wordReads);
             step->slices=(Uint16)(slices-st->slices);
             step->pollSlices=(Uint16)(pollSlices-st->pollSlices);
@@ -862,6 +932,7 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
     st->ticksTotal=ticksTotal;
     st->lastTicks=lastTicks;
     st->reads=reads;
+    st->iramReads=iramReads;
     st->wordReads=wordReads;
     st->syncs=syncs;
     st->slices=slices;
@@ -873,6 +944,7 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
     st->hp=hp;
     st->sp=sp;
     st->ha=ha;
+    st->sa=sa;
     st->hb=hb;
     st->sb=sb;
     st->hi=hi;
@@ -883,8 +955,8 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
 #define SA1_RUN_WRAPPER(name,warm) \
 static __attribute__((noinline)) void name(SA1PairedState *st, \
     const SA1PairedPhase *hostPhase,const SA1PairedPhase *saPhase, \
-    const SNCPUSA1HostPollPair *pairs,Uint32 limit,Uint32 lineLimit) \
-{ SA1PairedRunImpl(st,hostPhase,saPhase,pairs,limit,lineLimit,warm,NULL); }
+    const SNCPUSA1HostPollPair *pairs,Uint32 limit,Uint32 lineLimit,Bool saLoadsAccumulator) \
+{ SA1PairedRunImpl(st,hostPhase,saPhase,pairs,limit,lineLimit,saLoadsAccumulator,warm,NULL); }
 SA1_RUN_WRAPPER(SA1PairedRunNormal,FALSE)
 SA1_RUN_WRAPPER(SA1PairedRunWarm,TRUE)
 #undef SA1_RUN_WRAPPER
@@ -892,16 +964,16 @@ SA1_RUN_WRAPPER(SA1PairedRunWarm,TRUE)
 static __attribute__((noinline)) void SA1PairedRunRecord(SA1PairedState *st,
     const SA1PairedPhase *hostPhase,const SA1PairedPhase *saPhase,
     const SNCPUSA1HostPollPair *pairs,Uint32 limit,Uint32 lineLimit,
-    SA1ScheduleTrace *record)
+    Bool saLoadsAccumulator, SA1ScheduleTrace *record)
 {
     record->steps=0;
-    SA1PairedRunImpl(st,hostPhase,saPhase,pairs,limit,lineLimit,FALSE,record);
+    SA1PairedRunImpl(st,hostPhase,saPhase,pairs,limit,lineLimit,saLoadsAccumulator,FALSE,record);
 }
 
 Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     const SNCPUSA1WordPollCache *cache, const SNCPUSA1HostPollPair *pairs,
     Uint32 count, Uint32 initialClock, Uint32 remainder, Uint32 lineLimit,
-    SNCPUSA1PairedResult *result)
+    Uint8 hostStatus,SNCPUSA1PairedResult *result)
 {
     SA1PairedPhase hostPhase[4]={0}, saPhase[4]={0};
     Uint32 hcount=count*2u, scount=cache->count*2u;
@@ -917,7 +989,8 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
         (Uint32)saNow>SNCPU_SA1_BUS_UNIT_MAX-96u || sa1->Cycles>0 ||
         !g_SNCPU_SA1IRAM || host->Cycles<=0 || host->nAbortCycles ||
         sa1->nAbortCycles || host->uSignal || sa1->uSignal ||
-        host->Regs.rE || sa1->Regs.rE || (sp&SNCPU_FLAG_M) ||
+        host->Regs.rE || sa1->Regs.rE ||
+        cache->dataBytes!=((sp&SNCPU_FLAG_M)?1u:2u) ||
         cache->db!=sa1->Regs.rDB || !g_SNCPU_SA1BusTrackEnabled ||
         g_SNCPU_SA1BusHostCpu!=host ||
         remainder>1u || ((hp&SNCPU_FLAG_X) && ((host->Regs.rX.w|host->Regs.rY.w)&0xff00u)) ||
@@ -931,12 +1004,14 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     for (Uint32 i=0; i<cache->count; ++i) {
         const SNCPUSA1WordPollPair *p=&cache->pair[i];
         SA1PairedPhase *load=&saPhase[i*2], *br=load+1;
-        const Uint32 value=SA1PairedWord(p->addr,2);
+        const Uint32 value=SA1PairedWord(p->addr,cache->dataBytes);
+        const Uint32 upper=cache->dataBytes==2?value>>8:value;
         load->pc=cache->start+5u*i; load->value=value;
-        load->flags=((value>>8)&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
-                    ((value&sa1->Regs.rA.w)?0:SNCPU_FLAG_Z);
-        load->next=(Uint8)(i*2+1); load->ticks=5;
-        load->bus=(Uint8)(value>>8); load->data=1;
+        load->flags=cache->loadsAccumulator?
+            ((upper&SNCPU_FLAG_N)|(value?0:SNCPU_FLAG_Z)):
+            ((upper&(SNCPU_FLAG_N|SNCPU_FLAG_V))|((value&sa1->Regs.rA.w)?0:SNCPU_FLAG_Z));
+        load->next=(Uint8)(i*2+1); load->ticks=(Uint8)(3u+cache->dataBytes);
+        load->bus=(Uint8)upper; load->data=cache->dataBytes;
         br->pc=load->pc+3; br->bus=p->rel;
         const Bool taken=(load->flags&p->mask)==p->want;
         const Uint32 dest=taken?p->target:load->pc+5;
@@ -961,16 +1036,22 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     for (Uint32 i=0; i<count; ++i) {
         const SNCPUSA1HostPollPair *p=&pairs[i];
         SA1PairedPhase *load=&hostPhase[i*2], *br=load+1;
-        if (!p->iramPrefix || p->loadBytes<2 || p->loadBytes>4 ||
+        const Bool status=!p->iramPrefix;
+        if (p->loadBytes<2 || p->loadBytes>4 ||
             (p->romPrefix && (p->loadBytes>3 || ((p->romPrefix>>19)&3u)!=SNCPU_SA1_BUS_ROM)) ||
-            ((p->iramPrefix>>19)&3u)!=SNCPU_SA1_BUS_IRAM ||
             (p->dataBytes!=1 && p->dataBytes!=2) ||
             (p->fetchSpeed!=6 && p->fetchSpeed!=8) ||
-            (p->dataSpeed!=6 && p->dataSpeed!=8) ||
-            (p->addr&0x40f800u)!=0x003000u ||
-            (p->dataBytes==2 && (p->addr&0x7ffu)==0x7ffu))
+            (p->dataSpeed!=6 && p->dataSpeed!=8))
             return FALSE;
-        const Uint32 value=SA1PairedWord(p->addr,p->dataBytes);
+        if (status) {
+            /* SFR is constant during the proved read-only SA-1 loop.
+               $2301 leaves the just-read SFR byte on the host bus. */
+            if ((p->addr&0x40ffffu)!=0x002300u || !p->bitTest || p->dataBytes!=2)
+                return FALSE;
+        } else if (((p->iramPrefix>>19)&3u)!=SNCPU_SA1_BUS_IRAM ||
+                   (p->addr&0x40f800u)!=0x003000u ||
+                   (p->dataBytes==2 && (p->addr&0x7ffu)==0x7ffu)) return FALSE;
+        const Uint32 value=status?(Uint32)hostStatus*0x0101u:SA1PairedWord(p->addr,p->dataBytes);
         const Uint32 hi=p->dataBytes==2?value>>8:value;
         load->pc=p->pc; load->value=value; load->bus=(Uint8)hi;
         load->flags=p->bitTest?((hi&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
@@ -988,7 +1069,7 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
            Branch event timestamps use fetchCost, not the taken penalty. */
         load->fetchCost=(Uint8)(p->loadBytes*p->fetchSpeed);
         load->cost=(Uint8)(load->fetchCost+p->dataBytes*p->dataSpeed);
-        load->events=(Uint8)((p->romPrefix?1u:0u)+p->dataBytes);
+        load->events=(Uint8)((p->romPrefix?1u:0u)+(status?0u:p->dataBytes));
         br->fetchCost=(Uint8)(2u*p->fetchSpeed);
         br->cost=(Uint8)(br->fetchCost+(taken?SNCPU_CYCLE_FAST:0));
         br->events=(Uint8)(p->romPrefix?1u:0u);
@@ -1019,7 +1100,7 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     if (st.events>SNCPU_SA1_BUS_EVENT_MAX || st.finalized>st.events) return FALSE;
     st.romEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
     st.iramEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM];
-    st.hp=hp;st.sp=sp;st.ha=ha;st.hb=hb;st.sb=sb;
+    st.hp=hp;st.sp=sp;st.ha=ha;st.sa=sa1->Regs.rA.w;st.hb=hb;st.sb=sb;
     st.hi=(Uint32)hi;st.si=(Uint32)si;
     const Uint32 limit=st.clock+(Uint32)host->Cycles;
     const Bool canTrace=uniformHost && limit<=lineLimit && limit-st.clock>=128u &&
@@ -1030,7 +1111,7 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
         if ((st.clock&1u) || st.finalized!=st.events ||
             st.romEnd>st.clock*3u || st.iramEnd>st.clock*3u ||
             st.romEnd>st.saClock || st.iramEnd>st.saClock)
-            SA1PairedRunWarm(&st,hostPhase,saPhase,pairs,limit,lineLimit);
+            SA1PairedRunWarm(&st,hostPhase,saPhase,pairs,limit,lineLimit,cache->loadsAccumulator);
         if (limit-st.clock>=128u && !(st.clock&1u) &&
             st.finalized==st.events && st.romEnd<=st.clock*3u &&
             st.iramEnd<=st.clock*3u && st.romEnd<=st.saClock && st.iramEnd<=st.saClock) {
@@ -1041,7 +1122,8 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
             key.timing[0]=st.endClock-clock;
             key.timing[1]=st.deadline-origin;
             key.timing[2]=st.saClock-origin;
-            key.timing[3]=st.tickRemainder|(st.hi<<4)|(st.si<<8)|(hcount<<12)|(scount<<16);
+            key.timing[3]=st.tickRemainder|(st.hi<<4)|(st.si<<8)|(hcount<<12)|(scount<<16)|
+                ((Uint32)cache->loadsAccumulator<<20);
             for (Uint32 i=0;i<4;++i)
                 key.phase[i]=SA1TracePhase(&hostPhase[i])|(SA1TracePhase(&saPhase[i])<<16);
             for (Uint32 i=0;i<count;++i) {
@@ -1060,14 +1142,14 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
                     span>=trace->recordedSpan+96u &&
                     (!step || capacity>=step->events+8u);
                 if (step && !canGrow)
-                    SA1TraceReplay(&st,trace,step,hostPhase,saPhase,pairs);
+                    SA1TraceReplay(&st,trace,step,hostPhase,saPhase,pairs,cache->loadsAccumulator);
                 else if (!trace->steps || canGrow)
-                    SA1PairedRunRecord(&st,hostPhase,saPhase,pairs,limit,lineLimit,trace);
+                    SA1PairedRunRecord(&st,hostPhase,saPhase,pairs,limit,lineLimit,cache->loadsAccumulator,trace);
             }
         }
     }
     /* Consume any part of the live budget the cached prefix did not cover. */
-    if (st.clock<limit) SA1PairedRunNormal(&st,hostPhase,saPhase,pairs,limit,lineLimit);
+    if (st.clock<limit) SA1PairedRunNormal(&st,hostPhase,saPhase,pairs,limit,lineLimit,cache->loadsAccumulator);
     if (!st.hmachine) return FALSE;
     hp=st.hp;sp=st.sp;ha=st.ha;hb=st.hb;sb=st.sb;hi=(Int32)st.hi;si=(Int32)st.si;
     const Uint32 clock=st.clock;
@@ -1097,7 +1179,7 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     host->uCpuCycleCount+=hmachine;
     SNCPUAddCycles(sa1,(Int32)(ticksTotal*SNCPU_CYCLE_FAST));
     sa1->Cycles-=(Int32)(saClock-(Uint32)saNow);
-    sa1->Regs.rPC=saPhase[si].pc; sa1->Regs.rP=(Uint8)sp;
+    sa1->Regs.rPC=saPhase[si].pc; sa1->Regs.rP=(Uint8)sp; sa1->Regs.rA.w=(Uint16)st.sa;
     sa1->uOpenBus=(Uint8)sb; sa1->uCpuCycleCount+=smachine;
     g_SNCPU_SA1BusEventCount=events; g_SNCPU_SA1BusFinalized=finalized;
     g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM]=romEnd;
@@ -1105,7 +1187,8 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     g_SNCPU_SA1BusConflictTicks+=(saClock-(Uint32)saNow-smachine*SNCPU_CYCLE_FAST)/SNCPU_CYCLE_FAST;
     result->endClock=endClock; result->masterTicks=ticksTotal;
     result->lastTicks=lastTicks; result->slices=slices; result->retired=smachine;
-    result->pollSlices=pollSlices; result->reads=reads; result->wordReads=wordReads;
+    result->pollSlices=pollSlices; result->reads=reads; result->iramReads=st.iramReads;
+    result->wordReads=wordReads;
     result->syncs=syncs;
     return TRUE;
 }
