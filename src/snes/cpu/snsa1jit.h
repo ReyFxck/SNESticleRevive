@@ -38,6 +38,7 @@ typedef struct {
 typedef struct {
     SJKey key;
     Uint16 visits,words;
+    Uint8 loop;
 #if SNCPU_SA1_NATIVE_VERIFY
     Uint16 ops, checks;
 #endif
@@ -93,7 +94,7 @@ void SNCPUSA1NativeInvalidate(void)
     memset(g_SNCPU_SA1NativeCooldown,0,sizeof(g_SNCPU_SA1NativeCooldown));
 #endif
     if (g_SAJit) for (Uint32 i=0;i<SJ_SLOTS;++i) {
-        g_SAJit[i].visits=g_SAJit[i].words=0;
+        g_SAJit[i].visits=g_SAJit[i].words=0;g_SAJit[i].loop=0;
 #if SNCPU_SA1_NATIVE_VERIFY
         g_SAJit[i].ops=g_SAJit[i].checks=0;
 #endif
@@ -477,11 +478,28 @@ static Uint16 SJCompile(const SNCpuT *cpu,SJSlot *slot,const SJKey *key)
     SJI(&e,0x23,SJ_PC,SJ_CPU,12);SJI(&e,0x24,SJ_BUS,SJ_CPU,52);
     if (!(key->freeRows&(1u<<SNCPU_SA1_BUS_ROM)))
         SJLi(&e,SJ_ROM,(Uint32)(uintptr_t)g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM]);
-    Uint32 ops=0;
+    const Uint32 bodyStart=e.n;
+    Uint32 ops=0, emittedPC=key->pc;
+    slot->loop=0;
     for (;ops<planned && e.n<SJ_WORDS-110u;) {
         const SJOp *o=&plan[ops];
-        SJEmitOp(&e,key,o,&addresses[ops]);++ops;
-        if (o->kind==SJ_BRANCH) break;
+        SJEmitOp(&e,key,o,&addresses[ops]);++ops;emittedPC+=o->len;
+        if (o->kind==SJ_BRANCH) {
+            /* A closed native back edge keeps guest registers live. The
+               branch itself has already paid its exact fetch/taken clocks;
+               no next iteration enters on a depleted original budget.
+               Only immutable ROM, direct RAM and fixed M/X/D modes are
+               admitted. Dynamic address guards remain inside every pass. */
+            const Uint32 target=(emittedPC&0xff0000u)|
+                ((emittedPC+(Int8)o->operand)&0xffffu);
+            if (target==key->pc) {
+                SJR(&e,0x2b,SJ_V0,SJ_CLOCK,SJ_END);
+                const Int32 rel=(Int32)bodyStart-(Int32)e.n-1;
+                SJI(&e,5,0,SJ_V0,rel);SJEmit(&e,0);
+                slot->loop=1;
+            }
+            break;
+        }
         SJR(&e,0x2b,SJ_V0,SJ_CLOCK,SJ_END);SJExitIf(&e,4,SJ_V0,0);
     }
     /* One- and two-op leaves rarely amortize EE entry/exit. Retain them
@@ -535,7 +553,7 @@ static Uint32 SJVerify(SNCpuT *cpu,SJSlot *slot,const SJKey *key)
     if (bw) memcpy((void *)key->bw,g_SJBeforeRAM+0x800,bw);
     g_SNCPU_SA1BusConflictTicks=conflicts;
     const Uint32 initial=cpu->uCpuCycleCount;
-    for (Uint32 i=0;i<slot->ops && cpu->Cycles>0;++i) {
+    for (Uint32 i=0;i<slot->ops && cpu->Cycles>0;) {
         const Uint32 pc=cpu->Regs.rPC;
         if ((pc>>SNCPU_BANK_SHIFT)!=(key->pc>>SNCPU_BANK_SHIFT)) break;
         Uint32 avail=SNCPU_BANK_SIZE-(pc&SNCPU_BANK_MASK);
@@ -551,7 +569,12 @@ static Uint32 SJVerify(SNCpuT *cpu,SJSlot *slot,const SJKey *key)
         SNCPUAddCycles(cpu,adjust);
         SNCPUExecute_ASM_SA1Dispatch(cpu);
         SNCPUAddCycles(cpu,-adjust);
-        if (op.kind==SJ_BRANCH || cpu->uSignal || cpu->nAbortCycles) break;
+        ++i;
+        if (cpu->uSignal || cpu->nAbortCycles) break;
+        if (op.kind==SJ_BRANCH) {
+            if (slot->loop && cpu->Regs.rPC==key->pc) i=0;
+            else break;
+        }
     }
     ++g_SJChecks;
     const Uint32 refConflict=g_SNCPU_SA1BusConflictTicks-conflicts;
@@ -629,7 +652,7 @@ Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu)
         const SJKey key={pc,db,dp,flags,config,freeRows,bank->pMem,
                          g_SNCPU_SA1IRAM,g_SNCPU_SA1BWRAM,
                          g_SNCPU_SA1BWRAMMask,g_SNCPU_SA1BWRAMProtectedBytes};
-        slot->key=key;slot->visits=1;slot->words=0;return 0;
+        slot->key=key;slot->visits=1;slot->words=0;slot->loop=0;return 0;
     }
     if (slot->words==0xffffu) {SJDefer(pc);return 0;}
     if (!slot->words) {
