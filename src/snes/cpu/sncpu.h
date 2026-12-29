@@ -259,6 +259,13 @@ typedef struct {
 } SNCPUSA1PairedResult;
 #if defined(__mips__)
 void SNCPUSA1TraceStats(Uint32 *attempts,Uint32 *hits,Uint32 *built,Uint32 *reads);
+/* Native SA-1 blocks are opt-in until their whole-path cost and correctness
+   beat the existing paired scheduler. Kirby gameplay on the PS2 ELF showed
+   real native hits, but the per-slice lookup and exit cost regressed core
+   time. Keep the validated paired/trace path as the default. */
+#ifndef SNCPU_SA1_NATIVE_JIT
+#define SNCPU_SA1_NATIVE_JIT 0
+#endif
 Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu);
 void SNCPUSA1NativeInvalidate(void);
 void SNCPUSA1NativeStats(Uint32 *calls,Uint32 *hits,Uint32 *blocks,Uint32 *retired);

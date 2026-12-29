@@ -1592,6 +1592,7 @@ Bool SNSA1::ExecuteCpuFast()
 		SNCPUSA1ExecuteWordPoll(&m_Cpu, &m_WordPollCache);
 #endif
 	}
+#if SNCPU_SA1_NATIVE_JIT
     if (m_Cpu.Cycles>0 && !m_State.DMARunning && !m_State.ArithmeticPending &&
         !m_State.NMIPending && !m_State.TimerMatch && !m_Cpu.uSignal) {
         /* Native leaves may exit on a mapping-ineligible instruction or
@@ -1600,6 +1601,7 @@ Bool SNSA1::ExecuteCpuFast()
         for (unsigned i=0;i<2 && m_Cpu.Cycles>0;++i)
             if (!SNCPUSA1ExecuteNative(&m_Cpu)) break;
     }
+#endif
 	if (m_Cpu.Cycles > 0) SNCPUExecute_ASM_SA1Dispatch(&m_Cpu);
 	/* Keep the I-RAM sidecar live between slices. The dedicated SA-1 R5900 entry selects
 	   those fast paths, so the host S-CPU cannot accidentally use them. The pointer/config is refreshed on every
