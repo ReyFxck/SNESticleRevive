@@ -108,7 +108,7 @@ void SA1ProbeReportFrame(Uint32 cycles)
 {
     probeFrameCycles+=cycles;
     if (++probeFrames%120u) return;
-    printf("[sa1-probe] frame=%u frame-cycles=%llu syncs=%u samples=%u step=%llu timer=%llu bus=%llu poll=%llu asm=%llu dma=%llu missed-pc=%u\n",
+    DLog("[sa1-probe] frame=%u frame-cycles=%llu syncs=%u samples=%u step=%llu timer=%llu bus=%llu poll=%llu asm=%llu dma=%llu missed-pc=%u\n",
         (unsigned)probeFrames,(unsigned long long)probeFrameCycles,
         (unsigned)probeSyncs,(unsigned)probeCost[ProbeTotal].calls,
         (unsigned long long)probeCost[ProbeTotal].cycles,(unsigned long long)probeCost[ProbeTimer].cycles,
@@ -120,7 +120,7 @@ void SA1ProbeReportFrame(Uint32 cycles)
         for (Uint32 i=1;i<1024;++i)
             if (probePC[i].cycles>top->cycles) top=&probePC[i];
         if (!top->calls) break;
-        printf("[sa1-probe-pc] frame=%u pc=%06X op=%02X host-pc=%06X sample-calls=%u cycles=%llu\n",
+        DLog("[sa1-probe-pc] frame=%u pc=%06X op=%02X host-pc=%06X sample-calls=%u cycles=%llu\n",
             (unsigned)probeFrames,(unsigned)top->pc,(unsigned)top->opcode,
             (unsigned)top->hostPC,(unsigned)top->calls,(unsigned long long)top->cycles);
         top->cycles=0;
