@@ -307,12 +307,13 @@ static void SNCPUSA1BusMark(Uint8 uType, Uint32 uFirst, Uint32 uLast, Bool bFast
 }
 
 #if defined(__mips__)
+#include "snsa1jit.h"
 static void SA1TraceRelease(void);
 #endif
 void SNCPUSA1BusSetHost(SNCpuT *pCpu)
 {
 #if defined(__mips__)
-    if (!pCpu) SA1TraceRelease();
+    if (!pCpu) { SA1TraceRelease(); SJRelease(); }
 #endif
 	// The only mixed S-CPU page is $2000-$3FFF (I-RAM at $3000-$37FF).
 	if (pCpu) {

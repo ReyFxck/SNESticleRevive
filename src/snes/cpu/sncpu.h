@@ -259,6 +259,9 @@ typedef struct {
 } SNCPUSA1PairedResult;
 #if defined(__mips__)
 void SNCPUSA1TraceStats(Uint32 *attempts,Uint32 *hits,Uint32 *built,Uint32 *reads);
+Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu);
+void SNCPUSA1NativeInvalidate(void);
+void SNCPUSA1NativeStats(Uint32 *calls,Uint32 *hits,Uint32 *blocks,Uint32 *retired);
 Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     const SNCPUSA1WordPollCache *cache, const SNCPUSA1HostPollPair *pairs,
     Uint32 count, Uint32 initialClock, Uint32 remainder, Uint32 lineLimit,

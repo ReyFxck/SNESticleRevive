@@ -5545,6 +5545,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
                   SNCPUSA1TraceStats(&attempts,&hits,&built,&reads);
                   DLog("[snes-sa1-trace] attempts=%u hits=%u built=%u replay-reads=%u",
                       (unsigned)attempts,(unsigned)hits,(unsigned)built,(unsigned)reads); }
+                { Uint32 calls,hits,blocks,retired;
+                  SNCPUSA1NativeStats(&calls,&hits,&blocks,&retired);
+                  DLog("[snes-sa1-native] attempts=%u hits=%u compiled=%u retired=%u",
+                      (unsigned)calls,(unsigned)hits,(unsigned)blocks,(unsigned)retired); }
 #endif
 				DLog("[snes-sa1-bus] conflict-ticks=%u dropped-events=%u",(unsigned)SNCPUSA1BusGetConflictTicks(),(unsigned)SNCPUSA1BusGetDroppedEvents());
 				DLog("[snes-sa1-wordwait] retired-ticks=%llu slices=%llu",

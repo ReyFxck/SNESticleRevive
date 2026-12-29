@@ -1317,6 +1317,7 @@ void SNSA1::MapRomGroup(Uint32 uWhich, Uint8 uMap)
 {
 #if defined(__mips__)
     m_WordPollCache.mapping=NULL;
+    SNCPUSA1NativeInvalidate();
 #endif
 	Uint32 uBank, uPage;
 	Uint32 uFullSegment;
@@ -1591,6 +1592,14 @@ Bool SNSA1::ExecuteCpuFast()
 		SNCPUSA1ExecuteWordPoll(&m_Cpu, &m_WordPollCache);
 #endif
 	}
+    if (m_Cpu.Cycles>0 && !m_State.DMARunning && !m_State.ArithmeticPending &&
+        !m_State.NMIPending && !m_State.TimerMatch && !m_Cpu.uSignal) {
+        /* Native leaves may exit on a mapping-ineligible instruction or
+           a budget boundary. Unsupported work returns to the exact ASM
+           interpreter, never to a guessed instruction implementation. */
+        for (unsigned i=0;i<2 && m_Cpu.Cycles>0;++i)
+            if (!SNCPUSA1ExecuteNative(&m_Cpu)) break;
+    }
 	if (m_Cpu.Cycles > 0) SNCPUExecute_ASM_SA1Dispatch(&m_Cpu);
 	/* Keep the I-RAM sidecar live between slices. The dedicated SA-1 R5900 entry selects
 	   those fast paths, so the host S-CPU cannot accidentally use them. The pointer/config is refreshed on every
