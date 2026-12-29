@@ -66,3 +66,14 @@ a real PS2 speedup. The reason for retaining the change is the EE-specific
 instruction-selection opportunity. Real PS2/PCSX2 timing remains unverified;
 the local lab lacks a PCSX2 executable and EE toolchain. The cartridge,
 BIOS and state are private and not part of this commit.
+
+## Native aligned load follow-up
+
+The EE event gate now explicitly emits one aligned word load, declaring both
+delay halfwords as memory dependencies. The portable gate still copies
+the object representation. The already aligned eight-byte pixel-cache
+rows also use the same GNU alias-load/store technique as the existing
+prefix reset on EE: row transfer, planar transpose input and span updates
+need no byte-wise memcpy expansion. The unaligned and portable paths are
+unchanged. This targets native instruction count; a new EE build and
+matched Star Fox scene are required before claiming a speedup.

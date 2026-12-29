@@ -502,9 +502,14 @@ void SNCPUSA1BusRebuildHistory(void)
    Flags and branch outcomes are evaluated only once against unchanged I-RAM.
    The original per-byte bus horizons still govern execution. */
 typedef struct {
-    Uint32 pc, value, flags;
-    Uint8 next, ticks, bus, data;
+    Uint32 pc;
+    Uint16 value;
+    Uint8 flags, next, ticks, bus, data;
+    /* Immutable host-phase schedule, computed at admission. Keep the
+       original 16-byte stride for the two small phase tables. */
+    Uint8 cost, fetchCost, events;
 } SA1PairedPhase;
+typedef char SA1PairedPhaseStride[(sizeof(SA1PairedPhase)==16) ? 1 : -1];
 
 static inline Int32 SA1PairedPhaseAt(const SA1PairedPhase *phase, Uint32 count, Uint32 pc)
 {
@@ -697,17 +702,15 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
     while (clock<limit) {
         const SA1PairedPhase *h=&hostPhase[hi];
         const SNCPUSA1HostPollPair *p=&pairs[(Uint32)hi>>1];
-        const Uint32 cost=h->data?
-            p->loadBytes*p->fetchSpeed+p->dataBytes*p->dataSpeed:
-            2u*p->fetchSpeed+(h->ticks==3?SNCPU_CYCLE_FAST:0);
-        const Uint32 needed=(p->romPrefix?1u:0u)+(h->data?p->dataBytes:0u);
+        const Uint32 cost=h->cost;
+        const Uint32 needed=h->events;
         if (cost>limit-clock || cost>lineLimit-clock ||
             needed>SNCPU_SA1_BUS_EVENT_MAX-events ||
             /* Conservative upper bound including final SA-1 instruction. */
             deadline+((clock+cost-endClock+tickRemainder)>>1)*SNCPU_CYCLE_FAST>SNCPU_SA1_BUS_UNIT_MAX-96u)
             break;
         if (h->data) {
-            clock+=p->loadBytes*p->fetchSpeed;
+            clock+=h->fetchCost;
             if (p->romPrefix) g_SNCPU_SA1BusEventInfo[events++]=
                 clock|p->romPrefix|((Uint32)p->loadBytes<<17);
             for (Uint32 byte=0; byte<p->dataBytes; ++byte) {
@@ -768,7 +771,7 @@ static inline __attribute__((always_inline)) void SA1PairedRunImpl(SA1PairedStat
             }
         } else {
             if (p->romPrefix) g_SNCPU_SA1BusEventInfo[events++]=
-                (clock+2u*p->fetchSpeed)|p->romPrefix|(2u<<17);
+                (clock+h->fetchCost)|p->romPrefix|(2u<<17);
             clock+=cost;
         }
         if (recordOps) {
@@ -906,6 +909,15 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
         const Uint32 dest=taken?p->target:br->pc+2;
         br->ticks=(Uint8)(2+(taken?1:0));
         br->next=dest==pairs[0].pc?0:(count==2&&dest==pairs[1].pc?2:0xff);
+        /* All operands have been validated above. The largest host
+           phase is four slow fetches plus two slow data bytes (48).
+           Branch event timestamps use fetchCost, not the taken penalty. */
+        load->fetchCost=(Uint8)(p->loadBytes*p->fetchSpeed);
+        load->cost=(Uint8)(load->fetchCost+p->dataBytes*p->dataSpeed);
+        load->events=(Uint8)((p->romPrefix?1u:0u)+p->dataBytes);
+        br->fetchCost=(Uint8)(2u*p->fetchSpeed);
+        br->cost=(Uint8)(br->fetchCost+(taken?SNCPU_CYCLE_FAST:0));
+        br->events=(Uint8)(p->romPrefix?1u:0u);
     }
     /* All three callers use a uniform instruction kind and accumulator
        width. For a future mixed plan keep executing its original schedule

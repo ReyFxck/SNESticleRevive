@@ -4,6 +4,7 @@
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
+#include <sys/types.h>
 #include <sys/stat.h>
 #include <sio.h>
 #include <stdint.h>
@@ -52,8 +53,13 @@ static unsigned int  _capture_total = 0;
 static int           _capture_enabled = 0;
 static int           _capture_menu_only = 0;
 static int           _capture_pending = 0;
+static int           _capture_was_menu = 0;
+static int           _capture_menu_draining = 0;
 static int           _capture_in_io = 0;
 static int           _capture_io_error = 0;
+static unsigned long _capture_physical_size = 0;
+/* HostFS holds an open stream. Real devices commit directory metadata
+   on close, so only hold a descriptor while writing a menu transaction. */
 static FILE         *_capture_fp = NULL;
 static char          _capture_boot_path[256] = "";
 static char          _capture_boot_dir[256] = "";
@@ -275,13 +281,40 @@ static void _DLogCaptureAppend(const char *data, unsigned int bytes)
         _capture_pending = 1;
 }
 
-/* The only streaming write path. It is never called from DLog(). */
+/* Do not rely on the IOP driver's O_APPEND implementation. Reopen the
+   existing exact file and seek to its end; never truncate or recreate it
+   after Start. The origin check also protects against storage remounts. */
+static FILE *_DLogOpenPhysicalTail(void)
+{
+    FILE *fp;
+    if (!_DLogVerifyExactOrigin())
+        return NULL;
+    fp = fopen(_capture_log_path, "r+b");
+    if (!fp)
+        return NULL;
+    if (setvbuf(fp, NULL, _IONBF, 0) != 0 || fseek(fp, 0, SEEK_END) != 0 ||
+        ftell(fp) != (long)_capture_physical_size)
+    {
+        fclose(fp);
+        /* The original file was replaced/truncated or its previous close
+           did not publish the expected length. Never append blindly. */
+        errno = EIO;
+        return NULL;
+    }
+    return fp;
+}
+
+/* The only streaming write path. It is never called from DLog().
+   On physical FAT/BDM drivers fflush() alone need not update the visible
+   file length. Closing each transaction publishes the directory entry. */
 static int _DLogFlushBuffered(int force)
 {
     unsigned int bytes;
-    size_t wrote;
+    size_t wrote = 0;
+    int error = 0;
+    FILE *fp;
 
-    if (!_capture_fp || _capture_in_io || !_capture_size)
+    if (!_capture_enabled || _capture_in_io || !_capture_size)
         return 0;
     if (!force && !_capture_pending)
         return 0;
@@ -292,11 +325,25 @@ static int _DLogFlushBuffered(int force)
     _capture_in_io = 1;
     BgmIOBegin();
 
-    wrote = fwrite(_capture_buf, 1, bytes, _capture_fp);
+    fp = _capture_menu_only ? _DLogOpenPhysicalTail() : _capture_fp;
+    if (!fp)
+        error = errno ? errno : EIO;
+    else
+    {
+        clearerr(fp);
+        wrote = fwrite(_capture_buf, 1, bytes, fp);
+        if (wrote != bytes || fflush(fp) != 0)
+            error = errno ? errno : EIO;
+        if (_capture_menu_only)
+        {
+            _capture_physical_size += (unsigned long)wrote;
+            if (fclose(fp) != 0)
+                error = errno ? errno : EIO;
+        }
+    }
 
-    /* Consume only the bytes that the filesystem accepted. If a device
-       disappears halfway through a block, StopAndSave can retry the tail
-       without duplicating the prefix that already reached disk. */
+    /* Retire only accepted bytes. A close/flush error is reported, not
+       retried from the beginning (the accepted prefix may already exist). */
     if (wrote > 0)
     {
         unsigned int remain = _capture_size - (unsigned int)wrote;
@@ -304,26 +351,15 @@ static int _DLogFlushBuffered(int force)
             memmove(_capture_buf, _capture_buf + wrote, remain);
         _capture_size = remain;
     }
-
-    if (wrote == bytes)
-    {
-        _capture_flushes++;
-        _capture_pending = _capture_size >= _DLogThreshold() ? 1 : 0;
-        /* setvbuf(_IONBF) makes fwrite the real transaction. fflush is still
-           used as an explicit commit point, but a flush error must not cause
-           us to replay an already-written block and duplicate log records. */
-        if (fflush(_capture_fp) != 0)
-            _capture_io_error = errno ? errno : EIO;
-    }
-    else
-    {
-        _capture_io_error = errno ? errno : EIO;
-        _capture_pending = _capture_size ? 1 : 0;
-    }
+    if (!error)
+        ++_capture_flushes;
+    if (error)
+        _capture_io_error = error;
+    _capture_pending = _capture_size >= _DLogThreshold() ? 1 : 0;
 
     BgmIOEnd();
     _capture_in_io = 0;
-    return wrote == bytes && !_capture_io_error ? 0 : -1;
+    return error ? -1 : 0;
 }
 #endif /* SNDBG_LOG */
 
@@ -419,6 +455,15 @@ int DLogCaptureIsEnabled(void)
 #endif
 }
 
+int DLogCaptureHasError(void)
+{
+#if SNDBG_LOG
+    return _capture_enabled && _capture_io_error != 0;
+#else
+    return 0;
+#endif
+}
+
 int DLogCaptureIsMenuBuffered(void)
 {
 #if SNDBG_LOG
@@ -469,46 +514,75 @@ int DLogCaptureStart(void)
 
     /* Never create directories and never try another device. The requested
        file is exactly <ELF directory>/emulog.txt. */
-    _capture_fp = fopen(_capture_log_path, "wb");
-    if (!_capture_fp)
-        return -4;
-
-    /* Avoid an extra libc stdio buffer on top of our explicit large-block
-       staging. Each pump's fwrite is therefore the storage transaction. */
-    (void)setvbuf(_capture_fp, NULL, _IONBF, 0);
-
     _capture_menu_only = !_DLogStartsWith(_capture_boot_dir, "host:");
     _capture_size = 0;
     _capture_dropped = 0;
     _capture_flushes = 0;
     _capture_total = 0;
     _capture_pending = 0;
-    _capture_in_io = 0;
+    _capture_was_menu = 1;
+    _capture_menu_draining = 0;
     _capture_io_error = 0;
-    _capture_enabled = 1;
+    _capture_physical_size = 0;
 
-    /* Write a header immediately, while the user enables capture in the
-       menu, so even an unsaved session records its origin and policy. */
     _capture_in_io = 1;
     BgmIOBegin();
-    if (fprintf(_capture_fp,
-                "[snes-file-log] streaming=%u block=%u staging=%u mode=%s path=%s\n",
-                (unsigned int)!_capture_menu_only,
-                _DLogThreshold(), (unsigned int)DLOG_STAGING_BYTES,
-                _capture_menu_only ? "menu-buffered" : "host-streaming",
-                _capture_log_path) < 0 ||
-        _DLogWriteIdentity(_capture_fp) < 0 ||
-        fflush(_capture_fp) != 0)
+    FILE *fp = fopen(_capture_log_path, "wb");
+    if (!fp)
     {
         BgmIOEnd();
         _capture_in_io = 0;
-        fclose(_capture_fp);
-        _capture_fp = NULL;
-        _capture_enabled = 0;
-        return -5;
+        return -4;
     }
+
+    /* Publish the header before returning success. On real storage the
+       close, not the libc flush alone, makes the TXT length visible. */
+    int failed = setvbuf(fp, NULL, _IONBF, 0) != 0;
+    int headerBytes = 0, identityBytes = 0;
+    if (!failed)
+    {
+        headerBytes = fprintf(fp,
+                    "[snes-file-log] streaming=%u block=%u staging=%u mode=%s path=%s\n",
+                    (unsigned int)!_capture_menu_only,
+                    _DLogThreshold(), (unsigned int)DLOG_STAGING_BYTES,
+                    _capture_menu_only ? "menu-buffered" : "host-streaming",
+                    _capture_log_path);
+        if (headerBytes > 0)
+            identityBytes = _DLogWriteIdentity(fp);
+        failed = headerBytes <= 0 || identityBytes <= 0 || fflush(fp) != 0;
+    }
+    if (_capture_menu_only || failed)
+    {
+        if (fclose(fp) != 0) failed = 1;
+        fp = NULL;
+    }
+    /* Verify that the new physical file is actually readable and nonempty
+       after close. A zero-length file must never be announced as success. */
+    if (_capture_menu_only && !failed)
+    {
+        struct stat st;
+        _capture_physical_size = (unsigned long)(headerBytes + identityBytes);
+        if (stat(_capture_log_path, &st) != 0 ||
+            st.st_size != (off_t)_capture_physical_size)
+            failed = 1;
+        if (!failed)
+        {
+            FILE *check = fopen(_capture_log_path, "rb");
+            if (!check) failed = 1;
+            else
+            {
+                if (fgetc(check) != '[') failed = 1;
+                if (fclose(check) != 0) failed = 1;
+            }
+        }
+    }
+    _capture_fp = fp;
     BgmIOEnd();
     _capture_in_io = 0;
+    if (failed)
+        return -5;
+
+    _capture_enabled = 1;
 
     DLog("[snes-file-log] capture started path=%s block=%u mode=%s",
          _capture_log_path, _DLogThreshold(),
@@ -523,13 +597,30 @@ int DLogCaptureStart(void)
 void DLogCapturePump(int menuActive)
 {
 #if SNDBG_LOG
-    if (!_capture_enabled || _capture_io_error || !_capture_pending)
+    if (!_capture_enabled || _capture_io_error)
         return;
     /* A blocking IOP filesystem call must never be initiated by the
-       gameplay frame loop on physical storage (USB/MX4SIO/MMCE/HDD). */
-    if (_capture_menu_only && !menuActive)
-        return;
-    (void)_DLogFlushBuffered(0);
+       gameplay frame loop on physical storage (USB/MX4SIO/MMCE/HDD).
+       On returning to the menu, drain even the final short block. Avoid
+       writing every small menu-only record as its own storage operation. */
+    if (_capture_menu_only)
+    {
+        if (!menuActive)
+        {
+            _capture_was_menu = 0;
+            _capture_menu_draining = 0;
+            return;
+        }
+        if (!_capture_was_menu || _capture_pending)
+            _capture_menu_draining = 1;
+        _capture_was_menu = 1;
+        if (_capture_menu_draining && _capture_size)
+            (void)_DLogFlushBuffered(1);
+        if (!_capture_size)
+            _capture_menu_draining = 0;
+    }
+    else if (_capture_pending)
+        (void)_DLogFlushBuffered(0);
 #else
     (void)menuActive;
 #endif
@@ -552,9 +643,12 @@ int DLogCaptureStopAndSave(char *outPath, int outPathBytes)
              _capture_total, _capture_dropped, _capture_flushes);
     }
 
-    /* Retry once even after an earlier streaming error, then close. */
+    /* Retry the retained tail, but preserve an earlier uncertain write/
+       close result so the UI never incorrectly claims a successful save. */
+    if (_capture_io_error)
+        result = -5;
     _capture_io_error = 0;
-    while (_capture_fp && _capture_size)
+    while (_capture_enabled && _capture_size)
     {
         const unsigned int before = _capture_size;
         if (_DLogFlushBuffered(1) < 0 || _capture_size >= before)
@@ -567,21 +661,32 @@ int DLogCaptureStopAndSave(char *outPath, int outPathBytes)
     _capture_enabled = 0;
     _capture_pending = 0;
 
-    if (_capture_fp)
+    _capture_in_io = 1;
+    BgmIOBegin();
+    FILE *fp = _capture_menu_only ? _DLogOpenPhysicalTail() : _capture_fp;
+    if (!fp)
+        result = -6;
+    else
     {
-        _capture_in_io = 1;
-        BgmIOBegin();
-        fprintf(_capture_fp,
-                "[snes-file-log] end bytes=%u dropped=%u flushes=%u result=%d\n",
-                _capture_total, _capture_dropped, _capture_flushes, result);
-        if (fflush(_capture_fp) != 0)
+        const int footerBytes = fprintf(fp,
+                    "[snes-file-log] end bytes=%u dropped=%u flushes=%u result=%d\n",
+                    _capture_total, _capture_dropped, _capture_flushes, result);
+        if (footerBytes <= 0 || fflush(fp) != 0)
             result = -6;
-        if (fclose(_capture_fp) != 0)
+        if (fclose(fp) != 0)
             result = -7;
-        BgmIOEnd();
-        _capture_in_io = 0;
-        _capture_fp = NULL;
+        if (_capture_menu_only && footerBytes > 0)
+        {
+            struct stat st;
+            _capture_physical_size += (unsigned long)footerBytes;
+            if (stat(_capture_log_path, &st) != 0 ||
+                st.st_size != (off_t)_capture_physical_size)
+                result = -7;
+        }
     }
+    _capture_fp = NULL;
+    BgmIOEnd();
+    _capture_in_io = 0;
 
     if (outPath && outPathBytes > 0)
         snprintf(outPath, (size_t)outPathBytes, "%s", _capture_log_path);

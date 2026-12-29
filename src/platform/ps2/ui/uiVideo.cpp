@@ -759,6 +759,7 @@ void CVideoScreen::Draw()
     if (DLogCaptureDestinationIsAllowed())
         _VideoRow(VIDEO_VIEW_TOP + _VideoItemY[18] - scroll, 18, m_iSelect,
                   I18nTranslate("Diagnostic File Logging"),
+                  DLogCaptureHasError() ? I18nTranslate("Write error") :
                   DLogCaptureIsEnabled() ? I18nGetText(I18N_ON) : I18nGetText(I18N_OFF));
     else
         _VideoRowDisabled(VIDEO_VIEW_TOP + _VideoItemY[18] - scroll,
@@ -985,7 +986,7 @@ void CVideoScreen::Input(Uint32 buttons, Uint32 trigger)
                     MainLoopInfoPrintf(60 * 4,
                                        "Diagnostic logging ON\n%s\n%s",
                                        logPath, DLogCaptureIsMenuBuffered()
-                                           ? "RAM capture; return to menu to save"
+                                           ? "Header saved; return to menu to save"
                                            : "64 KB buffered writes");
                 else
                     MainLoopModalPrintf(60 * 5,

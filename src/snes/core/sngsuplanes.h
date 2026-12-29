@@ -11,8 +11,19 @@ template<bool aligned> _INLINE Uint64 SNGSUPackPixelPlanesImpl(const Uint8 *colo
 {
     Uint64 bits;
 #if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    if (aligned) colors = (const Uint8 *)__builtin_assume_aligned(colors, 8);
-    __builtin_memcpy(&bits, colors, sizeof(bits));
+#if defined(__mips__) && CODE_PLATFORM == CODE_PS2
+    if (aligned) {
+        // The two pixel-cache rows are explicitly eight-byte aligned.
+        // Use the same GNU alias type as the GSU prefix reset, avoiding
+        // byte-wise memcpy expansion by the EE compiler.
+        typedef Uint64 __attribute__((may_alias)) AlignedRow;
+        bits = *reinterpret_cast<const AlignedRow *>(colors);
+    } else
+#endif
+    {
+        if (aligned) colors = (const Uint8 *)__builtin_assume_aligned(colors, 8);
+        __builtin_memcpy(&bits, colors, sizeof(bits));
+    }
 #else
     bits = 0;
     for (unsigned i = 0; i < 8; ++i) bits |= (Uint64)colors[i] << (8 * i);
@@ -51,14 +62,24 @@ _INLINE void SNGSUFillAlignedPixelSpan(Uint8 *row, unsigned start, unsigned coun
     if (!count) return;
     row = (Uint8 *)__builtin_assume_aligned(row, 8);
     Uint64 bits;
+#if defined(__mips__) && CODE_PLATFORM == CODE_PS2
+    typedef Uint64 __attribute__((may_alias)) AlignedRow;
+    AlignedRow *nativeRow = reinterpret_cast<AlignedRow *>(row);
+    bits = *nativeRow;
+#else
     __builtin_memcpy(&bits, row, 8);
+#endif
     const Uint32 pair = (Uint32)even | ((Uint32)odd << 8);
     const Uint32 pattern32 = pair | (pair << 16);
     const Uint64 pattern = (Uint64)pattern32 | ((Uint64)pattern32 << 32);
     const Uint64 mask = count == 8 ? ~(Uint64)0 :
         ((((Uint64)1 << (count * 8)) - 1) << (start * 8));
     bits = (bits & ~mask) | (pattern & mask);
+#if defined(__mips__) && CODE_PLATFORM == CODE_PS2
+    *nativeRow = bits;
+#else
     __builtin_memcpy(row, &bits, 8);
+#endif
 #else
     for (unsigned i = start; i < start + count; ++i)
         row[i] = (i & 1) ? odd : even;

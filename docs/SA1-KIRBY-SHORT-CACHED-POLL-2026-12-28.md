@@ -139,3 +139,17 @@ Green Greens stage. Baseline first 480 frames: 51.860 ms/frame core
 mean, 15.26 FPS observed guest cadence. Subsequent test results are
 reported separately. No private game data, BIOS, or checkpoint is
 committed.
+
+## Native paired schedule dispatch follow-up
+
+The paired S-CPU/SA-1 scheduler precomputes the exact cost, fetch horizon
+and event count of each admitted host phase once. The read-only inner
+loop no longer repeats load/branch cost calculations on each retirement.
+The 16-byte phase stride is retained; the packed values and flags fit
+their architectural widths. The trace-cache key, per-byte bus events,
+IRQ guards and original fallback remain unchanged. The separate native
+SA-1 block compiler remains opt-in after its gameplay regression.
+
+This is a native performance candidate, not a measured FPS result.
+Evaluate the same Kirby gameplay checkpoint with a native EE ELF before
+ascribing any improvement.

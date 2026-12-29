@@ -35,12 +35,16 @@ copies complete diagnostic lines into the existing 512 KiB EE-RAM staging
 buffer. Physical storage (USB, MX4SIO, HDD, MMCE) and HostFS use different
 flush policies:
 
-- **Physical storage:** no automatic filesystem write during gameplay.
-  After the menu is displayed, each pump may write one block of at most
-  16 KiB. Switching the option Off or a normal exit drains the remainder
-  in bounded chunks and closes the file. While physical capture is active,
-  duplicate synchronous EE-SIO output is disabled; the file holds the
-  full retained records.
+- **Physical storage:** the header is written, closed and checked for
+  readability before reporting success. No automatic filesystem write
+  during gameplay. Upon returning to the menu, each pump writes at most
+  16 KiB, including the final short block. Each physical transaction
+  reopens the same verified file, seeks to its end, writes, and closes
+  it so FAT/BDM directory metadata can be committed. Switching the option
+  Off or a normal exit drains the remainder and writes the footer. The
+  menu reports a write error instead of silently claiming success. While
+  physical capture is active, duplicate synchronous EE-SIO output is
+  disabled.
 - **HostFS:** preserves 64 KiB threshold streaming, including during
   gameplay, and simultaneous EE-SIO output for the PCSX2/Android lab.
 
@@ -59,11 +63,10 @@ periodically on long captures, and turn capture Off to write the final
 partial block. A faulty device may still stall an explicit save or
 menu flush; no filesystem operation can be guaranteed to complete.
 
-Host regression `bash tools/diagtest/test_capture.sh`: exercises the
-actual logging code against controlled storage and SIO sinks, including
-1,200 simulated gameplay iterations beyond 64 KiB (zero writes), 16 KiB
-menu writes, partial-write recovery, buffer overflow, strict origin,
-HostFS streaming and diagnostics-disabled builds.
+The old standalone host diagnostic fixture was retired when the
+repository tools directory was removed. This correction requires a physical
+PS2 check (start capture, verify a nonempty header, play, return to menu,
+turn capture off); HostFS does not reproduce FAT/BDM close semantics.
 
 ## Usage
 
@@ -81,7 +84,7 @@ Off to resume the serial mirror.
 
 ## Capture identity (1.1.2 Preview)
 
-A [snes-log-identity] line is written and flushed with the file header,
+A [snes-log-identity] line is written with the file header,
 even before the first gameplay window. It includes version, full source
 commit, CI variant/run/attempt, diagnostic level, target, boot namespace,
 BIOS ROMVER version (not a unique console ID), and read-only EE PRId.

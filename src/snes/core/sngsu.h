@@ -475,14 +475,16 @@ private:
         static_assert(offsetof(SNGSU, m_RamDelay) == offsetof(SNGSU, m_RomDelay) + 2,
                       "noncontiguous bus delays");
         Uint32 delays;
-        // Copy the object representation, not a type-punned Int16 pointer.
+#if defined(__mips__) && CODE_PLATFORM == CODE_PS2 && defined(__GNUC__)
+        // GCC's R5900 backend can expand even an assume-aligned memcpy
+        // into byte copies through a stack temporary. The aligned EE
+        // word includes both halfwords; describe both as memory inputs
+        // so the compiler observes either counter's latest value.
+        __asm__("lw %0, %1" : "=r"(delays) :
+                "m"(m_RomDelay), "m"(m_RamDelay));
+#else
         const Uint8 *bytes = reinterpret_cast<const Uint8 *>(this) +
                              offsetof(SNGSU, m_RomDelay);
-#if defined(__GNUC__)
-        // GCC's R5900 backend otherwise lowers the byte-pointer memcpy to
-        // four lbu/sb pairs, even with the member alignment assertion.
-        __builtin_memcpy(&delays, __builtin_assume_aligned(bytes, 4), sizeof(delays));
-#else
         memcpy(&delays, bytes, sizeof(delays));
 #endif
         return delays != 0;

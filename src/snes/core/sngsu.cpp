@@ -1532,7 +1532,11 @@ void SNGSU::PixMovePrimaryToSecondary()
 {
     // O hardware espera o secundario terminar antes de reutiliza-lo.
     if (m_PixFlags[1]) PixFlush(1);
-#if defined(__GNUC__)
+#if defined(__mips__) && CODE_PLATFORM == CODE_PS2 && defined(__GNUC__)
+    typedef Uint64 __attribute__((may_alias)) PixelRow;
+    *reinterpret_cast<PixelRow *>(m_PixColor[1]) =
+        *reinterpret_cast<const PixelRow *>(m_PixColor[0]);
+#elif defined(__GNUC__)
     __builtin_memcpy(__builtin_assume_aligned(m_PixColor[1], 8),
                      __builtin_assume_aligned(m_PixColor[0], 8), 8);
 #else

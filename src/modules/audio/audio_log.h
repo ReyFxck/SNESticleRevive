@@ -27,14 +27,15 @@ void DLogCaptureSetBootPath(const char *bootPath, const char *bootDir);
 int          DLogCaptureDestinationIsAllowed(void);
 int          DLogCaptureGetPath(char *outPath, int outPathBytes);
 int          DLogCaptureIsEnabled(void);
+int          DLogCaptureHasError(void);
 int          DLogCaptureIsMenuBuffered(void);
 unsigned int DLogCaptureBytes(void);
 unsigned int DLogCaptureDroppedBytes(void);
 unsigned int DLogCaptureFlushCount(void);
 
-/* Start truncates/opens <ELF-dir>/emulog.txt. Pump performs at most one
- * block write; physical storage requires menuActive. Stop writes all
- * remaining chunks and closes the file (explicit menu action or exit).
+/* Start creates <ELF-dir>/emulog.txt and commits its header. Pump performs
+ * at most one block write; physical storage requires menuActive and closes
+ * each write including a short tail. Stop drains and writes the footer.
  */
 int          DLogCaptureStart(void);
 void         DLogCapturePump(int menuActive);
