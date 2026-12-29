@@ -1606,7 +1606,8 @@ Bool SNSA1::ExecuteCpuFast()
            a budget boundary. Unsupported work returns to the exact ASM
            interpreter, never to a guessed instruction implementation. */
         for (unsigned i=0;i<2 && m_Cpu.Cycles>=nativeMinimum;++i)
-            if (!SNCPUSA1ExecuteNative(&m_Cpu)) break;
+            if (!SNCPUSA1NativeShouldProbe(&m_Cpu) ||
+                !SNCPUSA1ExecuteNative(&m_Cpu)) break;
     }
 #endif
 	if (m_Cpu.Cycles > 0) SNCPUExecute_ASM_SA1Dispatch(&m_Cpu);
@@ -2053,4 +2054,5 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 	}
 	RunScheduled(uTicks, nBusClock, pBusCycles);
 }
+
 

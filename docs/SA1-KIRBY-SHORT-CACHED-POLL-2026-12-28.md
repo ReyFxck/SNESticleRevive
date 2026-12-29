@@ -206,3 +206,59 @@ Native CI runs: 52542005372 (original/verify) and 52542754751 (longer
 slices/verify). No change to emulated timing, frameskip, DSP-4 or Super FX.
 Next work should target the lookup/admission overhead and longer verified
 blocks, rather than adding opcodes or promoting the JIT solely on coverage.
+
+
+### Native JIT leaf coverage and negative admission — 2026-12-29 (follow-up)
+
+Only real Kirby Super Star native ELF replays were used for this round.
+No standalone synthetic test suite was restored. Seven matching
+120-source-frame neutral opening windows (120–840), strict PCSX2 configuration:
+
+| Diag1 configuration | Mean core ms/frame | Mean guest cadence | Native attempts | Native hits | Native guest machine cycles |
+|---|---:|---:|---:|---:|---:|
+| Default interpreter | 43.031 | 19.838 | 0 | 0 | 0 |
+| Previous opt-in JIT | 44.833 | 19.531 | 1,194,978 | 148,324 | 2,015,393 |
+| Compact cache, binary ADC/SBC, immutable ROM reads | 44.162 | 19.648 | 1,180,156 | 145,150 | 2,095,502 |
+| Bounded negative hints | 43.553 | 19.755 | 391,232 | 136,587 | 1,938,162 |
+| Wider leaves and register liveness | 43.497 | 19.755 | 390,963 | 147,241 | 2,062,539 |
+
+The last version is 2.98% lower core time than the previous opt-in JIT,
+and reductions in unsuccessful lookups bring it within 1.09% of the
+interpreter time; it still does not beat the interpreter. No guest
+clocks were relaxed. The two CPU state reports, SA-1 bus/clock counters,
+pixel and video reports matched all seven sampled reference windows.
+The real-game verifier reported zero differences in 2,479 sampled
+leaves with compact-cache expansion and another 1,857 with wider
+leaves. These are real-workload samples, not exhaustive ISA coverage.
+
+Implementation:
+- Densely packed cache metadata, separate aligned executable arena,
+  early collision rejection, and a 64-visit negative-PC cooldown.
+  A stale negative hint can only select the existing interpreter.
+- Binary ADC/SBC with carry/overflow, immutable ROM reads, additional
+  direct-page indexed, absolute indexed, and 24-bit long addressing,
+  STZ, accumulator shift/rotate, and guarded indexed I-RAM/BW-RAM.
+  Decimal, cross-mapping, protected and unsupported operations fall
+  back to the original R5900 interpreter.
+- Up to ten instructions per leaf, a bounded 512-word slot, and
+  register liveness avoids materializing unused guest registers.
+- An independent native-back-edge branch (`76f1e4e`, CI 52552429520)
+  also matches the opening samples, but identical retired machine
+  counts and essentially identical time (43.492 ms/frame) do not
+  demonstrate useful loop coverage in this particular workload.
+  Its unproven additional path is not promoted to main.
+
+A separate private Green Greens/tutorial checkpoint was used to
+exercise normal input. On the neutral replay of that checkpoint,
+sampled states after load diverged (wall-time input/load scheduling),
+so the observed 32.184 vs 32.420 ms/frame and 29.846 vs 29.564 FPS
+measurements for the interpreter versus negative hints are indicative,
+not a matched performance claim.
+
+The standalone JIT remains opt-in. The paired S-CPU/SA-1 scheduler
+still does most of the work in polling-heavy scenes; native leaves
+alone do not remove the paired bus cost. The next measured target is
+admission/replay of those paired schedules, not a claim of 60 FPS.
+CI runs 52548790476, 52549978975 and 52551599207 built both opt-in
+native diagnostic variants successfully. No BIOS, cartridge, save,
+screenshots or private logs are committed.
