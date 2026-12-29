@@ -27,24 +27,10 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - variant: release
-            elf: SNESticle.elf
-          - variant: diag1
-            elf: SNESticle-diag1.elf
-          # Native 512-dot presentation experiment; Release keeps the compatible carrier.
-          - variant: diag1-hires
-            elf: SNESticle-diag1-hires.elf
-          - variant: diag2
-            elf: SNESticle-diag2.elf
-          # Separate native A/B artifact; never silently changes Release.
-          - variant: diag1-jit-cache
-            elf: SNESticle-diag1-jit-cache.elf
-          - variant: diag1-jit-rom-region
-            elf: SNESticle-diag1-jit-rom-region.elf
-          - variant: diag1-gsu-texture-ref
-            elf: SNESticle-diag1-gsu-texture-ref.elf
-          - variant: diag1-gsu-local-pc
-            elf: SNESticle-diag1-gsu-local-pc.elf
+          - variant: diag1-sa1-verify
+            elf: SNESticle-diag1-sa1-verify.elf
+          - variant: diag1-sa1-jit
+            elf: SNESticle-diag1-sa1-jit.elf
     # Each variant has an independent, content-validated incremental cache.
     timeout-minutes: 90
     steps:

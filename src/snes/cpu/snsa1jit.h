@@ -11,6 +11,13 @@
 #include <kernel.h>
 #include <stdint.h>
 #include <malloc.h>
+#include <stddef.h>
+#ifndef SNCPU_SA1_NATIVE_VERIFY
+#define SNCPU_SA1_NATIVE_VERIFY 0
+#endif
+#if SNCPU_SA1_NATIVE_VERIFY
+extern void DLog(const char *fmt, ...);
+#endif
 
 #define SJ_SLOTS 128u
 #define SJ_WORDS 384u
@@ -31,6 +38,9 @@ typedef struct {
 typedef struct {
     SJKey key;
     Uint16 visits,words;
+#if SNCPU_SA1_NATIVE_VERIFY
+    Uint16 ops, checks;
+#endif
     /* Code is kept in writable EE RAM and synchronized before execution. */
     Uint32 code[SJ_WORDS] __attribute__((aligned(64)));
 } SJSlot;
@@ -49,6 +59,12 @@ typedef struct {
 static SJSlot *g_SAJit;
 static Bool g_SAJitNoMemory;
 static Uint32 g_SAJitCalls,g_SAJitHits,g_SAJitBlocks,g_SAJitRetired;
+#if SNCPU_SA1_NATIVE_VERIFY
+/* Differential check uses private scratch only, and always commits the
+   assembly reference result. No game bytes or memory dumps are logged. */
+static Uint8 g_SJBeforeRAM[0x40000+0x800],g_SJNativeRAM[0x40000+0x800];
+static Uint32 g_SJChecks,g_SJMismatches,g_SJReport;
+#endif
 
 static void SJRelease(void)
 {
@@ -57,12 +73,21 @@ static void SJRelease(void)
 }
 void SNCPUSA1NativeInvalidate(void)
 {
-    if (g_SAJit) for (Uint32 i=0;i<SJ_SLOTS;++i) g_SAJit[i].visits=g_SAJit[i].words=0;
+    if (g_SAJit) for (Uint32 i=0;i<SJ_SLOTS;++i) {
+        g_SAJit[i].visits=g_SAJit[i].words=0;
+#if SNCPU_SA1_NATIVE_VERIFY
+        g_SAJit[i].ops=g_SAJit[i].checks=0;
+#endif
+    }
 }
 void SNCPUSA1NativeStats(Uint32 *calls,Uint32 *hits,Uint32 *blocks,Uint32 *retired)
 {
     *calls=g_SAJitCalls;*hits=g_SAJitHits;*blocks=g_SAJitBlocks;*retired=g_SAJitRetired;
     g_SAJitCalls=g_SAJitHits=g_SAJitBlocks=g_SAJitRetired=0;
+#if SNCPU_SA1_NATIVE_VERIFY
+    DLog("[snes-sa1-jit-verify] checked=%u mismatch=%u cumulative=%u",g_SJChecks,g_SJMismatches,g_SJReport);
+    g_SJChecks=g_SJMismatches=0;
+#endif
 }
 static inline void SJEmit(SJEmitter *e,Uint32 word)
 {
@@ -328,9 +353,84 @@ static Uint16 SJCompile(SJSlot *slot,const SJKey *key)
     SJI(&e,0x23,SJ_V0,SJ_CPU,56);SJR(&e,0x21,SJ_V0,SJ_V0,SJ_MC);SJI(&e,0x2b,SJ_V0,SJ_CPU,56);
     SJMove(&e,SJ_V0,SJ_CONFLICT);SJR(&e,8,0,SJ_RA,0);SJEmit(&e,0);
     if (e.failed) return 0;
+#if SNCPU_SA1_NATIVE_VERIFY
+    slot->ops=(Uint16)ops;
+    slot->checks=0;
+#endif
     SyncDCache(slot->code,slot->code+e.n);FlushCache(2);
     return (Uint16)e.n;
 }
+
+#if SNCPU_SA1_NATIVE_VERIFY
+typedef Uint32 (*SJVerifyFunc)(SNCpuT *);
+static Uint32 SJVerify(SNCpuT *cpu,SJSlot *slot,const SJKey *key)
+{
+    /* Only sample compiled leaves; the original interpreter takes all
+       unsampled slices. Limit memory copies to native RAM configurations. */
+    if (slot->checks>=16 || !key->iram) return 0;
+    if (key->bw && key->bwMask>0x3ffffu) return 0;
+    ++slot->checks;
+    const Uint32 bw=key->bw?key->bwMask+1u:0;
+    const Uint32 head=offsetof(SNCpuT,Bank);
+    Uint8 before[offsetof(SNCpuT,Bank)],native[offsetof(SNCpuT,Bank)];
+    memcpy(before,cpu,head);
+    memcpy(g_SJBeforeRAM,key->iram,0x800);
+    if (bw) memcpy(g_SJBeforeRAM+0x800,key->bw,bw);
+    const Uint32 conflicts=g_SNCPU_SA1BusConflictTicks;
+    const Uint32 jitConflict=((SJVerifyFunc)(void *)slot->code)(cpu)/SNCPU_CYCLE_FAST;
+    memcpy(native,cpu,head);
+    memcpy(g_SJNativeRAM,key->iram,0x800);
+    if (bw) memcpy(g_SJNativeRAM+0x800,key->bw,bw);
+    memcpy(cpu,before,head);
+    memcpy((void *)key->iram,g_SJBeforeRAM,0x800);
+    if (bw) memcpy((void *)key->bw,g_SJBeforeRAM+0x800,bw);
+    g_SNCPU_SA1BusConflictTicks=conflicts;
+    const Uint32 initial=cpu->uCpuCycleCount;
+    for (Uint32 i=0;i<slot->ops && cpu->Cycles>0;++i) {
+        const Uint32 pc=cpu->Regs.rPC;
+        if ((pc>>SNCPU_BANK_SHIFT)!=(key->pc>>SNCPU_BANK_SHIFT)) break;
+        Uint32 avail=SNCPU_BANK_SIZE-(pc&SNCPU_BANK_MASK);
+        if (avail>0x10000u-(pc&0xffffu)) avail=0x10000u-(pc&0xffffu);
+        SJOp op; SJAddress addr;
+        if (!SJDecode(&op,key->mapping+pc,avail,key)||!SJResolve(&op,key,&addr)) break;
+        if (addr.indexReg) {
+            const Uint32 index=addr.indexReg==SJ_X?cpu->Regs.rX.w:cpu->Regs.rY.w;
+            if (addr.lower+index>=addr.upper) break;
+        }
+        /* Force a single opcode while retaining the exact start clock. */
+        const Int32 adjust=1-cpu->Cycles;
+        SNCPUAddCycles(cpu,adjust);
+        SNCPUExecute_ASM_SA1Dispatch(cpu);
+        SNCPUAddCycles(cpu,-adjust);
+        if (op.kind==SJ_BRANCH || cpu->uSignal || cpu->nAbortCycles) break;
+    }
+    ++g_SJChecks;
+    const Uint32 refConflict=g_SNCPU_SA1BusConflictTicks-conflicts;
+    if (memcmp(native,cpu,head) || jitConflict!=refConflict ||
+        memcmp(g_SJNativeRAM,key->iram,0x800) ||
+        (bw && memcmp(g_SJNativeRAM+0x800,key->bw,bw))) {
+        ++g_SJMismatches;
+        if (++g_SJReport<=24) {
+            SNCpuRegsT nr;
+            Int32 jitCycles;
+            Uint32 jitMachine;
+            memcpy(&nr,native,sizeof(nr));
+            memcpy(&jitCycles,native+offsetof(SNCpuT,Cycles),sizeof(jitCycles));
+            memcpy(&jitMachine,native+offsetof(SNCpuT,uCpuCycleCount),sizeof(jitMachine));
+            DLog("[snes-sa1-jit-diverge] pc=%06X ops=%u mode=%02X native/ref pc=%06X/%06X p=%02X/%02X a=%04X/%04X x=%04X/%04X y=%04X/%04X cyc=%d/%d machine=%u/%u bus=%02X/%02X conflict=%u/%u ram=%u/%u",
+                 key->pc,slot->ops,key->flags,nr.rPC,cpu->Regs.rPC,nr.rP,cpu->Regs.rP,
+                 nr.rA.w,cpu->Regs.rA.w,nr.rX.w,cpu->Regs.rX.w,nr.rY.w,cpu->Regs.rY.w,
+                 jitCycles,cpu->Cycles,jitMachine,cpu->uCpuCycleCount,
+                 native[offsetof(SNCpuT,uOpenBus)],cpu->uOpenBus,jitConflict,refConflict,
+                 memcmp(g_SJNativeRAM,key->iram,0x800)!=0,
+                 bw && memcmp(g_SJNativeRAM+0x800,key->bw,bw)!=0);
+        }
+        slot->words=0xffffu;
+    }
+    return cpu->uCpuCycleCount-initial;
+}
+#endif
+
 Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu)
 {
     /* Very short slices are precisely where native register setup costs
@@ -375,6 +475,9 @@ Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu)
         if (!slot->words) {slot->words=0xffffu;return 0;}
         ++g_SAJitBlocks;
     }
+#if SNCPU_SA1_NATIVE_VERIFY
+    return SJVerify(cpu,slot,&key);
+#else
     typedef Uint32 (*SJFunc)(SNCpuT *);
     const Uint32 before=cpu->uCpuCycleCount;
     const Uint32 conflict=((SJFunc)(void *)slot->code)(cpu);
@@ -382,5 +485,7 @@ Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu)
     g_SNCPU_SA1BusConflictTicks+=conflict/SNCPU_CYCLE_FAST;
     if (retired) {++g_SAJitHits;g_SAJitRetired+=retired;}
     return retired;
+#endif
 }
 #endif
+
