@@ -156,8 +156,11 @@ Nesse modo, o runner copia o cartão e corrige o tamanho na metadata.
 --capture-periodic --snapshot-every 3
 ```
 
-Por padrão, L2/Cross dispara a carga do slot 1 após dois segundos;
-`--events 2:l:0.5 ...` permite acrescentar movimentos do personagem.
+Por padrão, L2 + Circle dispara a carga do slot 1 seis segundos após
+selecionar o ROM. O runner mantém os dois botões independentes no PCSX2
+(`1` e `l`), enviando ambos juntos; L2 + Cross salva, não carrega.
+`--events 6:1+l:0.5 ...` permite acrescentar movimentos do personagem.
+Em máquinas lentas, ajuste o instante e confirme a mensagem de carga.
 O CRC32 e tamanho do ROM precisam coincidir com o cabeçalho do state.
 Cabeçalhos de copier de 512 bytes são desconsiderados na identidade; use
 uma imagem linear caso a ROM precise de desentrelaçamento.

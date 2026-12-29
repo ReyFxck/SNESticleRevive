@@ -24,7 +24,7 @@ ASSETS = Path(__file__).with_name("pcsx2-lab")
 VARIANTS = {"release": "SNESticle.elf", "diag1": "SNESticle-diag1.elf",
             "diag2": "SNESticle-diag2.elf"}
 CLOCK_HZ = 294912000
-PAD_KEYS = {"l", "k", "j", "i", "Return", "BackSpace", "Up", "Down", "Left", "Right", "q", "e", "1", "3"}
+PAD_KEYS = {"l", "k", "j", "i", "Return", "BackSpace", "Up", "Down", "Left", "Right", "q", "e", "1", "3", "1+l"}
 STATE = re.compile(r"\[snes-core-state\] cpu pc/p/e/signal=([0-9A-Fa-f]{6})/([0-9A-Fa-f]{2})/(\d+)/([0-9A-Fa-f]{2}) spc pc/psw=([0-9A-Fa-f]{4})/([0-9A-Fa-f]{2})")
 CPU_DETAIL = re.compile(r"\[snes-cpu-state\] f=(\d+) pc=([0-9A-Fa-f]{6}) a/x/y/s/dp=([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4})/([0-9A-Fa-f]{4}) db=([0-9A-Fa-f]{2}) p/e=([0-9A-Fa-f]{2})/(\d+) signal=([0-9A-Fa-f]{2}) irq-delay=(\d+) nmi-delay=(\d+)")
 APU_DETAIL = re.compile(r"\[snes-apu-state\] f=(\d+) pc=([0-9A-Fa-f]{4}) a/x/y/sp/psw=([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2})/([0-9A-Fa-f]{2}) cycles=(-?\d+) rom=(\d+)")
@@ -327,7 +327,7 @@ def _run_one(args, variant, out, scratch):
             ini += "\n[MemoryCards]\nSlot1_Enable = true\nSlot1_Filename = Mcd001.ps2\nMcdFolderAutoManage = false\n"
         else:
             inject_hostfs_checkpoint(guest, args.checkpoint, rom_crc, rom_size)
-        ini = ini.replace("L2 = Keyboard/1", "L2 = Keyboard/L")
+        # Quick-load uses L2 + Circle, as two distinct pad buttons.
     # Normal timing runs keep Null output. PCM capture is a separate,
     # private signal-quality experiment with SDL's file-backed audio driver.
     env = dict(os.environ)
@@ -473,7 +473,7 @@ def main():
         if not args.rom or not args.checkpoint.is_file():
             p.error("checkpoint mode requires a local ROM and state file")
         if not args.events:
-            args.events = ["2:l:0.5"]  # L2+Cross: load slot 1
+            args.events = ["6:1+l:0.5"]  # L2+Circle: load slot 1
     if not math.isfinite(args.seconds) or not math.isfinite(args.snapshot_every) or not 1 <= args.snapshot_every <= 300:
         p.error("finite duration and snapshot interval of 1–300 seconds required")
     try:
@@ -497,3 +497,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -14,7 +14,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("key", choices=("l", "k", "j", "i", "Return", "BackSpace", "Up", "Down", "Left", "Right", "q", "e", "1", "3"))
+    parser.add_argument("key", choices=("l", "k", "j", "i", "Return", "BackSpace", "Up", "Down", "Left", "Right", "q", "e", "1", "3", "1+l"))
     parser.add_argument("hold", type=float, nargs="?", default=1.2)
     args = parser.parse_args()
     if os.environ.get("SNES_ISOLATED_DISPLAY") != "1" or not os.environ.get("DISPLAY"):
@@ -55,15 +55,17 @@ def main():
         x.XRaiseWindow(d, win)
         x.XSetInputFocus(d, win, 2, 0)
         x.XFlush(d)
-        key = x.XKeysymToKeycode(d, x.XStringToKeysym(args.key.encode()))
-        if not key:
+        keys = [x.XKeysymToKeycode(d, x.XStringToKeysym(k.encode())) for k in args.key.split("+")]
+        if not all(keys):
             parser.error("unsupported X11 key")
-        t.XTestFakeKeyEvent(d, key, 1, 0)
+        for key in keys:
+            t.XTestFakeKeyEvent(d, key, 1, 0)
         x.XFlush(d)
         try:
             time.sleep(args.hold)
         finally:
-            t.XTestFakeKeyEvent(d, key, 0, 0)
+            for key in reversed(keys):
+                t.XTestFakeKeyEvent(d, key, 0, 0)
             x.XFlush(d)
     finally:
         x.XCloseDisplay(d)
@@ -71,3 +73,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
