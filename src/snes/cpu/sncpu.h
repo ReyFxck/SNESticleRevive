@@ -266,6 +266,27 @@ void SNCPUSA1TraceStats(Uint32 *attempts,Uint32 *hits,Uint32 *built,Uint32 *read
 #ifndef SNCPU_SA1_NATIVE_JIT
 #define SNCPU_SA1_NATIVE_JIT 0
 #endif
+#if SNCPU_SA1_NATIVE_JIT
+/* A bounded, optimization-only negative hint. The upper byte is a
+   countdown; lower 24 bits identify the guest PC. A collision or stale
+   negative can only select the existing interpreter. */
+extern Uint32 g_SNCPU_SA1NativeCooldown[256];
+static inline Bool SNCPUSA1NativeShouldProbe(const SNCpuT *cpu)
+{
+#if SNCPU_SA1_NATIVE_VERIFY
+    return TRUE;
+#else
+    const Uint32 pc=cpu->Regs.rPC&0xffffffu;
+    Uint32 *hint=&g_SNCPU_SA1NativeCooldown[(pc^(pc>>8))&255u];
+    const Uint32 entry=*hint;
+    if ((entry>>24) && (entry&0xffffffu)==pc) {
+        *hint=entry-0x01000000u;
+        return FALSE;
+    }
+    return TRUE;
+#endif
+}
+#endif
 Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu);
 void SNCPUSA1NativeInvalidate(void);
 void SNCPUSA1NativeStats(Uint32 *calls,Uint32 *hits,Uint32 *blocks,Uint32 *retired);
@@ -366,3 +387,4 @@ static _INLINE Int32 SNCPUExecute_ASM_SA1Dispatch(SNCpuT *pCpu)
 #endif
 
 #endif
+

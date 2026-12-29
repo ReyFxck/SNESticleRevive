@@ -59,6 +59,18 @@ typedef struct {
 static SJSlot *g_SAJit;
 static Uint32 (*g_SAJitCode)[SJ_WORDS];
 static Bool g_SAJitNoMemory;
+#if SNCPU_SA1_NATIVE_JIT
+Uint32 g_SNCPU_SA1NativeCooldown[256];
+#endif
+static inline void SJDefer(Uint32 pc)
+{
+#if SNCPU_SA1_NATIVE_JIT && !SNCPU_SA1_NATIVE_VERIFY
+    pc&=0xffffffu;
+    g_SNCPU_SA1NativeCooldown[(pc^(pc>>8))&255u]=pc|(64u<<24);
+#else
+    (void)pc;
+#endif
+}
 static Uint32 g_SAJitCalls,g_SAJitHits,g_SAJitBlocks,g_SAJitRetired;
 #if SNCPU_SA1_NATIVE_VERIFY
 /* Differential check uses private scratch only, and always commits the
@@ -70,10 +82,16 @@ static Uint32 g_SJChecks,g_SJMismatches,g_SJReport;
 static void SJRelease(void)
 {
     free(g_SAJit);free(g_SAJitCode);g_SAJit=NULL;g_SAJitCode=NULL;g_SAJitNoMemory=FALSE;
+#if SNCPU_SA1_NATIVE_JIT
+    memset(g_SNCPU_SA1NativeCooldown,0,sizeof(g_SNCPU_SA1NativeCooldown));
+#endif
     g_SAJitCalls=g_SAJitHits=g_SAJitBlocks=g_SAJitRetired=0;
 }
 void SNCPUSA1NativeInvalidate(void)
 {
+#if SNCPU_SA1_NATIVE_JIT
+    memset(g_SNCPU_SA1NativeCooldown,0,sizeof(g_SNCPU_SA1NativeCooldown));
+#endif
     if (g_SAJit) for (Uint32 i=0;i<SJ_SLOTS;++i) {
         g_SAJit[i].visits=g_SAJit[i].words=0;
 #if SNCPU_SA1_NATIVE_VERIFY
@@ -369,7 +387,8 @@ static Uint16 SJCompile(const SNCpuT *cpu,SJSlot *slot,const SJKey *key)
     SJR(&e,0x23,SJ_CLOCK,SJ_END,SJ_V0);SJMove(&e,SJ_MC,0);SJMove(&e,SJ_CONFLICT,0);
     SJI(&e,0x25,SJ_A,SJ_CPU,0);SJI(&e,0x25,SJ_X,SJ_CPU,2);SJI(&e,0x25,SJ_Y,SJ_CPU,4);
     SJI(&e,0x24,SJ_P,SJ_CPU,8);SJI(&e,0x23,SJ_PC,SJ_CPU,12);SJI(&e,0x24,SJ_BUS,SJ_CPU,52);
-    SJLi(&e,SJ_ROM,(Uint32)(uintptr_t)g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM]);
+    if (!(key->freeRows&(1u<<SNCPU_SA1_BUS_ROM)))
+        SJLi(&e,SJ_ROM,(Uint32)(uintptr_t)g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM]);
     Uint32 pc=key->pc,ops=0;
     while (ops<SJ_MAXOPS && e.n<SJ_WORDS-110u) {
         if ((pc>>SNCPU_BANK_SHIFT)!=(key->pc>>SNCPU_BANK_SHIFT)) break;
@@ -401,7 +420,7 @@ static Uint16 SJCompile(const SNCpuT *cpu,SJSlot *slot,const SJKey *key)
     SJI(&e,0x29,SJ_A,SJ_CPU,0);SJI(&e,0x29,SJ_X,SJ_CPU,2);SJI(&e,0x29,SJ_Y,SJ_CPU,4);
     SJI(&e,0x28,SJ_P,SJ_CPU,8);SJI(&e,0x2b,SJ_PC,SJ_CPU,12);SJI(&e,0x28,SJ_BUS,SJ_CPU,52);
     SJI(&e,0x23,SJ_V0,SJ_CPU,56);SJR(&e,0x21,SJ_V0,SJ_V0,SJ_MC);SJI(&e,0x2b,SJ_V0,SJ_CPU,56);
-    SJMove(&e,SJ_V0,SJ_CONFLICT);SJR(&e,8,0,SJ_RA,0);SJEmit(&e,0);
+    SJR(&e,8,0,SJ_RA,0);SJMove(&e,SJ_V0,SJ_CONFLICT);
     if (e.failed) return 0;
 #if SNCPU_SA1_NATIVE_VERIFY
     slot->ops=(Uint16)ops;
@@ -495,7 +514,7 @@ Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu)
     const Uint32 pc=cpu->Regs.rPC;
     const SNCpuBankT *bank=&cpu->Bank[pc>>SNCPU_BANK_SHIFT];
     if (!bank->pMem||bank->bRAM||bank->uBankCycle!=SNCPU_CYCLE_FAST||
-        SNCPUSA1BusType(pc,TRUE)!=SNCPU_SA1_BUS_ROM) return 0;
+        SNCPUSA1BusType(pc,TRUE)!=SNCPU_SA1_BUS_ROM) {SJDefer(pc);return 0;}
     if (!g_SAJit) {
         if (g_SAJitNoMemory) return 0;
         g_SAJit=(SJSlot *)memalign(64,SJ_SLOTS*sizeof(SJSlot));
@@ -519,24 +538,24 @@ Uint32 SNCPUSA1ExecuteNative(SNCpuT *cpu)
     const Bool tagMatch=slot->visits && slot->key.pc==pc &&
         slot->key.db==db && slot->key.dp==dp &&
         slot->key.flags==flags && slot->key.freeRows==freeRows;
-    if (!tagMatch && slot->words && slot->words!=0xffffu) return 0;
+    if (!tagMatch && slot->words && slot->words!=0xffffu) {SJDefer(pc);return 0;}
     const Uint32 config=g_SNCPU_SA1CIWP|(g_SNCPU_SA1BWRAMMap<<8)|(g_SNCPU_SA1BWRAMWriteEnabled<<16);
     const Bool fullMatch=tagMatch && slot->key.config==config &&
         slot->key.mapping==bank->pMem && slot->key.iram==g_SNCPU_SA1IRAM &&
         slot->key.bw==g_SNCPU_SA1BWRAM && slot->key.bwMask==g_SNCPU_SA1BWRAMMask &&
         slot->key.bwProtected==g_SNCPU_SA1BWRAMProtectedBytes;
     if (!fullMatch) {
-        if (slot->words && slot->words!=0xffffu) return 0;
+        if (slot->words && slot->words!=0xffffu) {SJDefer(pc);return 0;}
         const SJKey key={pc,db,dp,flags,config,freeRows,bank->pMem,
                          g_SNCPU_SA1IRAM,g_SNCPU_SA1BWRAM,
                          g_SNCPU_SA1BWRAMMask,g_SNCPU_SA1BWRAMProtectedBytes};
         slot->key=key;slot->visits=1;slot->words=0;return 0;
     }
-    if (slot->words==0xffffu) return 0;
+    if (slot->words==0xffffu) {SJDefer(pc);return 0;}
     if (!slot->words) {
         if (++slot->visits<8u) return 0;
         slot->words=SJCompile(cpu,slot,&slot->key);
-        if (!slot->words) {slot->words=0xffffu;return 0;}
+        if (!slot->words) {slot->words=0xffffu;SJDefer(pc);return 0;}
         ++g_SAJitBlocks;
     }
 #if SNCPU_SA1_NATIVE_VERIFY
