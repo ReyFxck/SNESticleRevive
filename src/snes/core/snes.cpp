@@ -4596,8 +4596,11 @@ void SnesSystem::ExecuteLine()
 	PROF_LEAVE("ExecLine");
 }
 
+extern void SA1ProbeReportFrame(Uint32 cycles);
+
 void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, CMixBuffer *pSound, ModeE eMode)
 {
+    const Uint32 probeFrameStart=ProfCtrGetCycle();
     m_uLine = 0;
 
 	/* The hidden frame-wrap line is line 0, not a continuation of VBlank.
@@ -5833,6 +5836,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	}
 #endif
 
+    if (m_bSA1) SA1ProbeReportFrame(ProfCtrGetCycle()-probeFrameStart);
 	m_uFrame++;
 }
 

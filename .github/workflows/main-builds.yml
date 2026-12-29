@@ -29,22 +29,6 @@ jobs:
         include:
           - variant: release
             elf: SNESticle.elf
-          - variant: diag1
-            elf: SNESticle-diag1.elf
-          # Native 512-dot presentation experiment; Release keeps the compatible carrier.
-          - variant: diag1-hires
-            elf: SNESticle-diag1-hires.elf
-          - variant: diag2
-            elf: SNESticle-diag2.elf
-          # Separate native A/B artifact; never silently changes Release.
-          - variant: diag1-jit-cache
-            elf: SNESticle-diag1-jit-cache.elf
-          - variant: diag1-jit-rom-region
-            elf: SNESticle-diag1-jit-rom-region.elf
-          - variant: diag1-gsu-texture-ref
-            elf: SNESticle-diag1-gsu-texture-ref.elf
-          - variant: diag1-gsu-local-pc
-            elf: SNESticle-diag1-gsu-local-pc.elf
     # Each variant has an independent, content-validated incremental cache.
     timeout-minutes: 90
     steps:
@@ -196,45 +180,3 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  release-plan:
-    name: Plan preview / expire nightly
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    outputs:
-      publish: ${{ steps.plan.outputs.publish }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Expire only managed nightly after five main commits
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/ci/release-channel.sh plan
-
-  publish-preview:
-    name: Publish compiled preview / nightly
-    needs: [release-plan, build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.release-plan.outputs.publish == 'preview' || needs.release-plan.outputs.publish == 'nightly')
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          name: SNESticle-release
-          path: dist/release
-      - uses: actions/download-artifact@v4
-        with:
-          name: SNESticle-diag1
-          path: dist/diag1
-      - name: Publish only the compiled, verified ELF deliverables
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_MODE: ${{ needs.release-plan.outputs.publish }}
-        run: bash .github/ci/release-channel.sh publish "$RELEASE_MODE"
