@@ -635,14 +635,24 @@ SNGSU_HOT_TEXT_N(1) void SNGSU::UpdateRomBuffer()
 
 SNGSU_ALWAYS_INLINE void SNGSU::AdvanceFetchEvents(Int32 clocks)
 {
-    if (__builtin_expect(!HasBusEvents(), 1)) return;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // Reuse the aligned delay word, rather than reloading the two
+    // halfwords after the overwhelmingly common no-event test.
+    const Uint32 pending = BusDelayWord();
+    if (__builtin_expect(!pending, 1)) return;
+    const Int32 romDelay = (Int16)(pending & 0xffffu);
+    const Int32 ramDelay = (Int16)(pending >> 16);
+#else
+    const Int32 romDelay = m_RomDelay, ramDelay = m_RamDelay;
+    if (__builtin_expect(!(romDelay | ramDelay), 1)) return;
+#endif
     // A ROM-only event never needs to inspect or update the RAM latch.
     // Most completions use the power-of-two cartridge map; keep the
     // uncommon irregular/missing ROM and simultaneous events ordered by
     // AdvancePendingClocks. The latch is still read at completion time.
-    if (!m_RamDelay)
+    if (!ramDelay)
     {
-        const Int32 delay = m_RomDelay - clocks;
+        const Int32 delay = romDelay - clocks;
         if (delay > 0) { m_RomDelay = (Int16)delay; return; }
 #if !SNDBG_DEEP
         if (m_pRomFast && m_RomPendingBank <= 0x5f)
@@ -655,9 +665,9 @@ SNGSU_ALWAYS_INLINE void SNGSU::AdvanceFetchEvents(Int32 clocks)
         }
 #endif
     }
-    if (!m_RomDelay)
+    else if (!romDelay)
     {
-        const Int32 delay = m_RamDelay - clocks;
+        const Int32 delay = ramDelay - clocks;
         if (delay > 0) { m_RamDelay = delay; return; }
         // The common SRAM mapping is already validated in SetMemory.
         if (m_pRamFast)
@@ -1532,11 +1542,7 @@ void SNGSU::PixMovePrimaryToSecondary()
 {
     // O hardware espera o secundario terminar antes de reutiliza-lo.
     if (m_PixFlags[1]) PixFlush(1);
-#if defined(__mips__) && CODE_PLATFORM == CODE_PS2 && defined(__GNUC__)
-    typedef Uint64 __attribute__((may_alias)) PixelRow;
-    *reinterpret_cast<PixelRow *>(m_PixColor[1]) =
-        *reinterpret_cast<const PixelRow *>(m_PixColor[0]);
-#elif defined(__GNUC__)
+#if defined(__GNUC__)
     __builtin_memcpy(__builtin_assume_aligned(m_PixColor[1], 8),
                      __builtin_assume_aligned(m_PixColor[0], 8), 8);
 #else

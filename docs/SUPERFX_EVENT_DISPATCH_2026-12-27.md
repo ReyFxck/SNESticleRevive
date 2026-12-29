@@ -67,13 +67,18 @@ instruction-selection opportunity. Real PS2/PCSX2 timing remains unverified;
 the local lab lacks a PCSX2 executable and EE toolchain. The cartridge,
 BIOS and state are private and not part of this commit.
 
-## Native aligned load follow-up
+## Native aligned event-word follow-up
 
-The EE event gate now explicitly emits one aligned word load, declaring both
-delay halfwords as memory dependencies. The portable gate still copies
-the object representation. The already aligned eight-byte pixel-cache
-rows also use the same GNU alias-load/store technique as the existing
-prefix reset on EE: row transfer, planar transpose input and span updates
-need no byte-wise memcpy expansion. The unaligned and portable paths are
-unchanged. This targets native instruction count; a new EE build and
-matched Star Fox scene are required before claiming a speedup.
+The original Release object's disassembly (CI run 52414201068) already
+used an aligned word load in the event gate. Explicit EE asm and alias
+row-copy changes were built in f8e920c (run 52433319422), but increased
+RunActiveCycles from 4,114 to 4,158 static instructions and offered no
+reduction in PixMovePrimaryToSecondary. They are not retained.
+
+Instead, reuse the aligned delay word in AdvanceFetchEvents, extracting
+the two signed 16-bit delays only after the no-event check and retaining
+the mutually exclusive ROM-only/RAM-only and simultaneous-event paths.
+No state-layout change, guest clock change, or new memory observer.
+The compiled object and a matched Star Fox scene are required before
+ascribing a target throughput gain; static instruction counts alone are
+not FPS.

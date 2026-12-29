@@ -150,6 +150,10 @@ their architectural widths. The trace-cache key, per-byte bus events,
 IRQ guards and original fallback remain unchanged. The separate native
 SA-1 block compiler remains opt-in after its gameplay regression.
 
-This is a native performance candidate, not a measured FPS result.
+Native Release objects from CI runs 52414201068 and 52433319422:
+SA1PairedRunNormal fell from 546 to 528 static machine instructions
+(with two multiplication instructions removed), Warm from 566 to 544,
+and Record from 598 to 584. This is static code-size evidence, not
+a measured FPS result.
 Evaluate the same Kirby gameplay checkpoint with a native EE ELF before
 ascribing any improvement.
