@@ -46,6 +46,8 @@ def compare(base, candidate, first_frame=240, last_frame=None):
     for key in ("variant", "rom_sha256", "workload"):
         if not base.get(key) or base.get(key) != candidate.get(key):
             raise ValueError(f"missing or different {key}")
+    if base.get("checkpoint_sha256") != candidate.get("checkpoint_sha256"):
+        raise ValueError("different scene checkpoints")
     if any(r.get("status") not in ("pass", "observed-frame-progress") for r in (base,candidate)):
         raise ValueError("both results must have completed diagnostic observations")
     if events(base) != events(candidate):
@@ -81,6 +83,18 @@ def compare(base, candidate, first_frame=240, last_frame=None):
         left, right = by_frame(base,key), by_frame(candidate,key)
         for name, windows in (("metrics_common", common),("metrics_state_matched",matched)):
             out[name][field] = medians(left,right,windows,field)
+    # GSU native totals are comparable only at the same source window
+    # with equal retirement counts and sampled CPU/APU checkpoint.
+    left, right = by_frame(base, "gsu_windows"), by_frame(candidate, "gsu_windows")
+    gsu_common = [f for f in common if f in left and f in right]
+    gsu_matched = [f for f in matched if f in left and f in right and
+                   all(left[f][k] == right[f][k] for k in
+                       ("source_end", "frames", "retired"))]
+    out["gsu_workload_matched_frames"] = gsu_matched
+    out["metrics_gsu_workload_matched"] = {}
+    for field in ("gsu_ms", "non_gsu_ms", "ppu_ms", "retired_per_frame"):
+        out["metrics_common"][field] = medians(left, right, gsu_common, field)
+        out["metrics_gsu_workload_matched"][field] = medians(left, right, gsu_matched, field)
     for key, field in (("gs_pixels","mismatch"),("gs_pixels","samples"),("video_counts","skipped")):
         left, right = by_frame(base,key), by_frame(candidate,key)
         frames = [f for f in common if f in left and f in right and field in left[f] and field in right[f]]
@@ -132,3 +146,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -188,3 +188,51 @@ selecionam janelas completas comuns, e não mudam a execução. A janela
 pré-load nunca é incluída. Logs sem marcador de load e source-end são
 rejeitados; não se deve apresentar a abertura como gameplay. Use ROM
 sem cabeçalho de copier quando comparar a identidade de um savestate.
+
+
+### Perfil de cenas reais (2026-12-28)
+
+PCSX2 2.9.271-3-g455d879a2, preset do laboratório (EE 100%, sem cycle skip,
+speedhacks listados desativados, áudio Null). Builds Diag1 de `c11b3a1`
+(base) e `9baafb2` (candidata), janelas de 120 frames. Nenhum arquivo
+de jogo, save, BIOS, captura ou log privado acompanha este documento.
+
+| Carga / janela | Core base (ms) | Core candidata (ms) | Cadência candidata (FPS) | Pico core candidata (ms) |
+|---|---:|---:|---:|---:|
+| Jurassic Park, slot 1 restaurado, f360 | 14.206 | 14.228 | 59.4 | 14.95 |
+| Jurassic Park, movimento interno, f960 | 14.391 | 14.447 | 47.6 | 28.78 |
+| Doom, GSU ativo, f960 | 82.118 | 82.178 | 11.1 | 93.51 |
+| Star Fox, f600 (candidata apenas) | — | 24.08 | 35.1 | 35.79 |
+
+A carga do checkpoint Jurassic Park foi confirmada visualmente pelo aviso
+de slot carregado. Os inputs ocorreram em tempo de host; somente f360
+coincidiu no checkpoint CPU/SPC amostrado entre f360 e f1080. As janelas
+pesadas de Doom divergiram no checkpoint e na aposentadoria GSU, logo
+não são prova de ganho/regressão percentual; são diagnóstico de carga.
+Star Fox foi validado com cópia privada linear, sem cabeçalho de copier.
+Diag2 fornece contadores adicionais, mas não deve ser comparado em
+velocidade com Diag1. A cadência medida é a de apresentação do emulador,
+não a taxa de animação original do jogo nem uma medição no console físico.
+
+- Jurassic Park interior: Mode 7 (todas as linhas da janela f960); 29
+  frames acima de 105% do orçamento, sync CPU/PPU ~5,12 ms e CPU sem sync
+  ~6,19 ms por frame. Evitar somar percentuais inclusivos de CPU e PPU.
+- Doom f960: 54,192 ms GSU + 27,986 ms restante do core; 19,309 milhões
+  de instruções GSU e 1,244 milhões de sincronizações ativas no total
+  da janela. Backend cached-block: 518.814 instruções (~2,69%); JIT
+  desativado, kernel de plot sem hits. Priorizar redução de custo por
+  entrada/slice e cobertura útil comprovada, sem afrouxar IRQ/eventos.
+- Star Fox f600: 10,34 ms GSU + 13,74 ms restante do core; teste
+  complementar de workloads menores.
+- Meta: 16,67 ms máximo por frame a 60 Hz, com espaço adicional para o
+  frontend; Doom precisa melhorar o GSU **e** o restante do núcleo.
+
+O runner agora inclui `gsu_motion`, `gsu_windows` (totais nativos
+convertidos em ms por frame), `gsu_sync`, `gsu_block`,
+`gsu_kernels`, `gsu_jit`, `gsu_dispatch` e `ppu_modes` no JSON.
+Os tempos permitem separar GSU/restante sem depender de porcentagens
+arredondadas. O comparador recusa checkpoints de cena diferentes e
+separa métricas GSU de janelas que também coincidem em source-end,
+número de frames, aposentadoria e checkpoint CPU/APU amostrado; isso
+não prova equivalência completa de estado. Dados ausentes ficam nulos.
+Não há mudança de timing do guest, DSP4 ou frameskip neste lote.

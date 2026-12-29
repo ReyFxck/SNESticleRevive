@@ -53,6 +53,47 @@ CPU_SPANS = re.compile(r"\[snes-cpu-spans\] move-bytes=(\d+) apu-reads=(\d+)")
 CPU_APU = re.compile(r"\[snes-cpu-apu\] f=(\d+) avg-nested-spc=(\d+) avg-no-ppu-spc=(\d+)")
 CADENCE = re.compile(r"\[ps2-cadence\] session=(\d+) host-hz=(\d+) intervals=(\d+) avg/max/tail=(\d+)/(\d+)/(\d+) over105/150=(\d+)/(\d+)")
 
+GSU_MOTION = re.compile(r"\[snes-gsu-motion\] dir=(\d+) frames=(\d+) slow=(\d+) max=(\d+) core=(\d+) gsu=(\d+) ppu=(\d+) retired=(\d+) outside=(\d+) fills=(\d+) source-end=(\d+)")
+GSU_SYNC = re.compile(r"\[snes-gsu-sync\] active/idle/batch calls=(\d+)/(\d+)/(\d+) ticks=(\d+)/(\d+)/(\d+)")
+GSU_BLOCK = re.compile(r"\[snes-gsu-block\] enabled=(\d+) runs=(\d+) retired=(\d+)")
+GSU_KERNELS = re.compile(r"\[snes-gsu-kernels\] exact-store-runs=(\d+) exact-store-retired=(\d+) plot-runs=(\d+) plot-retired=(\d+)")
+GSU_JIT = re.compile(r"\[snes-gsu-jit\] enabled=(\d+) runs=(\d+) retired=(\d+) compiled=(\d+)")
+GSU_DISPATCH = re.compile(r"\[snes-gsu-dispatch\] fused=(\d+) fused-slow-fetch=(\d+) outside-fetch=(\d+) line-fills=(\d+)")
+PPU_MODES = re.compile(r"\[snes-ppu-modes\] lines m0/m1/m2/m3/m4/m5/m6/m7=(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)/(\d+)")
+
+
+def summarize_gsu_motion(records):
+    """Use native source-frame totals, not rounded inclusive percentages.
+
+    Require both directions of a complete report. Do not merge windows
+    from different counter epochs or infer missing totals from zeroes.
+    """
+    out = []
+    pending = None
+    for row in records:
+        if row["direction"] == 0:
+            pending = row
+            continue
+        if (row["direction"] != 1 or pending is None or
+                (pending["frame"], pending["source_end"]) !=
+                (row["frame"], row["source_end"])):
+            pending = None
+            continue
+        total = {key: pending[key] + row[key] for key in
+                 ("frames", "core_ticks", "gsu_ticks", "ppu_ticks", "retired", "slow")}
+        pending = None
+        if not total["frames"] or total["gsu_ticks"] > total["core_ticks"]:
+            continue
+        denom = total["frames"] * CLOCK_HZ / 1000
+        out.append({"frame": row["frame"], "source_end": row["source_end"],
+                    **total, "core_ms": total["core_ticks"] / denom,
+                    "gsu_ms": total["gsu_ticks"] / denom,
+                    "non_gsu_ms": (total["core_ticks"] - total["gsu_ticks"]) / denom,
+                    "ppu_ms": total["ppu_ticks"] / denom,
+                    "retired_per_frame": total["retired"] / total["frames"]})
+    return out
+
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -62,6 +103,7 @@ def parse_log(log):
     audio_rate, audio_spu2, audio_pcm, bg_line_cache, bg_depth, ppu_stage, video_counts = [], [], [], [], [], [], []
     gs_stage, gs_pixels, gs_mmi = [], [], []
     gs_pending = []
+    gsu_motion, gsu_sync, gsu_block, gsu_kernels, gsu_jit, gsu_dispatch, ppu_modes = [], [], [], [], [], [], []
     cpu_split, wram_poll, vblank_poll, cpu_spans, cpu_apu = [], [], [], [], []
     for line in log.splitlines():
         stamp = STAMP.match(line)
@@ -142,7 +184,14 @@ def parse_log(log):
             (VIDEO_COUNTS, video_counts, "rendered skipped"),
             (WRAM_POLL, wram_poll, "iterations"),
             (VBLANK_POLL, vblank_poll, "iterations"),
-            (CPU_SPANS, cpu_spans, "move_bytes apu_reads")):
+            (CPU_SPANS, cpu_spans, "move_bytes apu_reads"),
+            (GSU_MOTION, gsu_motion, "direction frames slow max_ticks core_ticks gsu_ticks ppu_ticks retired outside fills source_end"),
+            (GSU_SYNC, gsu_sync, "active_calls idle_calls batch_calls active_ticks idle_ticks batch_ticks"),
+            (GSU_BLOCK, gsu_block, "enabled runs retired"),
+            (GSU_KERNELS, gsu_kernels, "store_runs store_retired plot_runs plot_retired"),
+            (GSU_JIT, gsu_jit, "enabled runs retired compiled"),
+            (GSU_DISPATCH, gsu_dispatch, "fused fused_slow_fetch outside_fetch line_fills"),
+            (PPU_MODES, ppu_modes, "m0 m1 m2 m3 m4 m5 m6 m7")):
             match = pattern.search(line)
             if match:
                 record = dict(zip(keys.split(), map(int, match.groups())))
@@ -168,7 +217,10 @@ def parse_log(log):
             "bg_depth": bg_depth, "ppu_stage": ppu_stage, "video_counts": video_counts,
             "gs_stage": gs_stage, "gs_pixels": gs_pixels, "gs_mmi": gs_mmi,
             "cpu_split": cpu_split, "wram_poll": wram_poll, "vblank_poll": vblank_poll,
-            "cpu_spans": cpu_spans, "cpu_apu": cpu_apu}
+            "cpu_spans": cpu_spans, "cpu_apu": cpu_apu, "ppu_modes": ppu_modes,
+            "gsu_motion": gsu_motion, "gsu_windows": summarize_gsu_motion(gsu_motion),
+            "gsu_sync": gsu_sync, "gsu_block": gsu_block, "gsu_kernels": gsu_kernels,
+            "gsu_jit": gsu_jit, "gsu_dispatch": gsu_dispatch}
 
 def dominant(rgb):
     """Return a color only for a large, strongly saturated uniform field."""
