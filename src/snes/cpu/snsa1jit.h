@@ -20,14 +20,14 @@ extern void DLog(const char *fmt, ...);
 #endif
 
 #define SJ_SLOTS 128u
-#define SJ_WORDS 384u
-#define SJ_MAXOPS 6u
+#define SJ_WORDS 512u
+#define SJ_MAXOPS 10u
 enum { SJ_ZR=0,SJ_V0=2,SJ_V1=3,SJ_CPU=4,SJ_PTR=5,SJ_ROM=6,SJ_CONFLICT=7,
        SJ_CLOCK=8,SJ_END=9,SJ_MC=10,SJ_P=11,SJ_A=12,SJ_X=13,SJ_Y=14,SJ_PC=15,
        SJ_BUS=24,SJ_DATA=25,SJ_RA=31 };
 enum { SJ_LOAD=1,SJ_STORE,SJ_AND,SJ_OR,SJ_XOR,SJ_COMPARE,SJ_BIT,SJ_ADC,SJ_SBC,SJ_INCR,SJ_DECR,
-       SJ_TRANSFER,SJ_FLAG,SJ_NOP,SJ_BRANCH };
-enum { SJ_IMM=0,SJ_DP,SJ_ABS,SJ_ABSX,SJ_ABSY,SJ_REG };
+       SJ_TRANSFER,SJ_SHIFT,SJ_FLAG,SJ_NOP,SJ_BRANCH };
+enum { SJ_IMM=0,SJ_DP,SJ_DPX,SJ_DPY,SJ_ABS,SJ_ABSX,SJ_ABSY,SJ_LONG,SJ_LONGX,SJ_REG };
 
 typedef struct {
     Uint32 pc, db, dp, flags, config, freeRows;
@@ -48,7 +48,7 @@ typedef struct {
 } SJEmitter;
 typedef struct {
     Uint8 kind,mode,width,reg,source,len,internal,branch;
-    Uint16 operand;
+    Uint32 operand;
 } SJOp;
 typedef struct {
     Uint32 base,lower,upper;
@@ -173,24 +173,39 @@ static Bool SJDecode(SJOp *o,const Uint8 *code,Uint32 available,const SJKey *k)
     switch(op) {
 #define SJ_MEM(code_,kind_,mode_,reg_) case code_:o->kind=kind_;o->mode=mode_;o->reg=reg_;break
     SJ_MEM(0xa9,SJ_LOAD,SJ_IMM,SJ_A);SJ_MEM(0xa5,SJ_LOAD,SJ_DP,SJ_A);
+    SJ_MEM(0xb5,SJ_LOAD,SJ_DPX,SJ_A);SJ_MEM(0xaf,SJ_LOAD,SJ_LONG,SJ_A);SJ_MEM(0xbf,SJ_LOAD,SJ_LONGX,SJ_A);
     SJ_MEM(0xad,SJ_LOAD,SJ_ABS,SJ_A);SJ_MEM(0xbd,SJ_LOAD,SJ_ABSX,SJ_A);SJ_MEM(0xb9,SJ_LOAD,SJ_ABSY,SJ_A);
     SJ_MEM(0xa2,SJ_LOAD,SJ_IMM,SJ_X);SJ_MEM(0xa6,SJ_LOAD,SJ_DP,SJ_X);SJ_MEM(0xae,SJ_LOAD,SJ_ABS,SJ_X);
+    SJ_MEM(0xb6,SJ_LOAD,SJ_DPY,SJ_X);SJ_MEM(0xbe,SJ_LOAD,SJ_ABSY,SJ_X);
     SJ_MEM(0xa0,SJ_LOAD,SJ_IMM,SJ_Y);SJ_MEM(0xa4,SJ_LOAD,SJ_DP,SJ_Y);SJ_MEM(0xac,SJ_LOAD,SJ_ABS,SJ_Y);
+    SJ_MEM(0xb4,SJ_LOAD,SJ_DPX,SJ_Y);SJ_MEM(0xbc,SJ_LOAD,SJ_ABSX,SJ_Y);
     SJ_MEM(0x85,SJ_STORE,SJ_DP,SJ_A);SJ_MEM(0x8d,SJ_STORE,SJ_ABS,SJ_A);
+    SJ_MEM(0x95,SJ_STORE,SJ_DPX,SJ_A);SJ_MEM(0x8f,SJ_STORE,SJ_LONG,SJ_A);SJ_MEM(0x9f,SJ_STORE,SJ_LONGX,SJ_A);
     SJ_MEM(0x9d,SJ_STORE,SJ_ABSX,SJ_A);SJ_MEM(0x99,SJ_STORE,SJ_ABSY,SJ_A);
     SJ_MEM(0x86,SJ_STORE,SJ_DP,SJ_X);SJ_MEM(0x8e,SJ_STORE,SJ_ABS,SJ_X);
+    SJ_MEM(0x96,SJ_STORE,SJ_DPY,SJ_X);
     SJ_MEM(0x84,SJ_STORE,SJ_DP,SJ_Y);SJ_MEM(0x8c,SJ_STORE,SJ_ABS,SJ_Y);
+    SJ_MEM(0x94,SJ_STORE,SJ_DPX,SJ_Y);
+    SJ_MEM(0x64,SJ_STORE,SJ_DP,SJ_ZR);SJ_MEM(0x74,SJ_STORE,SJ_DPX,SJ_ZR);
+    SJ_MEM(0x9c,SJ_STORE,SJ_ABS,SJ_ZR);SJ_MEM(0x9e,SJ_STORE,SJ_ABSX,SJ_ZR);
     SJ_MEM(0x29,SJ_AND,SJ_IMM,SJ_A);SJ_MEM(0x25,SJ_AND,SJ_DP,SJ_A);SJ_MEM(0x2d,SJ_AND,SJ_ABS,SJ_A);
+    SJ_MEM(0x35,SJ_AND,SJ_DPX,SJ_A);SJ_MEM(0x3d,SJ_AND,SJ_ABSX,SJ_A);SJ_MEM(0x39,SJ_AND,SJ_ABSY,SJ_A);SJ_MEM(0x2f,SJ_AND,SJ_LONG,SJ_A);SJ_MEM(0x3f,SJ_AND,SJ_LONGX,SJ_A);
     SJ_MEM(0x09,SJ_OR,SJ_IMM,SJ_A);SJ_MEM(0x05,SJ_OR,SJ_DP,SJ_A);SJ_MEM(0x0d,SJ_OR,SJ_ABS,SJ_A);
+    SJ_MEM(0x15,SJ_OR,SJ_DPX,SJ_A);SJ_MEM(0x1d,SJ_OR,SJ_ABSX,SJ_A);SJ_MEM(0x19,SJ_OR,SJ_ABSY,SJ_A);SJ_MEM(0x0f,SJ_OR,SJ_LONG,SJ_A);SJ_MEM(0x1f,SJ_OR,SJ_LONGX,SJ_A);
     SJ_MEM(0x49,SJ_XOR,SJ_IMM,SJ_A);SJ_MEM(0x45,SJ_XOR,SJ_DP,SJ_A);SJ_MEM(0x4d,SJ_XOR,SJ_ABS,SJ_A);
+    SJ_MEM(0x55,SJ_XOR,SJ_DPX,SJ_A);SJ_MEM(0x5d,SJ_XOR,SJ_ABSX,SJ_A);SJ_MEM(0x59,SJ_XOR,SJ_ABSY,SJ_A);SJ_MEM(0x4f,SJ_XOR,SJ_LONG,SJ_A);SJ_MEM(0x5f,SJ_XOR,SJ_LONGX,SJ_A);
     SJ_MEM(0xc9,SJ_COMPARE,SJ_IMM,SJ_A);SJ_MEM(0xc5,SJ_COMPARE,SJ_DP,SJ_A);SJ_MEM(0xcd,SJ_COMPARE,SJ_ABS,SJ_A);
+    SJ_MEM(0xd5,SJ_COMPARE,SJ_DPX,SJ_A);SJ_MEM(0xdd,SJ_COMPARE,SJ_ABSX,SJ_A);SJ_MEM(0xd9,SJ_COMPARE,SJ_ABSY,SJ_A);SJ_MEM(0xcf,SJ_COMPARE,SJ_LONG,SJ_A);SJ_MEM(0xdf,SJ_COMPARE,SJ_LONGX,SJ_A);
     SJ_MEM(0xe0,SJ_COMPARE,SJ_IMM,SJ_X);SJ_MEM(0xe4,SJ_COMPARE,SJ_DP,SJ_X);SJ_MEM(0xec,SJ_COMPARE,SJ_ABS,SJ_X);
     SJ_MEM(0xc0,SJ_COMPARE,SJ_IMM,SJ_Y);SJ_MEM(0xc4,SJ_COMPARE,SJ_DP,SJ_Y);SJ_MEM(0xcc,SJ_COMPARE,SJ_ABS,SJ_Y);
     SJ_MEM(0x69,SJ_ADC,SJ_IMM,SJ_A);SJ_MEM(0x65,SJ_ADC,SJ_DP,SJ_A);
     SJ_MEM(0x6d,SJ_ADC,SJ_ABS,SJ_A);SJ_MEM(0x7d,SJ_ADC,SJ_ABSX,SJ_A);SJ_MEM(0x79,SJ_ADC,SJ_ABSY,SJ_A);
+    SJ_MEM(0x75,SJ_ADC,SJ_DPX,SJ_A);SJ_MEM(0x6f,SJ_ADC,SJ_LONG,SJ_A);SJ_MEM(0x7f,SJ_ADC,SJ_LONGX,SJ_A);
     SJ_MEM(0xe9,SJ_SBC,SJ_IMM,SJ_A);SJ_MEM(0xe5,SJ_SBC,SJ_DP,SJ_A);
     SJ_MEM(0xed,SJ_SBC,SJ_ABS,SJ_A);SJ_MEM(0xfd,SJ_SBC,SJ_ABSX,SJ_A);SJ_MEM(0xf9,SJ_SBC,SJ_ABSY,SJ_A);
+    SJ_MEM(0xf5,SJ_SBC,SJ_DPX,SJ_A);SJ_MEM(0xef,SJ_SBC,SJ_LONG,SJ_A);SJ_MEM(0xff,SJ_SBC,SJ_LONGX,SJ_A);
     SJ_MEM(0x89,SJ_BIT,SJ_IMM,SJ_A);SJ_MEM(0x24,SJ_BIT,SJ_DP,SJ_A);SJ_MEM(0x2c,SJ_BIT,SJ_ABS,SJ_A);
+    SJ_MEM(0x34,SJ_BIT,SJ_DPX,SJ_A);SJ_MEM(0x3c,SJ_BIT,SJ_ABSX,SJ_A);
     SJ_MEM(0xe8,SJ_INCR,SJ_REG,SJ_X);SJ_MEM(0xc8,SJ_INCR,SJ_REG,SJ_Y);
     SJ_MEM(0xca,SJ_DECR,SJ_REG,SJ_X);SJ_MEM(0x88,SJ_DECR,SJ_REG,SJ_Y);
     SJ_MEM(0x1a,SJ_INCR,SJ_REG,SJ_A);SJ_MEM(0x3a,SJ_DECR,SJ_REG,SJ_A);
@@ -201,6 +216,7 @@ static Bool SJDecode(SJOp *o,const Uint8 *code,Uint32 available,const SJKey *k)
     case 0x98:o->kind=SJ_TRANSFER;o->reg=SJ_A;o->source=SJ_Y;break;
     case 0x9b:o->kind=SJ_TRANSFER;o->reg=SJ_Y;o->source=SJ_X;break;
     case 0xbb:o->kind=SJ_TRANSFER;o->reg=SJ_X;o->source=SJ_Y;break;
+    case 0x0a:case 0x2a:case 0x4a:case 0x6a:o->kind=SJ_SHIFT;break;
     case 0x18:case 0x38:case 0xb8:o->kind=SJ_FLAG;o->operand=op;break;
     case 0xea:o->kind=SJ_NOP;break;
     case 0x10:case 0x30:case 0x50:case 0x70:case 0x90:case 0xb0:
@@ -211,10 +227,13 @@ static Bool SJDecode(SJOp *o,const Uint8 *code,Uint32 available,const SJKey *k)
     if (o->reg==SJ_X || o->reg==SJ_Y) o->width=(k->flags&SNCPU_FLAG_X)?1:2;
     if (o->kind>=SJ_INCR && o->kind!=SJ_BRANCH) {o->mode=SJ_REG;o->len=1;o->internal=1;return TRUE;}
     if (o->kind==SJ_BRANCH) {if (available<2) return FALSE;o->len=2;o->operand=code[1];return TRUE;}
-    o->len=o->mode==SJ_IMM?1+o->width:o->mode==SJ_DP?2:3;
+    const Bool dp=o->mode==SJ_DP||o->mode==SJ_DPX||o->mode==SJ_DPY;
+    const Bool lng=o->mode==SJ_LONG||o->mode==SJ_LONGX;
+    o->len=o->mode==SJ_IMM?1+o->width:dp?2:lng?4:3;
     if (available<o->len) return FALSE;
-    o->operand=code[1]|(o->len==3?(Uint16)code[2]<<8:0);
-    if (o->mode==SJ_DP) o->internal=(k->dp&0xffu)?1:0;
+    o->operand=code[1]|(o->len>=3?(Uint32)code[2]<<8:0)|
+        (o->len==4?(Uint32)code[3]<<16:0);
+    if (dp) o->internal=((k->dp&0xffu)?1:0)+(o->mode!=SJ_DP?1:0);
     /* Indexed reads with X=8 have dynamic page crossing. Use the general
        core for that case; native X=16 and all indexed stores cost one. */
     if (o->mode==SJ_ABSX || o->mode==SJ_ABSY) {
@@ -227,15 +246,29 @@ static Bool SJResolve(const SNCpuT *cpu,const SJOp *o,const SJKey *k,SJAddress *
 {
     memset(a,0,sizeof(*a));
     if (o->mode==SJ_IMM || o->mode==SJ_REG || o->kind==SJ_BRANCH) return TRUE;
-    const Uint32 addr=o->mode==SJ_DP?(Uint16)(k->dp+o->operand):k->db|o->operand;
+    const Bool dp=o->mode==SJ_DP||o->mode==SJ_DPX||o->mode==SJ_DPY;
+    const Bool lng=o->mode==SJ_LONG||o->mode==SJ_LONGX;
+    const Uint32 addr=dp?(Uint16)(k->dp+o->operand):lng?o->operand:k->db|o->operand;
     const Uint32 bank=addr>>16,low=addr&0xffffu;
     const Bool sys=bank<0x40u||(bank>=0x80u&&bank<0xc0u);
-    const Bool indexed=o->mode==SJ_ABSX||o->mode==SJ_ABSY;
+    const Bool indexed=o->mode==SJ_ABSX||o->mode==SJ_ABSY||o->mode==SJ_DPX||
+        o->mode==SJ_DPY||o->mode==SJ_LONGX;
+    const Uint8 indexReg=(o->mode==SJ_ABSY||o->mode==SJ_DPY)?SJ_Y:SJ_X;
     const Bool write=o->kind==SJ_STORE;
-    if (sys && !indexed && ((low<0x800u && low+o->width<=0x800u) ||
+    if (sys && ((low<0x800u && low+o->width<=0x800u) ||
          (low>=0x3000u && low+o->width<=0x3800u))) {
         Uint32 physical=low&0x7ffu;
         if (!k->iram) return FALSE;
+        if (indexed) {
+            /* Restrict dynamic accesses to the same physical I-RAM
+               mirror. Indexed stores require every protection bit open. */
+            if (write && (k->config&0xffu)!=0xffu) return FALSE;
+            const Uint32 mirror=low&~0x7ffu;
+            a->base=(Uint32)(uintptr_t)k->iram-mirror;
+            a->lower=low;a->upper=mirror+0x800u-o->width+1u;
+            a->indexReg=indexReg;a->device=SNCPU_SA1_BUS_IRAM;
+            return TRUE;
+        }
         if (write) {
             const Uint32 mask=(1u<<(physical>>8))|(1u<<((physical+o->width-1u)>>8));
             if ((k->config&mask)!=mask) return FALSE;
@@ -254,7 +287,7 @@ static Bool SJResolve(const SNCpuT *cpu,const SJOp *o,const SJKey *k,SJAddress *
         if (indexed) {
             a->base=(Uint32)(uintptr_t)(k->bw+off)-0x6000u;
             a->lower=low;a->upper=0x8000u-o->width+1u;
-            a->indexReg=o->mode==SJ_ABSX?SJ_X:SJ_Y;
+            a->indexReg=indexReg;
             return TRUE;
         }
         if (low+o->width>0x8000u) return FALSE;
@@ -272,14 +305,22 @@ static Bool SJResolve(const SNCpuT *cpu,const SJOp *o,const SJKey *k,SJAddress *
         if (indexed) {
             a->base=(Uint32)(uintptr_t)(dataBank->pMem+(addr&0xff0000u));
             a->lower=low;a->upper=end-o->width+1u;
-            a->indexReg=o->mode==SJ_ABSX?SJ_X:SJ_Y;
+            a->indexReg=indexReg;
         } else a->base=(Uint32)(uintptr_t)(dataBank->pMem+addr);
         return TRUE;
     }
-    if (!indexed && bank>=0x40 && bank<0x60 && k->bw && k->bwMask!=0xffffffffu) {
+    if (bank>=0x40 && bank<0x60 && k->bw && k->bwMask!=0xffffffffu) {
         const Uint32 off=addr&0x3ffffu;
         if (write && !(k->config&0x10000u) && off<k->bwProtected) return FALSE;
         if ((off&k->bwMask)+o->width>k->bwMask+1u || off+o->width>0x40000u) return FALSE;
+        if (indexed) {
+            const Uint32 physical=off&k->bwMask;
+            const Uint32 upperBank=0x10000u-o->width+1u;
+            const Uint32 upperPhysical=low+k->bwMask+1u-physical-o->width+1u;
+            a->base=(Uint32)(uintptr_t)(k->bw+physical)-low;
+            a->lower=low;a->upper=upperBank<upperPhysical?upperBank:upperPhysical;
+            a->indexReg=indexReg;a->device=SNCPU_SA1_BUS_BWRAM;return TRUE;
+        }
         a->base=(Uint32)(uintptr_t)(k->bw+(off&k->bwMask));a->device=SNCPU_SA1_BUS_BWRAM;return TRUE;
     }
     return FALSE;
@@ -318,6 +359,21 @@ static void SJEmitOp(SJEmitter *e,const SJKey *key,const SJOp *o,const SJAddress
             SJI(e,12,SJ_DATA,SJ_DATA,mask);SJSetReg(e,o->reg,width,SJ_DATA);SJNFlags(e,SJ_DATA,width);
         } else if (o->kind==SJ_TRANSFER) {
             SJI(e,12,SJ_DATA,o->source,mask);SJSetReg(e,o->reg,width,SJ_DATA);SJNFlags(e,SJ_DATA,width);
+        } else if (o->kind==SJ_SHIFT) {
+            const Bool right=(o->branch&0x40)!=0;
+            const Bool rotate=(o->branch&0x20)!=0;
+            SJI(e,12,SJ_DATA,SJ_A,mask);
+            if (rotate) SJI(e,12,SJ_V1,SJ_P,SNCPU_FLAG_C);
+            if (right) SJI(e,12,SJ_V0,SJ_DATA,1);
+            else SJS(e,2,SJ_V0,SJ_DATA,width==2?15:7);
+            SJI(e,12,SJ_P,SJ_P,0xfe);SJR(e,0x25,SJ_P,SJ_P,SJ_V0);
+            SJS(e,right?2:0,SJ_DATA,SJ_DATA,1);
+            if (rotate) {
+                if (right) SJS(e,0,SJ_V1,SJ_V1,width==2?15:7);
+                SJR(e,0x25,SJ_DATA,SJ_DATA,SJ_V1);
+            }
+            SJI(e,12,SJ_DATA,SJ_DATA,mask);SJSetReg(e,SJ_A,width,SJ_DATA);
+            SJNFlags(e,SJ_DATA,width);
         } else if (o->kind==SJ_FLAG) {
             if (o->operand==0x38) SJI(e,13,SJ_P,SJ_P,SNCPU_FLAG_C);
             else SJI(e,12,SJ_P,SJ_P,o->operand==0x18?0xfe:0xbf);
@@ -383,28 +439,49 @@ static Uint16 SJCompile(const SNCpuT *cpu,SJSlot *slot,const SJKey *key)
 {
     Uint32 *nativeCode=g_SAJitCode[slot-g_SAJit];
     SJEmitter e={nativeCode,0,{0},0,FALSE};
-    SJI(&e,0x23,SJ_END,SJ_CPU,32);SJI(&e,0x23,SJ_V0,SJ_CPU,20);
-    SJR(&e,0x23,SJ_CLOCK,SJ_END,SJ_V0);SJMove(&e,SJ_MC,0);SJMove(&e,SJ_CONFLICT,0);
-    SJI(&e,0x25,SJ_A,SJ_CPU,0);SJI(&e,0x25,SJ_X,SJ_CPU,2);SJI(&e,0x25,SJ_Y,SJ_CPU,4);
-    SJI(&e,0x24,SJ_P,SJ_CPU,8);SJI(&e,0x23,SJ_PC,SJ_CPU,12);SJI(&e,0x24,SJ_BUS,SJ_CPU,52);
-    if (!(key->freeRows&(1u<<SNCPU_SA1_BUS_ROM)))
-        SJLi(&e,SJ_ROM,(Uint32)(uintptr_t)g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM]);
-    Uint32 pc=key->pc,ops=0;
-    while (ops<SJ_MAXOPS && e.n<SJ_WORDS-110u) {
+    SJOp plan[SJ_MAXOPS];SJAddress addresses[SJ_MAXOPS];
+    Uint32 pc=key->pc,planned=0,need=0,dirty=0;
+    while (planned<SJ_MAXOPS) {
         if ((pc>>SNCPU_BANK_SHIFT)!=(key->pc>>SNCPU_BANK_SHIFT)) break;
         Uint32 avail=SNCPU_BANK_SIZE-(pc&SNCPU_BANK_MASK);
         if (avail>0x10000u-(pc&0xffffu)) avail=0x10000u-(pc&0xffffu);
         const Uint8 *code=key->mapping+pc;
-        SJOp o;SJAddress a;
-        if (!SJDecode(&o,code,avail,key)||!SJResolve(cpu,&o,key,&a)||
-            (pc&0xffffu)+o.len>=0x10000u) break;
-        if (o.kind==SJ_BRANCH) {
-            const Int32 dest=(Int32)(pc&0xffffu)+2+(Int8)o.operand;
+        SJOp *o=&plan[planned];SJAddress *a=&addresses[planned];
+        if (!SJDecode(o,code,avail,key)||!SJResolve(cpu,o,key,a)||
+            (pc&0xffffu)+o->len>=0x10000u) break;
+        if (o->kind==SJ_BRANCH) {
+            const Int32 dest=(Int32)(pc&0xffffu)+2+(Int8)o->operand;
             if (dest<0||dest>0xffff||avail<=2) break;
         }
-        if (o.mode==SJ_REG) o.branch=code[0];
-        SJEmitOp(&e,key,&o,&a);++ops;pc+=o.len;
-        if (o.kind==SJ_BRANCH) break;
+        if (o->mode==SJ_REG) o->branch=code[0];
+        if (a->indexReg) need|=1u<<a->indexReg;
+        if (o->kind!=SJ_NOP) {
+            if (o->kind!=SJ_FLAG && o->kind!=SJ_BRANCH) need|=1u<<o->reg;
+            if (o->kind==SJ_TRANSFER) need|=1u<<o->source;
+            if (o->kind!=SJ_STORE) need|=1u<<SJ_P;
+            if (o->kind!=SJ_STORE && o->kind!=SJ_BRANCH) {
+                dirty|=1u<<SJ_P;
+                if (o->kind!=SJ_COMPARE && o->kind!=SJ_BIT && o->kind!=SJ_FLAG)
+                    dirty|=1u<<o->reg;
+            }
+        }
+        ++planned;pc+=o->len;
+        if (o->kind==SJ_BRANCH) break;
+    }
+    SJI(&e,0x23,SJ_END,SJ_CPU,32);SJI(&e,0x23,SJ_V0,SJ_CPU,20);
+    SJR(&e,0x23,SJ_CLOCK,SJ_END,SJ_V0);SJMove(&e,SJ_MC,0);SJMove(&e,SJ_CONFLICT,0);
+    if (need&(1u<<SJ_A)) SJI(&e,0x25,SJ_A,SJ_CPU,0);
+    if (need&(1u<<SJ_X)) SJI(&e,0x25,SJ_X,SJ_CPU,2);
+    if (need&(1u<<SJ_Y)) SJI(&e,0x25,SJ_Y,SJ_CPU,4);
+    if (need&(1u<<SJ_P)) SJI(&e,0x24,SJ_P,SJ_CPU,8);
+    SJI(&e,0x23,SJ_PC,SJ_CPU,12);SJI(&e,0x24,SJ_BUS,SJ_CPU,52);
+    if (!(key->freeRows&(1u<<SNCPU_SA1_BUS_ROM)))
+        SJLi(&e,SJ_ROM,(Uint32)(uintptr_t)g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM]);
+    Uint32 ops=0;
+    for (;ops<planned && e.n<SJ_WORDS-110u;) {
+        const SJOp *o=&plan[ops];
+        SJEmitOp(&e,key,o,&addresses[ops]);++ops;
+        if (o->kind==SJ_BRANCH) break;
         SJR(&e,0x2b,SJ_V0,SJ_CLOCK,SJ_END);SJExitIf(&e,4,SJ_V0,0);
     }
     /* One- and two-op leaves rarely amortize EE entry/exit. Retain them
@@ -417,8 +494,11 @@ static Uint16 SJCompile(const SNCpuT *cpu,SJSlot *slot,const SJKey *key)
     const Uint32 exit=e.n;
     for (Uint32 i=0;i<e.exitCount;++i) e.code[e.exits[i]]|=(exit-e.exits[i]-1u)&0xffffu;
     SJR(&e,0x23,SJ_V0,SJ_END,SJ_CLOCK);SJI(&e,0x2b,SJ_V0,SJ_CPU,20);
-    SJI(&e,0x29,SJ_A,SJ_CPU,0);SJI(&e,0x29,SJ_X,SJ_CPU,2);SJI(&e,0x29,SJ_Y,SJ_CPU,4);
-    SJI(&e,0x28,SJ_P,SJ_CPU,8);SJI(&e,0x2b,SJ_PC,SJ_CPU,12);SJI(&e,0x28,SJ_BUS,SJ_CPU,52);
+    if (dirty&(1u<<SJ_A)) SJI(&e,0x29,SJ_A,SJ_CPU,0);
+    if (dirty&(1u<<SJ_X)) SJI(&e,0x29,SJ_X,SJ_CPU,2);
+    if (dirty&(1u<<SJ_Y)) SJI(&e,0x29,SJ_Y,SJ_CPU,4);
+    if (dirty&(1u<<SJ_P)) SJI(&e,0x28,SJ_P,SJ_CPU,8);
+    SJI(&e,0x2b,SJ_PC,SJ_CPU,12);SJI(&e,0x28,SJ_BUS,SJ_CPU,52);
     SJI(&e,0x23,SJ_V0,SJ_CPU,56);SJR(&e,0x21,SJ_V0,SJ_V0,SJ_MC);SJI(&e,0x2b,SJ_V0,SJ_CPU,56);
     SJR(&e,8,0,SJ_RA,0);SJMove(&e,SJ_V0,SJ_CONFLICT);
     if (e.failed) return 0;
