@@ -6929,6 +6929,22 @@ Int32 SNGSU::StopFreeClocks() const
     if (off > 510 || !(m_CacheValid & (1u << (off >> 4)))) return 0;
     const Uint8 *c = m_Cache + off;
     const Int32 clock = m_PipelineFetchClocks;
+#if SNGSU_DOOM_PLOT_KERNEL && !SNDBG_DEEP
+    // A fully verified two-colour raster LOOP is STOP-free, including
+    // the first three slice-entry rotations. Keep the prefix clean:
+    // dirty ALT1 can turn PLOT into RPIX, and WITH can make FROM write
+    // a destination register (possibly PC). The delay PLOT, COLOR,
+    // PLOT and FROM R4 then follow the live cache without a branch
+    // until LOOP. The initial distance is subtracted from the lower
+    // bound; a taken LOOP always returns to the delay PLOT. Bus waits
+    // can only lengthen this bound, not bring STOP/IRQ forward.
+    if (!m_Sreg && !m_Dreg && !m_bAlt1 && !m_bAlt2 && !m_bB &&
+        IsDoomPlotLoop(off) &&
+        m_Pipeline == (distance ? c[distance - 1] : 0x4c))
+    {
+        return ((Int32)taken * 6 - (Int32)distance) * clock;
+    }
+#endif
     if (off <= 508 && (m_CacheValid & (1u << ((off + 3) >> 4))) &&
         c[0] == 0x31 && c[1] == 0xd1 && c[2] == 0x3c && c[3] == 0xd1 &&
         m_Pipeline == c[(distance + 3) & 3])
