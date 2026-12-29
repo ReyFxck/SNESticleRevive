@@ -58,6 +58,61 @@ static Uint8 SnesSuperFXSnoozeVector(Uint32 uAddr)
 #include "snppubglinecache.h"
 #include "snppuvramstamp.h"
 
+namespace {
+enum Phase { Other, HostCpu, Sa1Step, Paired, Video, Spc, Mixer, Dma, PhaseCount };
+Uint64 phaseCycles[PhaseCount], sampledCore;
+Uint32 sampledFrames, sourceFrame, previousTick;
+Phase phase;
+bool capturePhase;
+
+struct FramePart {
+    Phase saved;
+    explicit FramePart(Phase next) {
+        if (!capturePhase) return;
+        const Uint32 now=ProfCtrGetCycle();
+        phaseCycles[phase]+=(Uint32)(now-previousTick);
+        previousTick=now;
+        saved=phase;
+        phase=next;
+    }
+    ~FramePart() {
+        if (!capturePhase) return;
+        const Uint32 now=ProfCtrGetCycle();
+        phaseCycles[phase]+=(Uint32)(now-previousTick);
+        previousTick=now;
+        phase=saved;
+    }
+};
+
+void ProbeBeginFrame(bool sa1) {
+    capturePhase=sa1 && (sourceFrame&7u)==((sourceFrame>>3)&7u);
+    if (!capturePhase) return;
+    phase=Other;
+    previousTick=ProfCtrGetCycle();
+}
+
+void ProbeEndFrame(Uint32 frameStart,bool sa1) {
+    if (!sa1) return;
+    const Uint32 now=ProfCtrGetCycle();
+    if (capturePhase) {
+        phaseCycles[phase]+=(Uint32)(now-previousTick);
+        ++sampledFrames;
+        sampledCore+=(Uint32)(now-frameStart);
+        capturePhase=false;
+    }
+    if (++sourceFrame%120u) return;
+    DLog("[sa1-frame-parts] f=%u n=%u total=%llu cpu=%llu step=%llu paired=%llu video=%llu spc=%llu mix=%llu dma=%llu other=%llu",
+         (unsigned)sourceFrame,(unsigned)sampledFrames,(unsigned long long)sampledCore,
+         (unsigned long long)phaseCycles[HostCpu],(unsigned long long)phaseCycles[Sa1Step],
+         (unsigned long long)phaseCycles[Paired],(unsigned long long)phaseCycles[Video],
+         (unsigned long long)phaseCycles[Spc],(unsigned long long)phaseCycles[Mixer],
+         (unsigned long long)phaseCycles[Dma],(unsigned long long)phaseCycles[Other]);
+    sampledFrames=0;
+    sampledCore=0;
+    memset(phaseCycles,0,sizeof(phaseCycles));
+}
+} // namespace
+
 #if SNES_TARGET_PROFILE
 SnesTargetProfileFrameT g_SnesTargetProfile;
 Bool g_SnesTargetProfileEnabled = FALSE;
@@ -681,6 +736,7 @@ static void SnesDbgResetSession(void)
 
 void SnesSystem::SyncSPC(Int32 uExtra)
 {
+    FramePart framePart(Spc);
 	Int32 nCycles;
 
     Uint32 CpuTime = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_TOTAL);
@@ -733,6 +789,7 @@ void SnesSystem::SyncSA1To(Int32 nClock)
 		return;
 	}
 
+    FramePart framePart(Sa1Step);
 #if SNDBG_LOG
 	const Bool bSample = ((g_SA1SyncCalls++ & 63u) == 0);
 	Uint32 uSA1Start = ProfCtrGetCycle();
@@ -857,6 +914,7 @@ void SnesSystem::AssertTimerIRQ()
 inline void SnesSystem::SyncPPU()
 {
 	if (!m_PPU.NeedsSync(m_uLine)) return;
+    FramePart framePart(Video);
 #if SNDBG_LOG
     const Bool queueOnly = !m_PPU.HasPendingLines(m_uLine);
 	Uint32 _tSync = ProfCtrGetCycle();
@@ -2554,6 +2612,7 @@ Bool SnesSystem::TryPairedSA1Poll(const SNCPUSA1HostPollPair *pairs, Uint32 coun
         m_Cpu.nAbortCycles || m_nSA1LineClock>SNES_CYCLESPERLINE)
         return FALSE;
     SNCPUSA1PairedResult result;
+    FramePart framePart(Paired);
 #if SNDBG_LOG
     ++g_SA1PairedAttempts;
     const Uint32 start=ProfCtrGetCycle();
@@ -3993,6 +4052,7 @@ Bool SnesSystem::TryExecuteGSUPoll()
 
 void SnesSystem::ExecuteCPU(Int32 nCycles)
 {
+    FramePart framePart(HostCpu);
     // increment cycle counter
     SNCPUAddCycles( &m_Cpu, nCycles );
 
@@ -4121,13 +4181,13 @@ void SnesSystem::ExecuteCPU(Int32 nCycles)
                 // this function automatically subtracts from the CPU cycle count as it transfers each byte
 #if 1
                 SNTARGET_BEGIN(_targetMDMA);
-                m_DMAC.ProcessMDMA();
+                { FramePart framePart(Dma); m_DMAC.ProcessMDMA(); }
                 SNTARGET_END(MDMA, _targetMDMA);
 #else
                 {
                     int n = m_Cpu.Cycles;
                     m_Cpu.Cycles = 100000;
-                    m_DMAC.ProcessMDMA();
+                    { FramePart framePart(Dma); m_DMAC.ProcessMDMA(); }
                     m_Cpu.Cycles += n - 100000;
                 }
 #endif
@@ -4555,7 +4615,7 @@ void SnesSystem::ExecuteLine()
 		Uint32 _gsuBeforeHDMA = g_TmgCycGSU;
 #endif
         SNTARGET_BEGIN(_targetHDMA);
-        m_DMAC.ProcessHDMA(m_uLine);
+        { FramePart framePart(Dma); m_DMAC.ProcessHDMA(m_uLine); }
         SNTARGET_END(HDMA, _targetHDMA);
 #if SNDBG_LOG
 		g_TmgCycHDMA += ProfCtrGetCycle() - _tHDMA - (g_TmgCycGSU - _gsuBeforeHDMA);
@@ -4598,6 +4658,8 @@ void SnesSystem::ExecuteLine()
 
 void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, CMixBuffer *pSound, ModeE eMode)
 {
+    const Uint32 probeFrameStart=ProfCtrGetCycle();
+    ProbeBeginFrame(m_bSA1);
     m_uLine = 0;
 
 	/* The hidden frame-wrap line is line 0, not a continuation of VBlank.
@@ -4731,7 +4793,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	m_DMAC.BeginHDMA();
 
 	SNTARGET_BEGIN(_targetRenderBegin);
-	m_PPURender.BeginRender(pTarget);
+	{ FramePart framePart(Video); m_PPURender.BeginRender(pTarget); }
 	SNTARGET_END(RenderBegin, _targetRenderBegin);
 	m_PPU.BeginFrame();
 
@@ -4781,7 +4843,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 
 	m_PPU.EndFrame();
 	SNTARGET_BEGIN(_targetRenderEnd);
-	m_PPURender.EndRender();
+	{ FramePart framePart(Video); m_PPURender.EndRender(); }
 	SNTARGET_END(RenderEnd, _targetRenderEnd);
 
 	// confirmed:
@@ -4835,6 +4897,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	Uint32 _tMix = ProfCtrGetCycle();
 #endif
 	SNTARGET_BEGIN(_targetMix);
+    { FramePart framePart(Mixer);
 	if(m_MSU1.Enabled()){
         class MSUMix : public CMixBuffer {
             CMixBuffer *out;SNMSU1 &chip;Uint32 rate=32000;
@@ -4856,6 +4919,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
             m_MSU1.Mix(nullptr,nullptr,(phase+1)*32000/hz-phase*32000/hz,32000);
         }
     }else m_SpcDspMixer.Mix(pSound);
+    }
 	SNTARGET_END(Mix, _targetMix);
 #if SNDBG_LOG
 	g_TmgCycMix += ProfCtrGetCycle() - _tMix;
@@ -5833,6 +5897,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	}
 #endif
 
+    ProbeEndFrame(probeFrameStart,m_bSA1);
 	m_uFrame++;
 }
 
