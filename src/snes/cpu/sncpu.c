@@ -64,15 +64,18 @@ static Bool SNCPUSA1DecodeWordPollPair(SNCpuT *cpu, const Uint8 *code,
                                     Uint32 pc, SNCPUSA1WordPollPair *pair)
 {
     Uint32 addr,low;
-    if (code[0]!=0x2c) return FALSE;
+    const Bool load=code[0]==0xadu;
+    const Bool byte=(cpu->Regs.rP&SNCPU_FLAG_M)!=0;
+    if (!load && (code[0]!=0x2c || byte)) return FALSE;
     switch (code[3]) {
     case 0x10:case 0x30:case 0x50:case 0x70:case 0xd0:case 0xf0:break;
     default:return FALSE;
     }
+    if (load && (code[3]==0x50u || code[3]==0x70u)) return FALSE;
     addr=cpu->Regs.rDB|code[1]|((Uint32)code[2]<<8);
     low=addr&0xffffu;
     if (SNCPUSA1BusType(addr,TRUE)!=SNCPU_SA1_BUS_IRAM ||
-        !((low<0x7ffu)||(low>=0x3000u&&low<0x37ffu)) ||
+        !((low<=0x7ffu-!byte)||(low>=0x3000u&&low<=0x37ffu-!byte)) ||
         cpu->Bank[addr>>SNCPU_BANK_SHIFT].uBankCycle!=SNCPU_CYCLE_FAST)
         return FALSE;
     pair->addr=low&0x7ffu;
@@ -111,6 +114,54 @@ static inline Uint32 SNCPUSA1WordPollByte(Uint32 clock,const Uint8 *row,
     return clock+SNCPU_CYCLE_FAST+penalty;
 }
 
+/* A closed absolute LDA wait uses the same immutable decode and shared
+   RAM timing as BIT, while retaining the accumulator and open bus. */
+static Uint32 SNCPUSA1ExecuteLoadPoll(SNCpuT *cpu,const SNCPUSA1WordPollCache *c,
+    Int32 phase, Uint32 now)
+{
+    const SNCPUSA1WordPollPair *pair=&c->pair[0];
+    const Uint32 limit=now+(Uint32)cpu->Cycles;
+    if (limit>SNCPU_SA1_BUS_UNIT_MAX-96u) return 0;
+    const Uint8 *rom=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+    const Uint8 *iram=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
+    const Uint32 lo=g_SNCPU_SA1IRAM[pair->addr];
+    const Uint32 hi=c->dataBytes==2?g_SNCPU_SA1IRAM[pair->addr+1u]:lo;
+    const Uint32 value=c->dataBytes==2?lo|(hi<<8):lo;
+    const Uint32 nz=(hi&SNCPU_FLAG_N)|(value?0:SNCPU_FLAG_Z);
+    Uint32 clock=now, pc=c->start+(phase?3u:0u), p=cpu->Regs.rP;
+    Uint32 machine=0, bus=cpu->uOpenBus, a=cpu->Regs.rA.w;
+    while (clock<limit) {
+        if (pc==c->start) {
+            clock+=SNCPU_CYCLE_FAST+rom[clock];
+            clock+=SNCPU_CYCLE_FAST+rom[clock];
+            clock+=SNCPU_CYCLE_FAST+rom[clock];
+            clock+=SNCPU_CYCLE_FAST+iram[clock];
+            if (c->dataBytes==2) clock+=SNCPU_CYCLE_FAST+iram[clock];
+            machine+=3u+c->dataBytes;
+            a=c->dataBytes==2?value:((a&0xff00u)|value);
+            p=(p&~(SNCPU_FLAG_N|SNCPU_FLAG_Z))|nz;
+            bus=hi; pc+=3;
+            if (clock>=limit) break;
+        }
+        clock+=SNCPU_CYCLE_FAST+rom[clock];
+        clock+=SNCPU_CYCLE_FAST+rom[clock];
+        machine+=2;
+        bus=pair->rel;
+        if ((p&pair->mask)!=pair->want) {pc+=2;break;}
+        ++machine;
+        clock+=SNCPU_CYCLE_FAST;
+        pc=c->start;
+    }
+    const Uint32 elapsed=clock-now;
+    cpu->Cycles-=(Int32)elapsed;
+    cpu->uCpuCycleCount+=machine;
+    cpu->Regs.rPC=pc; cpu->Regs.rP=(Uint8)p;
+    cpu->Regs.rA.w=(Uint16)a; cpu->uOpenBus=(Uint8)bus;
+    if (p&SNCPU_FLAG_X) {cpu->Regs.rX.w&=0xff;cpu->Regs.rY.w&=0xff;}
+    g_SNCPU_SA1BusConflictTicks+=(elapsed-machine*SNCPU_CYCLE_FAST)/SNCPU_CYCLE_FAST;
+    return machine;
+}
+
 Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
 {
     Uint32 pc=cpu->Regs.rPC, p=cpu->Regs.rP, cycle, limit, elapsed, machine=0, conflict=0;
@@ -122,16 +173,17 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
     const Int32 now=SNCPUGetCounter(cpu,SNCPU_COUNTER_LINE);
     const SNCpuBankT *bank=&cpu->Bank[pc>>SNCPU_BANK_SHIFT];
     Int32 phase;
-    if (cpu->Cycles<=0 || now<0 || cpu->Regs.rE || (p&SNCPU_FLAG_M) ||
+    const Uint8 dataBytes=(p&SNCPU_FLAG_M)?1:2;
+    if (cpu->Cycles<=0 || now<0 || cpu->Regs.rE ||
         cpu->uSignal || cpu->nAbortCycles || !g_SNCPU_SA1IRAM ||
         !bank->pMem || bank->bRAM || bank->uBankCycle!=SNCPU_CYCLE_FAST)
         return 0;
     phase=SNCPUSA1WordPollPhase(c,pc);
-    if (phase<0 || c->mapping!=bank->pMem || c->db!=cpu->Regs.rDB) {
+    if (phase<0 || c->mapping!=bank->pMem || c->db!=cpu->Regs.rDB || c->dataBytes!=dataBytes) {
         Uint32 back,page=pc&~((Uint32)SNCPU_BANK_MASK);
         Uint8 op=bank->pMem[pc];
         SNCPUSA1WordPollCache next = {0};
-        if (op!=0x2c && op!=0x10 && op!=0x30 && op!=0x50 &&
+        if (op!=0xad && op!=0x2c && op!=0x10 && op!=0x30 && op!=0x50 &&
             op!=0x70 && op!=0xd0 && op!=0xf0) return 0;
         if (SNCPUSA1BusType(pc,TRUE)!=SNCPU_SA1_BUS_ROM) return 0;
         for (back=0;back<=8 && back<=pc-page;++back) {
@@ -141,7 +193,10 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
             const Uint8 *code=bank->pMem+start;
             if (!SNCPUSA1DecodeWordPollPair(cpu,code,start,&next.pair[0])) continue;
             next.count=0;
-            if (start-page<=SNCPU_BANK_SIZE-10 && (start&0xffffu)<=0xfff5u &&
+            next.loadsAccumulator=code[0]==0xadu;
+            next.dataBytes=dataBytes;
+            if (!next.loadsAccumulator && start-page<=SNCPU_BANK_SIZE-10 &&
+                (start&0xffffu)<=0xfff5u && code[5]==0x2cu &&
                 SNCPUSA1DecodeWordPollPair(cpu,code+5,start+5,&next.pair[1]) &&
                 next.pair[1].target==start &&
                 (next.pair[0].target==start || next.pair[0].target>=start+10))
@@ -154,6 +209,7 @@ Uint32 SNCPUSA1ExecuteWordPoll(SNCpuT *cpu, SNCPUSA1WordPollCache *c)
         }
         if (back>8 || back>pc-page || phase<0) return 0;
     }
+    if (c->loadsAccumulator) return SNCPUSA1ExecuteLoadPoll(cpu,c,phase,(Uint32)now);
     cycle=(Uint32)now; limit=cycle+(Uint32)cpu->Cycles;
     /* Use the exact rows directly for short slices and a contended
        prefix of longer slices. Rows are zero outside their dirty ranges.
@@ -912,7 +968,7 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     const Int32 saNow=SNCPUGetCounter(sa1,SNCPU_COUNTER_LINE);
     const Int32 saDeadline=sa1->Counter[SNCPU_COUNTER_LINE];
     if (!count || count>2 || !cache->count || cache->count>2 ||
-        !cache->mapping || hostNow<0 || saNow<0 || saDeadline<0 ||
+        !cache->mapping || cache->loadsAccumulator || hostNow<0 || saNow<0 || saDeadline<0 ||
         (Uint32)hostNow<initialClock || (Uint32)hostNow>=lineLimit ||
         (Uint32)saNow>SNCPU_SA1_BUS_UNIT_MAX-96u || sa1->Cycles>0 ||
         !g_SNCPU_SA1IRAM || host->Cycles<=0 || host->nAbortCycles ||
