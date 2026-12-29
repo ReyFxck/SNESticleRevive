@@ -10,6 +10,7 @@
 #include "types.h"
 #include "console.h"
 #include "snppu.h"
+#include "snppuvramlane.h"
 #include "prof.h"
 #include "sntiming.h"
 #include "sndebug.h"
@@ -284,6 +285,44 @@ void SnesPPU::WriteVMDATALH(Uint8 uDataL, Uint8 uDataH)
 				m_pRender->UpdateVRAM(uVramAddr);
 		}
 	}
+}
+
+/* DMA modes 0/2/6 may upload either VRAM byte lane independently (Mode 7
+   separates its map and pixel bytes). The existing DMA chunk already
+   establishes VBlank/forced blank; no guest access or rendering happens
+   in its middle. Defer only renderer dirtiness, never the data or clocks. */
+void SnesPPU::WriteVMDATALaneBlock(const Uint8 *pData, Int32 nBytes, Bool high)
+{
+    if (nBytes <= 0) return;
+    const Uint32 port = high ? 1u : 0u;
+    if (nBytes >= 2 && nBytes <= 0x8000 &&
+        ((m_Regs.vmain >> 2) & 3) == 0 && m_Regs.vminc[port] == 1)
+    {
+        const Uint32 count = (Uint32)nBytes;
+        const Uint32 first = m_Regs.vmaddr.w & 0x7fffu;
+        const SnesPPUVramLaneResult changed = high
+            ? SnesPPUCopyVRAMLane<8>(m_VRAM, first, pData, count)
+            : SnesPPUCopyVRAMLane<0>(m_VRAM, first, pData, count);
+        m_Regs.vmaddr.w = (Uint16)(m_Regs.vmaddr.w + count);
+#if SNDBG_LOG
+        g_DbgVRAMWrites += count;
+        g_DbgVRAMIdenticalBytes += changed.identical;
+        if (changed.first == count) ++g_DbgVRAMIdenticalBlocks;
+#endif
+#if SNDBG_DEEP
+        g_DbgPPURegWrites[0x18 + port] += count;
+#endif
+        if (m_pRender && changed.first < changed.end)
+            m_pRender->UpdateVRAMRange((first + changed.first) & 0x7fffu,
+                                       changed.end - changed.first);
+        return;
+    }
+    // All remapped, non-unit, and non-incrementing phases retain the
+    // original port path, including 16-bit VMADD wrap and debug counts.
+    if (high)
+        while (nBytes-- > 0) WriteVMDATAH(*pData++);
+    else
+        while (nBytes-- > 0) WriteVMDATAL(*pData++);
 }
 
 void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nBytes)

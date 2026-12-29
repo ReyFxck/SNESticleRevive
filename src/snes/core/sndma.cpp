@@ -720,7 +720,7 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, const Uint8 *pData, Int32 nBytes)
 
 		case 0x18:
 			if (bVRAMAllowed)
-				while (nBytes-- > 0) m_pPPU->WriteVMDATAL(*pData++);
+				m_pPPU->WriteVMDATALaneBlock(pData, nBytes, FALSE);
 			else
 				while (nBytes-- > 0)
 				{
@@ -731,7 +731,7 @@ void SnesDMAC::TransferData(SnesDMAChT *pChan, const Uint8 *pData, Int32 nBytes)
 
 		case 0x19:
 			if (bVRAMAllowed)
-				while (nBytes-- > 0) m_pPPU->WriteVMDATAH(*pData++);
+				m_pPPU->WriteVMDATALaneBlock(pData, nBytes, TRUE);
 			else
 				while (nBytes-- > 0)
 				{

@@ -290,6 +290,8 @@ public:
 	void                    WriteVMDATAH(Uint8 uData);
 	void                    WriteVMDATALH(Uint8 uDataL, Uint8 uDataH);
 	void                    WriteVMDATABlock(const Uint8 *pData, Int32 nBytes);
+    // Caller established VRAM access for this staged DMA burst.
+    void                    WriteVMDATALaneBlock(const Uint8 *pData, Int32 nBytes, Bool high);
 	void                    Write8(Uint32 uAddr, Uint8 uData);
 	/* CPU/DMA timed B-bus accessors. These preserve port-address side effects
 	   even when active display redirects or blocks the underlying memory. */
