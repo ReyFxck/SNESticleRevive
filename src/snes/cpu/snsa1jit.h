@@ -344,7 +344,13 @@ static Uint16 SJCompile(SJSlot *slot,const SJKey *key)
         if (o.kind==SJ_BRANCH) break;
         SJR(&e,0x2b,SJ_V0,SJ_CLOCK,SJ_END);SJExitIf(&e,4,SJ_V0,0);
     }
+    /* One- and two-op leaves rarely amortize EE entry/exit. Retain them
+       for the verifier, but reject them for native timing experiments. */
+#if SNCPU_SA1_NATIVE_VERIFY
     if (!ops || e.failed) return 0;
+#else
+    if (ops<3 || e.failed) return 0;
+#endif
     const Uint32 exit=e.n;
     for (Uint32 i=0;i<e.exitCount;++i) e.code[e.exits[i]]|=(exit-e.exits[i]-1u)&0xffffu;
     SJR(&e,0x23,SJ_V0,SJ_END,SJ_CLOCK);SJI(&e,0x2b,SJ_V0,SJ_CPU,20);
