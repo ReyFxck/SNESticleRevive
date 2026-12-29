@@ -129,6 +129,8 @@ public:
 #if defined(__mips__)
     Bool RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
         Uint32 count, Uint32 clock, Uint32 lineLimit, SNCPUSA1PairedResult *result);
+    Bool RunHostStatusPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
+        Uint32 count, Uint32 clock, Uint32 lineLimit, SNCPUSA1PairedResult *result);
 #endif
 
 	Bool   IsRunning() const { return m_State.Running; }
