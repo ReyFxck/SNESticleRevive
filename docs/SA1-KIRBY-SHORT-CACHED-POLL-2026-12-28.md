@@ -157,3 +157,52 @@ and Record from 598 to 584. This is static code-size evidence, not
 a measured FPS result.
 Evaluate the same Kirby gameplay checkpoint with a native EE ELF before
 ascribing any improvement.
+
+
+## Native block JIT replay — 2026-12-29
+
+Rechecked the opt-in native block compiler on the user-supplied Kirby
+Super Star image using the strict headless PCSX2 configuration. Seven
+120-source-frame neutral-input windows (frames 120–840), identical ROM,
+and the same diagnostic level. No ROM, BIOS, screen capture or private
+save/log is included.
+
+| Diag1 configuration | Mean core ms/frame | Mean observed guest cadence (FPS) | Native attempts | Native hits | Guest machine cycles/hit |
+|---|---:|---:|---:|---:|---:|
+| Main interpreter (`ac817cb`) | 43.031 | 19.838 | 0 | 0 | — |
+| Original native blocks (`f7f68d0`) | 45.859 | 19.138 | 2,167,751 | 632,822 | 4.819 |
+| Longer-slice admission (`1940735`) | 44.833 | 19.531 | 1,194,978 | 148,324 | 13.588 |
+
+CPU/SPC state, SA-1 register/tick reports, bus conflict/drop counts,
+GS pixel reports and video counters matched at all seven sampled
+windows, for both native versions. These are sampled states, not a
+proof of exhaustive instruction correctness. With a separate normal
+input run the original native image also continued producing frames.
+
+The direct JIT's fixed lookup, entry and spill cost outweighed instruction
+savings: many short calls retired only a few guest machine cycles. The
+opt-in path now attempts native execution only with at least 48 master
+clock units remaining, and compiles ordinary leaves of at least three
+guest instructions. Shorter work falls back to the existing assembly
+dispatcher. This cuts attempts by 44.9% and improves the original native
+mean by 2.24%, but remains 4.19% slower than the default interpreter.
+It is not enabled in Release or ordinary Diag1.
+
+The separate `diag1-sa1-verify` variant samples native leaves, snapshots
+architectural CPU state and cartridge RAM, replays each admitted instruction
+through the R5900 interpreter at the original clock, checks state/memory/
+conflict counts, and commits only the interpreter result. It samples up to
+16 executions per compiled slot and disables a divergent slot. It permits
+short leaves for coverage; do not use it to measure performance. The first
+five windows produced 1,777 sampled comparisons and zero differences;
+the reported architectural states also matched the default at all five
+windows. It is still a diagnostic, not proof of all gameplay correctness.
+
+The two isolated CI artifacts can be built with
+`bash .github/ci/build-variant.sh diag1-sa1-jit` or
+`bash .github/ci/build-variant.sh diag1-sa1-verify`. Normal CI and Release
+keep their existing variant set and JIT-disabled defaults.
+Native CI runs: 52542005372 (original/verify) and 52542754751 (longer
+slices/verify). No change to emulated timing, frameskip, DSP-4 or Super FX.
+Next work should target the lookup/admission overhead and longer verified
+blocks, rather than adding opcodes or promoting the JIT solely on coverage.

@@ -1593,12 +1593,19 @@ Bool SNSA1::ExecuteCpuFast()
 #endif
 	}
 #if SNCPU_SA1_NATIVE_JIT
-    if (m_Cpu.Cycles>0 && !m_State.DMARunning && !m_State.ArithmeticPending &&
+    /* The native entry has a fixed lookup, register-load and spill cost.
+       Keep short synchronization slices on the existing ASM dispatch. */
+#if SNCPU_SA1_NATIVE_VERIFY
+    const Int32 nativeMinimum = 1;
+#else
+    const Int32 nativeMinimum = 48;
+#endif
+    if (m_Cpu.Cycles>=nativeMinimum && !m_State.DMARunning && !m_State.ArithmeticPending &&
         !m_State.NMIPending && !m_State.TimerMatch && !m_Cpu.uSignal) {
         /* Native leaves may exit on a mapping-ineligible instruction or
            a budget boundary. Unsupported work returns to the exact ASM
            interpreter, never to a guessed instruction implementation. */
-        for (unsigned i=0;i<2 && m_Cpu.Cycles>0;++i)
+        for (unsigned i=0;i<2 && m_Cpu.Cycles>=nativeMinimum;++i)
             if (!SNCPUSA1ExecuteNative(&m_Cpu)) break;
     }
 #endif
@@ -2046,3 +2053,4 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 	}
 	RunScheduled(uTicks, nBusClock, pBusCycles);
 }
+

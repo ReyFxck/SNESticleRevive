@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 case "${1:-}" in
     release) diagnostics=0; target_profile=${CI_TARGET_PROFILE:-0}; filename=SNESticle.elf ;;
+    diag1-sa1-jit) diagnostics=1; target_profile=0; filename=SNESticle-diag1-sa1-jit.elf ;;
+    diag1-sa1-verify) diagnostics=1; target_profile=0; filename=SNESticle-diag1-sa1-verify.elf ;;
     diag1) diagnostics=1; target_profile=0; filename=SNESticle-diag1.elf ;;
     diag1-hires) diagnostics=1; target_profile=0; filename=SNESticle-diag1-hires.elf ;;
     diag2) diagnostics=2; target_profile=0; filename=SNESticle-diag2.elf ;;
@@ -25,7 +27,7 @@ case "${1:-}" in
     diag1-gsu-copy) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-copy.elf ;;
     diag1-gsu-texture-ref) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-texture-ref.elf ;;
     diag1-gsu-texture) diagnostics=1; target_profile=0; filename=SNESticle-diag1-gsu-texture.elf ;;
-    *) echo 'usage: build-variant.sh release|diag1|diag1-hires|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-jit-cache|diag1-gsu-local-pc' >&2; exit 2 ;;
+    *) echo 'usage: build-variant.sh release|diag1|diag1-sa1-jit|diag1-sa1-verify|diag1-hires|diag2|diag1-gsu-ref|diag1-gsu-span-ref|diag1-jit|diag1-gsu-pipeline|diag1-jit-trace|diag1-gsu-prefix|diag1-jit-direct|diag1-gsu-size|diag1-gsu-o3|diag1-gsu-range|diag1-gsu-texture|diag1-gsu-copy|diag1-gsu-texture-ref|diag1-gsu-edge|diag1-jit-compact|diag1-jit-slice|diag1-jit-rom-region|diag1-jit-cache|diag1-gsu-local-pc' >&2; exit 2 ;;
 esac
 if [[ "$target_profile" != 0 && "$target_profile" != 1 ]]; then
     echo 'CI_TARGET_PROFILE must be 0 or 1' >&2; exit 2
@@ -84,7 +86,10 @@ vu0_shadow=0
 if [[ "$diagnostics" == 2 ]]; then vu0_shadow=${CI_VU0_SHADOW:-0}; fi
 # Use exactly the same options to materialize the current compile-mode
 # stamp before restoring any objects and to run the actual build.
-build_args=(OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}"
+sa1_jit=0; sa1_verify=0
+if [[ "$1" == diag1-sa1-jit || "$1" == diag1-sa1-verify ]]; then sa1_jit=1; fi
+if [[ "$1" == diag1-sa1-verify ]]; then sa1_verify=1; fi
+build_args=(SNCPU_SA1_NATIVE_JIT="$sa1_jit" SNCPU_SA1_NATIVE_VERIFY="$sa1_verify" OBJ_DIR="$build_dir" AUTO_INSTALL=no COLOR=0 JOBS="$jobs" COMPILER_LAUNCHER="${COMPILER_LAUNCHER:-}"
     BUILD_REVISION="${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || printf unknown)}" BUILD_VARIANT="$1" BUILD_RUN_ID="${GITHUB_RUN_ID:-local}.${GITHUB_RUN_ATTEMPT:-0}"
     SNES_DIAGNOSTICS="$diagnostics" SNES_CARRIER_NATIVE_HIRES="$hires_carrier" SNES_VU0_SHADOW="$vu0_shadow" PS2_BOOT_RECOVERY=0
     SNES_TARGET_PROFILE="$target_profile" SNGSU_OPT_LEVEL="$opt_level" SNGSU_JIT_SMALL_TABLES="$jit_small" SNES_SAFE_FRAMESKIP="$safe_frameskip"
