@@ -335,33 +335,85 @@ static _INLINE Uint32 SNCPUSA1ExecuteCachedWordPoll(SNCpuT *cpu,
     Uint32 clock = (Uint32)now, pc = initialPC, machine = 0;
     Uint32 bus = cpu->uOpenBus;
     const Uint32 acc = cpu->Regs.rA.w;
-    do {
-        const Uint32 off = pc - start;
-        const Uint32 second = off >= 5;
-        const SNCPUSA1WordPollPair *pair = &c->pair[second];
-        if (off == (second ? 5u : 0u)) {
-            const Uint32 addr = pair->addr;
-            const Uint32 lo = g_SNCPU_SA1IRAM[addr];
-            const Uint32 hi = g_SNCPU_SA1IRAM[addr + 1];
-            clock += SNCPU_CYCLE_FAST + rom[clock];
-            clock += SNCPU_CYCLE_FAST + rom[clock];
-            clock += SNCPU_CYCLE_FAST + rom[clock];
-            clock += SNCPU_CYCLE_FAST + iram[clock];
-            clock += SNCPU_CYCLE_FAST + iram[clock];
-            machine += 5; bus = hi; pc += 3;
-            p = (p & ~(SNCPU_FLAG_N | SNCPU_FLAG_V | SNCPU_FLAG_Z)) |
-                (hi & (SNCPU_FLAG_N | SNCPU_FLAG_V)) |
-                (((lo | (hi << 8)) & acc) ? 0 : SNCPU_FLAG_Z);
-            if (clock >= limit) break;
+    if (clock>=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM] &&
+        clock>=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM]) {
+        /* Both rows remain clear until the host runs again. Each BIT sees
+           the same word within this slice; a branch entered mid-loop
+           still consumes the flags saved by the previous slice. */
+        Uint32 nzv[2], high[2];
+        for (Uint32 i=0;i<c->count;++i) {
+            const Uint32 addr=c->pair[i].addr;
+            high[i]=g_SNCPU_SA1IRAM[addr+1u];
+            const Uint32 word=g_SNCPU_SA1IRAM[addr]|(high[i]<<8);
+            nzv[i]=(high[i]&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
+                   ((word&acc)?0:SNCPU_FLAG_Z);
         }
-        clock += SNCPU_CYCLE_FAST + rom[clock];
-        clock += SNCPU_CYCLE_FAST + rom[clock];
-        machine += 2; bus = pair->rel;
-        if ((p & pair->mask) == pair->want) {
-            clock += SNCPU_CYCLE_FAST; ++machine; pc = pair->target;
-        } else pc += 2;
-        if (pc != start && (c->count != 2 || pc != start + 5)) break;
-    } while (clock < limit);
+        const Uint32 flagMask=SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z;
+        const Bool taken0=(nzv[0]&c->pair[0].mask)==c->pair[0].want;
+        const Bool taken1=c->count==2 && (nzv[1]&c->pair[1].mask)==c->pair[1].want;
+        const Uint32 loopTicks=taken0 && c->pair[0].target==start?8u:
+            (!taken0 && taken1 && c->pair[1].target==start?15u:0u);
+        do {
+            if (pc==start && loopTicks) {
+                const Uint32 remaining=limit-clock;
+                const Uint32 loops=loopTicks==8u?remaining/(8u*SNCPU_CYCLE_FAST):
+                    remaining/(15u*SNCPU_CYCLE_FAST);
+                if (loops) {
+                    const Uint32 last=loopTicks==8u?0u:1u;
+                    machine+=loops*loopTicks;
+                    clock+=loops*loopTicks*SNCPU_CYCLE_FAST;
+                    bus=c->pair[last].rel;
+                    p=(p&~flagMask)|nzv[last];
+                    if (clock==limit) break;
+                }
+            }
+            const Uint32 second=pc-start>=5u;
+            const SNCPUSA1WordPollPair *pair=&c->pair[second];
+            if (pc==start+5u*second) {
+                machine+=5;
+                clock+=5u*SNCPU_CYCLE_FAST;
+                bus=high[second];
+                p=(p&~flagMask)|nzv[second];
+                pc+=3;
+                if (clock>=limit) break;
+            }
+            const Bool taken=(p&pair->mask)==pair->want;
+            const Uint32 ticks=2u+taken;
+            machine+=ticks;
+            clock+=ticks*SNCPU_CYCLE_FAST;
+            bus=pair->rel;
+            pc=taken?pair->target:pc+2u;
+            if (pc!=start && (c->count!=2 || pc!=start+5u)) break;
+        } while (clock<limit);
+    } else {
+        do {
+            const Uint32 off = pc - start;
+            const Uint32 second = off >= 5;
+            const SNCPUSA1WordPollPair *pair = &c->pair[second];
+            if (off == (second ? 5u : 0u)) {
+                const Uint32 addr = pair->addr;
+                const Uint32 lo = g_SNCPU_SA1IRAM[addr];
+                const Uint32 hi = g_SNCPU_SA1IRAM[addr + 1];
+                clock += SNCPU_CYCLE_FAST + rom[clock];
+                clock += SNCPU_CYCLE_FAST + rom[clock];
+                clock += SNCPU_CYCLE_FAST + rom[clock];
+                clock += SNCPU_CYCLE_FAST + iram[clock];
+                clock += SNCPU_CYCLE_FAST + iram[clock];
+                machine += 5; bus = hi; pc += 3;
+                p = (p & ~(SNCPU_FLAG_N | SNCPU_FLAG_V | SNCPU_FLAG_Z)) |
+                    (hi & (SNCPU_FLAG_N | SNCPU_FLAG_V)) |
+                    (((lo | (hi << 8)) & acc) ? 0 : SNCPU_FLAG_Z);
+                if (clock >= limit) break;
+            }
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            clock += SNCPU_CYCLE_FAST + rom[clock];
+            machine += 2; bus = pair->rel;
+            if ((p & pair->mask) == pair->want) {
+                clock += SNCPU_CYCLE_FAST; ++machine; pc = pair->target;
+            } else pc += 2;
+            if (pc != start && (c->count != 2 || pc != start + 5)) break;
+        } while (clock < limit);
+    }
 
     const Uint32 elapsed = clock - (Uint32)now;
     cpu->Cycles -= (Int32)elapsed;
