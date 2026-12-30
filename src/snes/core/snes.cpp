@@ -132,34 +132,20 @@ static Uint32 g_SA1SyncAddress, g_SA1SyncPC;
 struct SA1BWMoveProfile {
     Uint32 moves, sampled, bytes, entryChanges, stepChanges;
     Uint32 movesWithChanges, cc1Changes;
-    Uint32 samePC, stopOrWait, nativeMoves, nativeBytes;
+    Uint32 samePC, stopOrWait, pairedMoves, pairedBytes;
 };
 static SA1BWMoveProfile g_SA1BWMoveProfile;
-#if defined(__mips__)
-extern Uint32 g_SA1BWMoveReject[12];
-#endif
 
 static void SnesDbgReportSA1BWMove()
 {
     const SA1BWMoveProfile &p = g_SA1BWMoveProfile;
-    if (!p.sampled && !p.nativeBytes) return;
-    DLog("[snes-sa1-bwram-move] moves=%u sampled=%u bytes=%u changed-from-entry=%u changed-at-read=%u moves-with-changes=%u cc1-transitions=%u same-sa1-pc=%u stopped-or-waiting=%u native-moves=%u native-bytes=%u",
+    if (!p.sampled && !p.pairedBytes) return;
+    DLog("[snes-sa1-bwram-move] moves=%u sampled=%u bytes=%u changed-from-entry=%u changed-at-read=%u moves-with-changes=%u cc1-transitions=%u same-sa1-pc=%u stopped-or-waiting=%u paired-moves=%u paired-bytes=%u",
         (unsigned)p.moves, (unsigned)p.sampled, (unsigned)p.bytes,
         (unsigned)p.entryChanges, (unsigned)p.stepChanges,
         (unsigned)p.movesWithChanges, (unsigned)p.cc1Changes,
         (unsigned)p.samePC, (unsigned)p.stopOrWait,
-        (unsigned)p.nativeMoves, (unsigned)p.nativeBytes);
-#if defined(__mips__)
-    static const char *const reasons[] = {
-        "count-or-cc1", "scheduler-state", "timer", "irq-or-emulation",
-        "cached-wait", "8-bit-wait", "odd-phase", "cycle-debt",
-        "line-boundary", "bus-event-order", "capacity", "bwram-wrap"
-    };
-    for (Uint32 i = 0; i < 12u; ++i)
-        if (g_SA1BWMoveReject[i])
-            DLog("[snes-sa1-bwram-admission] reason=%s blocks=%u",
-                reasons[i], (unsigned)g_SA1BWMoveReject[i]);
-#endif
+        (unsigned)p.pairedMoves, (unsigned)p.pairedBytes);
 }
 
 static void SnesDbgSampleSA1Sync(Uint32 cycles)
@@ -564,9 +550,6 @@ static void SnesDbgResetWindow(void)
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
     memset(g_SA1SyncProfile, 0, sizeof(g_SA1SyncProfile));
     memset(&g_SA1BWMoveProfile, 0, sizeof(g_SA1BWMoveProfile));
-#if defined(__mips__)
-    memset(g_SA1BWMoveReject, 0, sizeof(g_SA1BWMoveReject));
-#endif
 	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
 	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
@@ -3423,10 +3406,10 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
         m_Cpu.Regs.rDB = (Uint32)code[1] << 16;
 #if SNDBG_LOG
         if (!sample) {
-            const Uint32 nativeStart=ProfCtrGetCycle();
+            const Uint32 pairedStart=ProfCtrGetCycle();
 #endif
             const Uint32 firstRead=(Uint32)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE)+readCost;
-            moved=m_SA1.RunNativeBWMove(src,to,step,count,firstRead,(Uint32)m_nSA1LineClock,
+            moved=m_SA1.RunPairedBWMove(src,to,step,count,firstRead,(Uint32)m_nSA1LineClock,
                 cost,sb.uBankCycle,fetchEvent|(2u<<17),readEvent);
             if (moved) {
                 m_nSA1LineClock=(Int32)(firstRead+(moved-1u)*cost);
@@ -3436,9 +3419,9 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
                 RefreshSCPUIRQ();
 #if SNDBG_LOG
                 g_DbgChipReads[SNDBG_CHIP_SA1]+=moved;
-                ++g_SA1BWMoveProfile.nativeMoves;
-                g_SA1BWMoveProfile.nativeBytes+=moved;
-                g_TmgCycSA1+=(Uint32)(ProfCtrGetCycle()-nativeStart);
+                ++g_SA1BWMoveProfile.pairedMoves;
+                g_SA1BWMoveProfile.pairedBytes+=moved;
+                g_TmgCycSA1+=(Uint32)(ProfCtrGetCycle()-pairedStart);
 #endif
             }
 #if SNDBG_LOG

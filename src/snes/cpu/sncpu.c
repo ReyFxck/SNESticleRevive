@@ -557,20 +557,6 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 	}
 	if (i != initial) g_SNCPU_SA1BusFinalized=i;
 }
-#if defined(__mips__)
-void SNCPUSA1RecordBWMove(SNCPUSA1BWMove *move, Bool active)
-{
-    move->readClock += move->burst.lowDelta;
-    const Uint32 clock = move->readClock;
-    const Uint32 event = g_SNCPU_SA1BusEventCount;
-    /* Admission reserved both entries for every read in the move. */
-    g_SNCPU_SA1BusEventInfo[event] = move->romEvent | (clock - move->sourceClocks);
-    g_SNCPU_SA1BusEventInfo[event+1] = move->readEvent | clock;
-    g_SNCPU_SA1BusEventCount = event + 2u;
-    if (active) SNCPUSA1BusFinalize(clock);
-}
-#endif
-
 /* Re-materialize only on a discontinuous SA-1 clock change. Normal
    instruction/DMA cursors advance monotonically within one scanline, so
    finalized event history strictly behind the cursor is unobservable. */
@@ -986,6 +972,181 @@ static __attribute__((noinline)) void SA1PairedRunRecord(SA1PairedState *st,
     SA1PairedRunImpl(st,hostPhase,saPhase,pairs,limit,lineLimit,FALSE,record);
 }
 
+/* Build a closed I-RAM wait from the existing immutable decode. A
+   move cannot modify I-RAM, so load flags and outgoing branch edges
+   are fixed for the duration of the copy. */
+static Int32 SA1BuildPairedWait(const SNCpuT *sa1,
+    const SNCPUSA1WordPollCache *cache, SA1PairedPhase *phase)
+{
+    const Uint32 pc=sa1->Regs.rPC;
+    const Uint32 p=sa1->Regs.rP;
+    const Uint32 width=(p&SNCPU_FLAG_M)?1u:2u;
+    const Uint32 count=cache->count*2u;
+    if (!cache->mapping || !cache->count || cache->count>2 ||
+        cache->db!=sa1->Regs.rDB || cache->dataBytes!=width ||
+        (cache->loadsAccumulator ? cache->count!=1 : width!=2))
+        return -1;
+    const SNCpuBankT *bank=&sa1->Bank[pc>>SNCPU_BANK_SHIFT];
+    if (bank->pMem!=cache->mapping || bank->bRAM || bank->uBankCycle!=SNCPU_CYCLE_FAST)
+        return -1;
+    for (Uint32 i=0; i<cache->count; ++i) {
+        const SNCPUSA1WordPollPair *pair=&cache->pair[i];
+        SA1PairedPhase *load=&phase[2u*i], *branch=load+1;
+        const Uint32 value=SA1PairedWord(pair->addr,width);
+        const Uint32 high=width==2?value>>8:value;
+        load->pc=cache->start+5u*i;
+        load->value=value;
+        load->flags=cache->loadsAccumulator ?
+            (high&SNCPU_FLAG_N)|(value?0:SNCPU_FLAG_Z) :
+            (high&(SNCPU_FLAG_N|SNCPU_FLAG_V))|((value&sa1->Regs.rA.w)?0:SNCPU_FLAG_Z);
+        load->next=(Uint8)(2u*i+1u);
+        load->ticks=(Uint8)(3u+width);
+        load->bus=(Uint8)high;
+        load->data=1;
+        branch->pc=load->pc+3u;
+        branch->bus=pair->rel;
+        const Bool taken=(load->flags&pair->mask)==pair->want;
+        const Uint32 target=taken?pair->target:load->pc+5u;
+        branch->ticks=(Uint8)(2u+taken);
+        branch->next=target==cache->start?0:(cache->count==2&&target==cache->start+5u?2:0xff);
+    }
+    const Int32 index=SA1PairedPhaseAt(phase,count,pc);
+    if (index<0) return -1;
+    if (index&1) {
+        const SNCPUSA1WordPollPair *pair=&cache->pair[(Uint32)index>>1];
+        if (((p&pair->mask)==pair->want)!=((phase[index-1].flags&pair->mask)==pair->want))
+            return -1;
+    }
+    Uint32 seen=0, check=(Uint32)index;
+    while (!(seen&(1u<<check))) {
+        seen|=1u<<check;
+        check=phase[check].next;
+        if (check>=count) return -1;
+    }
+    return index;
+}
+
+Bool SNCPUSA1ExecutePairedBWMove(SNCpuT *sa1, const SNCPUSA1WordPollCache *cache,
+    Uint32 count, Uint32 firstRead, Uint32 previousClock, Uint32 period,
+    Uint32 remainder, Uint32 sourceClocks, Uint32 romEvent, Uint32 readEvent,
+    SNCPUSA1PairedResult *out)
+{
+    const Int32 now=SNCPUGetCounter(sa1,SNCPU_COUNTER_LINE);
+    const Int32 base=sa1->Counter[SNCPU_COUNTER_LINE];
+    Uint32 events=g_SNCPU_SA1BusEventCount, marked=g_SNCPU_SA1BusFinalized;
+    if (events>SNCPU_SA1_BUS_EVENT_MAX || marked>events || now<0 || base<0 ||
+        sa1->Cycles>0 || sa1->nAbortCycles || sa1->uSignal || sa1->Regs.rE ||
+        !g_SNCPU_SA1IRAM || !g_SNCPU_SA1BusTrackEnabled || remainder>1u ||
+        ((sa1->Regs.rP&SNCPU_FLAG_X) && ((sa1->Regs.rX.w|sa1->Regs.rY.w)&0xff00u)))
+        return FALSE;
+    const Uint32 room=(SNCPU_SA1_BUS_EVENT_MAX-events)/2u;
+    if (count>room) count=room;
+    if (count<3u ||
+        (Uint32)base+((firstRead+(count-1u)*period-previousClock+remainder)>>1)*
+        SNCPU_CYCLE_FAST>SNCPU_SA1_BUS_UNIT_MAX-96u) return FALSE;
+    for (Uint32 i=marked; i<events; ++i) {
+        const Uint32 info=g_SNCPU_SA1BusEventInfo[i];
+        const Uint32 end=info&0xffffu, bytes=(info>>17)&3u;
+        const Uint32 speed=(info&(1u<<16))?6u:8u;
+        if (!bytes || end<speed*bytes || end>firstRead-sourceClocks ||
+            (i>marked && end<(g_SNCPU_SA1BusEventInfo[i-1u]&0xffffu))) return FALSE;
+    }
+
+    SA1PairedPhase phase[4]={0};
+    Int32 si=SA1BuildPairedWait(sa1,cache,phase);
+    if (si<0) return FALSE;
+    const Uint32 width=cache->dataBytes;
+    const Uint32 flagMask=SNCPU_FLAG_N|SNCPU_FLAG_Z|
+        (cache->loadsAccumulator?0u:SNCPU_FLAG_V);
+    const Uint8 *rom=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
+    const Uint8 *iram=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
+    Uint32 romEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
+    Uint32 iramEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM];
+    Uint32 clock=firstRead, last=previousClock, saClock=(Uint32)now, deadline=(Uint32)base;
+    Uint32 totalTicks=0, lastTicks=0, slices=0, active=0, retired=0;
+    Uint32 p=sa1->Regs.rP, bus=sa1->uOpenBus, a=sa1->Regs.rA.w;
+    const Uint32 originalMarked=marked;
+    for (Uint32 i=0; i<count; ++i,clock+=period) {
+        g_SNCPU_SA1BusEventInfo[events++]=romEvent|(clock-sourceClocks);
+        g_SNCPU_SA1BusEventInfo[events++]=readEvent|clock;
+        const Uint32 total=clock-last+remainder;
+        lastTicks=total>>1;
+        remainder=total&1u;
+        last=clock;
+        if (!lastTicks) continue;
+        ++slices;
+        totalTicks+=lastTicks;
+        deadline+=lastTicks*SNCPU_CYCLE_FAST;
+        if (saClock>=deadline) continue;
+        ++active;
+        const Uint32 cutoff=(saClock/SNCPU_CYCLE_FAST)*2u;
+        while (marked<events) {
+            const Uint32 info=g_SNCPU_SA1BusEventInfo[marked++];
+            if ((info&0xffffu)<=cutoff) {
+                g_SNCPU_SA1BusLazyHistory=TRUE;
+                continue;
+            }
+            const Uint32 type=(info>>19)&3u;
+            if (type==SNCPU_SA1_BUS_ROM || type==SNCPU_SA1_BUS_IRAM)
+                SA1PairedMark(info,&romEnd,&iramEnd);
+        }
+        do {
+            const SA1PairedPhase *q=&phase[si];
+            saClock+=SNCPU_CYCLE_FAST+rom[saClock];
+            saClock+=SNCPU_CYCLE_FAST+rom[saClock];
+            if (q->data) {
+                saClock+=SNCPU_CYCLE_FAST+rom[saClock];
+                saClock+=SNCPU_CYCLE_FAST+iram[saClock];
+                if (width==2) saClock+=SNCPU_CYCLE_FAST+iram[saClock];
+                p=(p&~flagMask)|q->flags;
+                if (cache->loadsAccumulator)
+                    a=width==2 ? q->value : (a&0xff00u)|q->value;
+            } else if (q->ticks==3) saClock+=SNCPU_CYCLE_FAST;
+            retired+=q->ticks;
+            bus=q->bus;
+            si=q->next;
+        } while (saClock<deadline);
+    }
+
+    /* No instruction in the paired wait uses BW-RAM. Materialize any
+       BW-RAM occupancy that the next slice can still see. Keep earlier
+       events in the journal for a discontinuous SA-1 clock change. */
+    const Uint32 cutoff=(saClock/SNCPU_CYCLE_FAST)*2u;
+    for (Uint32 i=marked; i>originalMarked;) {
+        const Uint32 info=g_SNCPU_SA1BusEventInfo[--i];
+        const Uint32 end=info&0xffffu;
+        if (end<=cutoff) {
+            g_SNCPU_SA1BusLazyHistory=TRUE;
+            break;
+        }
+        if (((info>>19)&3u)==SNCPU_SA1_BUS_BWRAM) {
+            const Bool fast=(info&(1u<<16))!=0;
+            const Uint32 duration=(fast?6u:8u)*((info>>17)&3u);
+            SNCPUSA1BusMark(SNCPU_SA1_BUS_BWRAM,(end-duration)>>1,(end-1u)>>1,fast);
+        }
+    }
+    SNCPUAddCycles(sa1,(Int32)(totalTicks*SNCPU_CYCLE_FAST));
+    sa1->Cycles-=(Int32)(saClock-(Uint32)now);
+    sa1->Regs.rPC=phase[si].pc;
+    sa1->Regs.rP=(Uint8)p;
+    sa1->Regs.rA.w=(Uint16)a;
+    sa1->uOpenBus=(Uint8)bus;
+    sa1->uCpuCycleCount+=retired;
+    g_SNCPU_SA1BusEventCount=events;
+    g_SNCPU_SA1BusFinalized=marked;
+    g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM]=romEnd;
+    g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM]=iramEnd;
+    g_SNCPU_SA1BusConflictTicks+=(saClock-(Uint32)now-retired*SNCPU_CYCLE_FAST)/SNCPU_CYCLE_FAST;
+    out->endClock=last;
+    out->masterTicks=totalTicks;
+    out->lastTicks=lastTicks;
+    out->slices=slices;
+    out->retired=retired;
+    out->pollSlices=active;
+    out->reads=count;
+    return TRUE;
+}
+
 Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     const SNCPUSA1WordPollCache *cache, const SNCPUSA1HostPollPair *pairs,
     Uint32 count, Uint32 initialClock, Uint32 remainder, Uint32 lineLimit,
@@ -1014,38 +1175,10 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     const SNCpuBankT *bank=&sa1->Bank[spc>>SNCPU_BANK_SHIFT];
     if (bank->pMem!=cache->mapping || bank->bRAM || bank->uBankCycle!=SNCPU_CYCLE_FAST)
         return FALSE;
-    /* Resolve immutable SA-1 control flow with live shared values. Only a
-       closed read-only path is admitted. No stores, traps or I/O occur. */
-    for (Uint32 i=0; i<cache->count; ++i) {
-        const SNCPUSA1WordPollPair *p=&cache->pair[i];
-        SA1PairedPhase *load=&saPhase[i*2], *br=load+1;
-        const Uint32 value=SA1PairedWord(p->addr,2);
-        load->pc=cache->start+5u*i; load->value=value;
-        load->flags=((value>>8)&(SNCPU_FLAG_N|SNCPU_FLAG_V))|
-                    ((value&sa1->Regs.rA.w)?0:SNCPU_FLAG_Z);
-        load->next=(Uint8)(i*2+1); load->ticks=5;
-        load->bus=(Uint8)(value>>8); load->data=1;
-        br->pc=load->pc+3; br->bus=p->rel;
-        const Bool taken=(load->flags&p->mask)==p->want;
-        const Uint32 dest=taken?p->target:load->pc+5;
-        br->ticks=(Uint8)(2+(taken?1:0));
-        br->next=dest==cache->start?0:(cache->count==2&&dest==cache->start+5?2:0xff);
-    }
-    Int32 si=SA1PairedPhaseAt(saPhase,scount,spc);
+    /* Only a reachable, closed I-RAM wait can share this schedule. */
+    Int32 si=SA1BuildPairedWait(sa1,cache,saPhase);
     if (si<0) return FALSE;
-    if (si&1) {
-        const SNCPUSA1WordPollPair *p=&cache->pair[(Uint32)si>>1];
-        if (((sp&p->mask)==p->want)!=((saPhase[si-1].flags&p->mask)==p->want))
-            return FALSE;
-    }
-    /* Require every reachable edge to stay in the decoded loop; unused
-       phases may have an exit but must never be executed in this block. */
-    Uint32 seen=0, check=(Uint32)si;
-    while (!(seen&(1u<<check))) {
-        seen|=1u<<check;
-        check=saPhase[check].next;
-        if (check>=scount) return FALSE;
-    }
+    Uint32 seen, check;
     for (Uint32 i=0; i<count; ++i) {
         const SNCPUSA1HostPollPair *p=&pairs[i];
         SA1PairedPhase *load=&hostPhase[i*2], *br=load+1;

@@ -10,7 +10,6 @@
 #define SA1_EE_HCOUNTER           564
 #define SA1_EE_TIMER_MATCH        615
 #define SA1_EE_NMI_PENDING        616
-#define SA1_EE_CC1_ACTIVE         617
 #define SA1_EE_DMA_RUNNING        618
 #define SA1_EE_RUNNING            619
 
@@ -20,10 +19,5 @@
 #define SA1_BURST_GRANTED          12
 #define SA1_BURST_STATUS           16
 #define SA1_BURST_VALUE            20
-
-#define SA1_BW_MOVE_SOURCE         24
-#define SA1_BW_MOVE_DESTINATION    28
-#define SA1_BW_MOVE_STEP           32
-#define SA1_BW_MOVE_COPIED         36
 
 #endif

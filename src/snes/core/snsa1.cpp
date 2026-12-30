@@ -51,7 +51,6 @@ static_assert(offsetof(SA1State,MasterCycles)==SA1_EE_MASTER &&
               offsetof(SA1State,HCounter)==SA1_EE_HCOUNTER &&
               offsetof(SA1State,TimerMatch)==SA1_EE_TIMER_MATCH &&
               offsetof(SA1State,NMIPending)==SA1_EE_NMI_PENDING &&
-              offsetof(SA1State,CC1Active)==SA1_EE_CC1_ACTIVE &&
               offsetof(SA1State,DMARunning)==SA1_EE_DMA_RUNNING &&
               offsetof(SA1State,Running)==SA1_EE_RUNNING &&
               offsetof(SNCPUSA1StatusBurst,lowDelta)==SA1_BURST_LOW_DELTA &&
@@ -62,12 +61,6 @@ static_assert(offsetof(SA1State,MasterCycles)==SA1_EE_MASTER &&
               offsetof(SNCPUSA1StatusBurst,value)==SA1_BURST_VALUE &&
               SNES_CYCLESPERLINE==1364 && SNCPU_CYCLE_FAST==6,
               "R5900 status-burst layout");
-static_assert(offsetof(SNCPUSA1BWMove,burst)==0 &&
-              offsetof(SNCPUSA1BWMove,source)==SA1_BW_MOVE_SOURCE &&
-              offsetof(SNCPUSA1BWMove,destination)==SA1_BW_MOVE_DESTINATION &&
-              offsetof(SNCPUSA1BWMove,step)==SA1_BW_MOVE_STEP &&
-              offsetof(SNCPUSA1BWMove,copied)==SA1_BW_MOVE_COPIED,
-              "R5900 BW-RAM move layout");
 static_assert(offsetof(SA1State,Registers)==SA1_EE_REGS &&
               offsetof(SA1State,ArithmeticOp1)==SA1_EE_MATH_OP1 &&
               offsetof(SA1State,ArithmeticOp2)==SA1_EE_MATH_OP2 &&
@@ -2008,110 +2001,54 @@ Bool SNSA1::RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
     return TRUE;
 }
 
-#if SNDBG_LOG
-Uint32 g_SA1BWMoveReject[12];
-#endif
-static inline Uint32 SA1BWMoveRejected(Uint32 reason)
-{
-#if SNDBG_LOG
-    ++g_SA1BWMoveReject[reason];
-#else
-    (void)reason;
-#endif
-    return 0;
-}
-
-/* Preserve a read horizon for each copied byte while keeping the SA-1
-   interpreter live between reads of ordinary BW-RAM. The WRAM destination
-   is private to the host. Return at any unhandled scheduler boundary. */
-Uint32 SNSA1::RunNativeBWMove(Uint32 source, Uint8 *destination, Int32 step,
+/* The SA-1 remains in a decoded, closed I-RAM wait. Its instruction
+   clock and bus conflicts still advance at each host read horizon. BW-RAM
+   cannot change during that plan, and the destination is private WRAM. */
+Uint32 SNSA1::RunPairedBWMove(Uint32 source, Uint8 *destination, Int32 step,
     Uint32 count, Uint32 firstRead, Uint32 previousClock, Uint32 period,
     Uint32 sourceClocks, Uint32 romEvent, Uint32 readEvent)
 {
-    if (count<3u || !m_pBWRAM || !m_uBWRAMBytes || m_State.CC1Active)
-        return SA1BWMoveRejected(0);
-    if (!m_State.Running || m_State.DMARunning || m_bIdlePollSleeping ||
-        m_State.NMIPending || m_State.TimerMatch)
-        return SA1BWMoveRejected(1);
-    if ((m_State.Registers[0x010]&0x83) || m_State.MasterRemainder>1u ||
-        m_State.TimerRemainder>1u ||
-        m_State.VCounter>=(m_State.TimerScanlines?m_State.TimerScanlines:262u))
-        return SA1BWMoveRejected(2);
-    if (SCPUIRQPending() || m_Cpu.uSignal || m_Cpu.uIrqPending ||
-        m_Cpu.uNmiDmaDelay || m_Cpu.nAbortCycles || m_Cpu.Regs.rE)
-        return SA1BWMoveRejected(3);
-    if (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u)
-        return SA1BWMoveRejected(4);
-
-    if (m_Cpu.Regs.rP&SNCPU_FLAG_M) {
-        const Uint32 pc=m_Cpu.Regs.rPC&0xffffffu;
-        const Uint8 *memory=m_Cpu.Bank[pc>>SNCPU_BANK_SHIFT].pMem;
-        if (!memory) return SA1BWMoveRejected(5);
-        const Uint8 opcode=memory[pc];
-        if (opcode==0xa5 || opcode==0xf0 || opcode==0xd0) return SA1BWMoveRejected(5);
-    }
-
-    const Uint32 lead=firstRead-previousClock;
-    const Int32 units=(Int32)(lead*3u);
-    if (!lead || (lead&1u) || (period&1u)) return SA1BWMoveRejected(6);
-    if (m_Cpu.Cycles<=-units) return SA1BWMoveRejected(7);
-    if (firstRead>SNES_CYCLESPERLINE || m_State.HCounter>=SNES_CYCLESPERLINE ||
-        lead>=SNES_CYCLESPERLINE-m_State.HCounter)
-        return SA1BWMoveRejected(8);
-
-    const Uint32 fetchClocks=(romEvent&(1u<<16))?18u:24u;
-    const Uint32 firstFetch=firstRead-sourceClocks-fetchClocks;
-    const Uint32 events=g_SNCPU_SA1BusEventCount;
-    if (events>SNCPU_SA1_BUS_EVENT_MAX ||
-        (events && (g_SNCPU_SA1BusEventInfo[events-1u]&0xffffu)>firstFetch))
-        return SA1BWMoveRejected(9);
-    const Uint32 byEvents=(SNCPU_SA1_BUS_EVENT_MAX-events)/2u;
-    const Uint32 byLine=1u+(SNES_CYCLESPERLINE-firstRead)/period;
-    const Uint32 byTimer=1u+(SNES_CYCLESPERLINE-1u-m_State.HCounter-lead)/period;
-    if (count>byEvents) count=byEvents;
-    if (count>byLine) count=byLine;
-    if (count>byTimer) count=byTimer;
-    if (count<3u) return SA1BWMoveRejected(10);
+    if (count<3u || !m_pBWRAM || !m_uBWRAMBytes || m_State.CC1Active ||
+        !m_State.Running || m_State.DMARunning || m_bIdlePollSleeping ||
+        m_State.ArithmeticPending || m_State.NMIPending || m_State.TimerMatch ||
+        (m_State.Registers[0x010]&0x83) || m_Cpu.uSignal || m_Cpu.uIrqPending ||
+        m_Cpu.uNmiDmaDelay || SCPUIRQPending() ||
+        m_State.MasterRemainder>1u || m_State.TimerRemainder>1u ||
+        m_State.HCounter>=SNES_CYCLESPERLINE ||
+        m_State.VCounter>=(m_State.TimerScanlines?m_State.TimerScanlines:262u) ||
+        !m_WordPollCache.mapping || m_Cpu.Regs.rPC-m_WordPollCache.start>8u ||
+        g_SNCPU_SA1IRAM!=m_IRAM || firstRead<=previousClock ||
+        firstRead>SNES_CYCLESPERLINE)
+        return 0;
 
     const Uint32 bank=source>>16;
-    const bool direct=bank>=0x40u && bank<=0x4fu;
-    const Uint32 offset=direct ? (source&0x3ffffu) :
+    const Uint32 address=(bank>=0x40u && bank<=0x4fu) ? (source&0x3ffffu) :
         (((Uint32)(m_State.Registers[0x024]&0x1f) << 13) | (source&0x1fffu));
-    const Uint32 physical=MirrorBWRAM(offset);
+    const Uint32 physical=MirrorBWRAM(address);
     const Uint32 byRAM=step>0 ? m_uBWRAMBytes-physical : physical+1u;
+    const Uint32 byLine=1u+(SNES_CYCLESPERLINE-firstRead)/period;
     if (count>byRAM) count=byRAM;
-    if (count<3u) return SA1BWMoveRejected(11);
+    if (count>byLine) count=byLine;
+    SNCPUSA1PairedResult result;
+    if (!SNCPUSA1ExecutePairedBWMove(&m_Cpu,&m_WordPollCache,count,firstRead,
+            previousClock,period,m_State.MasterRemainder,sourceClocks,romEvent,
+            readEvent,&result)) return 0;
 
-    SNCPUSA1BWMove move={
-        {period,0,count,1,0,0},
-        m_pBWRAM+physical,destination,step,0,
-        firstRead-period,sourceClocks,romEvent,readEvent
-    };
-    SNCPUSA1RecordBWMove(&move,TRUE);
-    m_State.MasterCycles+=lead;
-    UpdateTimer(lead);
-    m_State.LastSliceCycles=lead>>1;
-    m_State.ScheduledCycles+=lead>>1;
-    m_State.ExecutedCycles+=lead>>1;
-    ++m_State.ExecutionSlices;
-    SNCPUAddCycles(&m_Cpu,units);
-    if (m_State.ArithmeticPending) ProcessArithmetic();
-    m_Cpu.bRunning=TRUE;
-    SNCPUExecute_ASM_SA1SpecialBurst(&m_Cpu,&move.burst);
-    m_Cpu.bRunning=FALSE;
-    if (m_Cpu.nAbortCycles) {
-        m_Cpu.Cycles+=m_Cpu.nAbortCycles;
-        m_Cpu.nAbortCycles=0;
-        if (m_Cpu.Cycles>0) RunScheduledCpu(3);
-    }
-    // An abort or a newly active character conversion can leave the last
-    // granted read to the ordinary BW-RAM port after the slice finishes.
-    if (move.copied<move.burst.granted) {
-        const Int32 at=(Int32)move.copied*step;
-        destination[at]=direct ? ReadSCPUBWRAMDirect(source+at) :
-            ReadSCPUBWRAMWindow((Uint16)(source+at));
-    }
-    return move.burst.granted;
+    const Uint32 elapsed=result.endClock-previousClock;
+    m_State.MasterCycles+=elapsed;
+    UpdateTimer(elapsed);
+    m_State.MasterRemainder=(Uint8)((elapsed+m_State.MasterRemainder)&1u);
+    m_State.LastSliceCycles=result.lastTicks;
+    m_State.ScheduledCycles+=result.masterTicks;
+    m_State.ExecutedCycles+=result.masterTicks;
+    m_State.ExecutionSlices+=result.slices;
+#if SNDBG_LOG
+    m_uWordPollTicks+=result.retired;
+    m_uWordPollSlices+=result.pollSlices;
+#endif
+    const Int32 start=step>0 ? 0 : -(Int32)(result.reads-1u);
+    memcpy(destination+start,m_pBWRAM+physical+start,result.reads);
+    return result.reads;
 }
 
 /* Keep the interpreter resident across even-clock reads of one private
