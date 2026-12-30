@@ -3201,6 +3201,11 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 	Uint32 pc = m_Cpu.Regs.rPC & 0xFFFFFFu;
 	const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
     if (bank.pMem && !bank.bRAM) {
+#if defined(__mips__) && !SNESTICLE_ROMLAB
+        const Uint8 opcode = bank.pMem[pc];
+        if ((opcode == 0x54 || opcode == 0x44) && TryExecuteBlockMove(pc, bank))
+            return TRUE;
+#endif
 #if SNESTICLE_ROMLAB
         if (g_RomLabSCPUPollFastPath && TryExecuteSCPUROMIRAMPoll(pc,bank))
 #else
@@ -3296,9 +3301,9 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 	return TRUE;
 }
 
-// MVN/MVP in immutable ROM, with directly mapped source and private
-// WRAM destination. Retire exactly one logical seven-clock instruction
-// per byte, stopping at the original scheduler or mapping boundary.
+// MVN/MVP from immutable ROM code into private WRAM. Shared BW-RAM
+// sources still synchronize at each byte. Both paths stop at the same
+// instruction, scheduler and mapping boundaries as the interpreter.
 Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
 {
     if (m_Cpu.Regs.rE || (m_Cpu.Regs.rP & SNCPU_FLAG_X) ||
@@ -3311,11 +3316,11 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
     const Uint32 dst = ((Uint32)code[1] << 16) | m_Cpu.Regs.rY.w;
     const SNCpuBankT &sb = m_Cpu.Bank[src >> SNCPU_BANK_SHIFT];
     const SNCpuBankT &db = m_Cpu.Bank[dst >> SNCPU_BANK_SHIFT];
-    if (!sb.pMem || !db.pMem || !db.bRAM) return FALSE;
-    const Uint8 *from = sb.pMem + src;
+    if (!db.pMem || !db.bRAM) return FALSE;
+    if (m_bSA1) {
+        if (sb.pMem || sb.pReadTrapFunc != ReadSA1BWRAM) return FALSE;
+    } else if (!sb.pMem) return FALSE;
     Uint8 *to = db.pMem + dst;
-    // Neither the mapper nor a coprocessor can observe the private WRAM
-    // writes between scheduled hardware events. Refuse all shared/cart RAM.
     const Uint32 so = src & SNCPU_BANK_MASK, d = dst & SNCPU_BANK_MASK;
     const Uint32 cost = 3u * bank.uBankCycle + sb.uBankCycle + db.uBankCycle +
                         2u * SNCPU_CYCLE_FAST;
@@ -3327,11 +3332,83 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
     if (count > sourceRoom) count = sourceRoom;
     if (count > destRoom) count = destRoom;
     if (count < 2) return FALSE;
-    const Uint8 *sourceStart = forward ? from : from - (count - 1);
     Uint8 *destStart = forward ? to : to - (count - 1);
     const uintptr_t ram = (uintptr_t)m_Ram;
     if ((uintptr_t)destStart - ram > sizeof(m_Ram) - count)
         return FALSE;
+    // Guard code immutability independently of the bRAM flag.
+    if ((uintptr_t)code - ram < sizeof(m_Ram)) return FALSE;
+
+#if defined(__mips__) && !SNESTICLE_ROMLAB
+    if (m_bSA1) {
+        if (!m_pRom || m_pRom->GetBytes() < 3u ||
+            (uintptr_t)code - (uintptr_t)m_pRom->GetData() > m_pRom->GetBytes() - 3u ||
+            !g_SNCPU_SA1BusTrackEnabled || g_SNCPU_SA1BusHostCpu != &m_Cpu ||
+            g_SNCPU_SA1HostBusPage[pc >> SNCPU_BANK_SHIFT] != SNCPU_SA1_BUS_ROM ||
+            g_SNCPU_SA1HostBusPage[src >> SNCPU_BANK_SHIFT] != SNCPU_SA1_BUS_BWRAM ||
+            g_SNCPU_SA1HostBusPage[dst >> SNCPU_BANK_SHIFT] != SNCPU_SA1_BUS_NONE ||
+            g_SNCPU_SA1BusEventCount > SNCPU_SA1_BUS_EVENT_MAX - 4u ||
+            m_Cpu.nAbortCycles ||
+            (bank.uBankCycle != SNCPU_CYCLE_FAST && bank.uBankCycle != SNCPU_CYCLE_SLOW) ||
+            (sb.uBankCycle != SNCPU_CYCLE_FAST && sb.uBankCycle != SNCPU_CYCLE_SLOW)
+#if SNDBG_DEEP
+            || g_DbgCaptureActive
+#endif
+            ) return FALSE;
+
+        const Uint32 fetchSpeed = bank.uBankCycle;
+        const Uint32 readCost = 3u * fetchSpeed + sb.uBankCycle;
+        const Uint32 writeCost = db.uBankCycle + 2u * SNCPU_CYCLE_FAST;
+        const Uint32 fetchEvent = (SNCPU_SA1_BUS_ROM << 19) | (1u << 17) |
+            (fetchSpeed < SNCPU_CYCLE_SLOW ? 1u << 16 : 0u);
+        const Uint32 readEvent = (SNCPU_SA1_BUS_BWRAM << 19) | (1u << 17) |
+            (sb.uBankCycle < SNCPU_CYCLE_SLOW ? 1u << 16 : 0u);
+        const Int32 step = forward ? 1 : -1;
+        Uint32 moved = 0;
+        m_Cpu.Regs.rDB = (Uint32)code[1] << 16;
+        m_Cpu.bRunning = TRUE;
+        do {
+            const Uint32 start = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
+            const Uint32 event = g_SNCPU_SA1BusEventCount;
+            const Uint32 readClock = start + readCost;
+            // Replay the three ROM fetches and the BW-RAM access in order.
+            // The read trap sees the same queue and clock as the interpreter.
+            g_SNCPU_SA1BusEventInfo[event] = fetchEvent | ((start + fetchSpeed) & 0xffffu);
+            g_SNCPU_SA1BusEventInfo[event+1] = fetchEvent | ((start + 2u*fetchSpeed) & 0xffffu);
+            g_SNCPU_SA1BusEventInfo[event+2] = fetchEvent | ((start + 3u*fetchSpeed) & 0xffffu);
+            g_SNCPU_SA1BusEventInfo[event+3] = readEvent | (readClock & 0xffffu);
+            g_SNCPU_SA1BusEventCount = event + 4u;
+            m_Cpu.Cycles -= (Int32)readCost;
+            m_Cpu.uCpuCycleCount += 4u;
+            m_Cpu.uOpenBus = code[2];
+            const Int32 offset = (Int32)moved * step;
+            const Uint8 value = ReadSA1BWRAM(&m_Cpu, src + offset);
+            to[offset] = value;
+            m_Cpu.uOpenBus = value;
+            m_Cpu.Cycles -= (Int32)writeCost;
+            m_Cpu.uCpuCycleCount += 3u;
+            ++moved;
+        } while (moved < count && m_Cpu.Cycles > 0 && !m_Cpu.uSignal &&
+                 !m_bLineIRQReschedule && g_SNCPU_SA1BusEventCount <= SNCPU_SA1_BUS_EVENT_MAX - 4u);
+        m_Cpu.bRunning = FALSE;
+        m_Cpu.Cycles += m_Cpu.nAbortCycles;
+        m_Cpu.nAbortCycles = 0;
+        const Int32 delta = (Int32)moved * step;
+        m_Cpu.Regs.rX.w = (Uint16)(m_Cpu.Regs.rX.w + delta);
+        m_Cpu.Regs.rY.w = (Uint16)(m_Cpu.Regs.rY.w + delta);
+        m_Cpu.Regs.rA.w = (Uint16)(m_Cpu.Regs.rA.w - moved);
+        m_Cpu.Regs.rPC = pc + (moved == remain ? 3u : 0u);
+#if SNDBG_LOG
+        g_CPUBlockMoveBytes += moved;
+#endif
+        return TRUE;
+    }
+#else
+    if (m_bSA1) return FALSE;
+#endif
+
+    const Uint8 *from = sb.pMem + src;
+    const Uint8 *sourceStart = forward ? from : from - (count - 1);
     const uintptr_t sourceOffset = (uintptr_t)sourceStart - ram;
     if (sourceOffset > sizeof(m_Ram) - count)
     {
@@ -3339,8 +3416,6 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
             (uintptr_t)sourceStart - (uintptr_t)m_pRom->GetData() > m_pRom->GetBytes() - count)
             return FALSE;
     }
-    // Guard code immutability independently of the bRAM flag.
-    if ((uintptr_t)code - ram < sizeof(m_Ram)) return FALSE;
     const uintptr_t sp = (uintptr_t)sourceStart, dp = (uintptr_t)destStart;
     Uint8 last;
     if (sp + count <= dp || dp + count <= sp)
