@@ -2010,22 +2010,34 @@ Uint32 SNSA1::RunNativeStatusBurst(const SNCPUSA1HostPollPair &pair, Uint32 now,
     if (pair.target!=pair.pc || !m_State.Running || m_State.DMARunning ||
         m_bIdlePollSleeping || m_State.NMIPending || m_State.TimerMatch ||
         (m_State.Registers[0x010]&0x83) ||
-        (m_State.Registers[0x001]&0xa0) || m_Cpu.uSignal ||
-        m_Cpu.nAbortCycles || m_Cpu.Regs.rE || (m_Cpu.Regs.rP&SNCPU_FLAG_M) ||
+        SCPUIRQPending() || m_Cpu.uSignal ||
+        m_Cpu.nAbortCycles || m_Cpu.Regs.rE ||
         m_State.MasterRemainder>1u || m_State.TimerRemainder>1u ||
         m_State.VCounter>=(m_State.TimerScanlines?m_State.TimerScanlines:262u) ||
         (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u))
         return 0;
 
+    if (m_Cpu.Regs.rP&SNCPU_FLAG_M) {
+        const Uint32 pc=m_Cpu.Regs.rPC&0xffffffu;
+        const Uint8 *memory=m_Cpu.Bank[pc>>SNCPU_BANK_SHIFT].pMem;
+        if (!memory) return 0;
+        const Uint8 opcode=memory[pc];
+        if (opcode==0xa5 || opcode==0xf0 || opcode==0xd0) return 0;
+    }
+
     const Uint32 loadClocks=3u*pair.fetchSpeed+2u*pair.dataSpeed;
     const Uint32 branchClocks=2u*pair.fetchSpeed+SNCPU_CYCLE_FAST;
     const Uint32 period=loadClocks+branchClocks;
-    const Uint32 words=(deadline-now+branchClocks)/period;
-    const Uint32 lead=now-clock+loadClocks-pair.dataSpeed;
-    const Uint32 units=lead*3u;
-    if (words<2 || (lead&1u) || m_Cpu.Cycles<=-(Int32)units ||
-        m_State.HCounter+(words-1u)*period+now-clock+loadClocks>=SNES_CYCLESPERLINE)
+    const Uint32 firstWord=now-clock+loadClocks;
+    if (m_State.HCounter>=SNES_CYCLESPERLINE ||
+        firstWord>=SNES_CYCLESPERLINE-m_State.HCounter)
         return 0;
+    const Uint32 hostWords=(deadline-now+branchClocks)/period;
+    const Uint32 lineWords=1u+(SNES_CYCLESPERLINE-1u-m_State.HCounter-firstWord)/period;
+    const Uint32 words=hostWords<lineWords?hostWords:lineWords;
+    const Uint32 lead=firstWord-pair.dataSpeed;
+    const Uint32 units=lead*3u;
+    if (words<2 || (lead&1u) || m_Cpu.Cycles<=-(Int32)units) return 0;
 
     const Uint32 status=ReadRegister(0x2300);
     const Uint32 flags=(status&(SNCPU_FLAG_N|SNCPU_FLAG_V)) |
@@ -2100,7 +2112,7 @@ Bool SNSA1::RunHostStatusPoll(SNCpuT *host,const SNCPUSA1HostPollPair *pairs,
     if (deadline>lineLimit) return FALSE;
     Uint32 pc=host->Regs.rPC, flags=host->Regs.rP;
     Uint32 openBus=host->uOpenBus, machine=0, reads=0, nativeWords=0;
-    bool tryBurst=true;
+    Uint32 nextBurstRead=0;
     while (time<deadline) {
         Uint32 i=0;
         while (i<count && pc!=pairs[i].pc && pc!=pairs[i].pc+3u) ++i;
@@ -2109,15 +2121,16 @@ Bool SNSA1::RunHostStatusPoll(SNCpuT *host,const SNCPUSA1HostPollPair *pairs,
         if (pc==p.pc) {
             const Uint32 loadClocks=3u*p.fetchSpeed+2u*p.dataSpeed;
             if (loadClocks>deadline-time) break;
-            if (tryBurst) {
-                tryBurst=false;
+            if (reads>=nextBurstRead) {
+                nextBurstRead=reads+6u;
                 Uint8 status=0;
                 const Uint32 words=RunNativeStatusBurst(p,time,clock,deadline,host->Regs.rA.w,status);
                 if (words) {
                     time+=loadClocks+(words-1u)*(loadClocks+2u*p.fetchSpeed+SNCPU_CYCLE_FAST);
                     clock=time;
                     reads+=words*2u;
-                    nativeWords=words;
+                    nativeWords+=words;
+                    nextBurstRead=reads+2u;
                     machine+=5u+(words-1u)*8u;
                     openBus=status;
                     flags=(flags&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z)) |

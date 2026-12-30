@@ -33,6 +33,12 @@ _SNCPU_SA1BurstHighDone:
     lw t1,SA1_BURST_LIMIT(t0)
     beq R_Addr,t1,_SNCPUExecute_DoneNoRewind
     lw R_Data,SA1_BURST_LOW_DELTA(t0)
+    lbu t1,SA1_EE_REGS+0x100(R_t0)
+    lbu t2,SA1_EE_REGS+0x01(R_t0)
+    and t1,t1,t2
+    andi t1,t1,0xa0
+    bne t1,zr,_SNCPUExecute_DoneNoRewind
+    nop
 
 _SNCPU_SA1BurstAdvance:
     /* Yield before granting clocks to any state the full scheduler owns. */
@@ -46,17 +52,34 @@ _SNCPU_SA1BurstAdvance:
     lbu t1,SA1_EE_REGS+0x10(R_t0)
     andi t1,t1,0x83
     or t2,t2,t1
-    andi t1,R_P,SNCPU_FLAG_M
-    or t2,t2,t1
     lbu t1,SNCPU_rE
     or t2,t2,t1
     bne t2,zr,_SNCPUExecute_DoneNoRewind
-    addiu R_t1,zr,1
+    andi t1,R_P,SNCPU_FLAG_M
+    beq t1,zr,_SNCPU_SA1BurstCanCredit
+    nop
 
+    /* M=1 polling opcodes must go through C's idle-loop recognizer. */
+    lw t1,SP_PCBank
+    bltz R_PCCount,_SNCPUExecute_DoneNoRewind
+    nop
+    beq t1,zr,_SNCPUExecute_DoneNoRewind
+    nop
+    lbu t1,0(R_PC)
+    addiu t2,zr,0xa5
+    beq t1,t2,_SNCPUExecute_DoneNoRewind
+    addiu t2,zr,0xf0
+    beq t1,t2,_SNCPUExecute_DoneNoRewind
+    addiu t2,zr,0xd0
+    beq t1,t2,_SNCPUExecute_DoneNoRewind
+    nop
+
+_SNCPU_SA1BurstCanCredit:
     /* A high byte with no runnable clocks has no architectural observer:
        it returns the retained low byte. Credit it with the next low slice. */
     andi t1,R_Addr,1
     beq t1,zr,_SNCPU_SA1BurstCredit
+    addiu R_t1,zr,1
     lw t1,SA1_BURST_LIMIT(t0)
     addiu t1,t1,-1
     beq R_Addr,t1,_SNCPU_SA1BurstCredit
