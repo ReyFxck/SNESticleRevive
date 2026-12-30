@@ -7,6 +7,7 @@
  */
 
 #include <string.h>
+#include <stddef.h>
 #include "snsa1.h"
 #include "sntiming.h"
 #include "sndbglog.h"
@@ -39,8 +40,23 @@ static Uint32 _SA1TraceCount = 0;
 #define SNSA1_TRACE_MAX 64u
 #endif
 
+#if defined(__mips__)
+#include "snsa1math_ee.h"
+static_assert(offsetof(SA1State,Registers)==SA1_EE_REGS &&
+              offsetof(SA1State,ArithmeticOp1)==SA1_EE_MATH_OP1 &&
+              offsetof(SA1State,ArithmeticOp2)==SA1_EE_MATH_OP2 &&
+              offsetof(SA1State,ArithmeticResult)==SA1_EE_MATH_RESULT &&
+              offsetof(SA1State,ArithmeticStartClock)==SA1_EE_MATH_START &&
+              offsetof(SA1State,ArithmeticOverflow)==SA1_EE_MATH_OVERFLOW &&
+              offsetof(SA1State,ArithmeticPending)==SA1_EE_MATH_PENDING &&
+              SNCPU_COUNTER_FRAME==1, "R5900 arithmetic register layout");
+#endif
+
 SNSA1::SNSA1()
 {
+#if defined(__mips__)
+    static_assert(offsetof(SNSA1,m_State)==0, "R5900 pUserData layout");
+#endif
 	m_pRom = NULL;
 	m_uRomBytes = 0;
 	m_pBWRAM = NULL;

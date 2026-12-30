@@ -85,7 +85,14 @@
 #define SP_SA1IramEnd 0x84(sp)
 #define SP_SA1PCType  0x88(sp)
 #define SP_WrapAddr   0x8C(sp) /* survives nested read trap spills */
-#if defined(SNCPU_ASM_VARIANT_HOST) || defined(SNCPU_ASM_VARIANT_SA1)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+#include "../core/snsa1math_ee.h"
+#define SNCPU_STACK_SIZE 0xC0
+#define SP_HostGP 0x90(sp)
+#define SP_SA1Math0 0xA0(sp)
+#define SP_SA1Math1 0xA8(sp)
+#define SP_SA1Math2 0xB0(sp)
+#elif defined(SNCPU_ASM_VARIANT_HOST)
 #define SNCPU_STACK_SIZE 0xA0
 #define SP_HostGP 0x90(sp)
 #else
@@ -1300,6 +1307,20 @@ _SNCPU_Write8Trap:
 		sw		t0,SP_SaveTrap
 		SNCPU_SA1_PENALTY(R_Addr,t2)
 		SNCPU_SA1_TRACK(R_Addr,t2,1)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        /* Dedicated arithmetic MMIO bank in system-bank mirrors. */
+        andi t1,R_Addr,0xffff
+        addiu t1,t1,-0x2250
+        sltiu t1,t1,5
+        beq t1,zr,91f
+        srl t1,R_Addr,16
+        andi t1,t1,0x40
+        bne t1,zr,91f
+        lw t0,SNCPU_pUserData
+        bne t0,zr,_SNCPU_SA1MathWrite
+        nop
+91:
+#endif
 		lw		t0,SP_SaveTrap
         lw		t1,SNCPU_WriteTrap(t0)					// t1 -> trap handler
 
@@ -1703,6 +1724,20 @@ _SNCPU_Read8Trap:
 		sw		t0,SP_SaveTrap
 		SNCPU_SA1_PENALTY(R_Addr,t2)
 		SNCPU_SA1_TRACK(R_Addr,t2,1)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        /* Dedicated arithmetic MMIO bank in system-bank mirrors. */
+        andi t1,R_Addr,0xffff
+        addiu t1,t1,-0x2306
+        sltiu t1,t1,6
+        beq t1,zr,91f
+        srl t1,R_Addr,16
+        andi t1,t1,0x40
+        bne t1,zr,91f
+        lw t0,SNCPU_pUserData
+        bne t0,zr,_SNCPU_SA1MathRead
+        nop
+91:
+#endif
 		lw		t0,SP_SaveTrap
         lw		t1,SNCPU_ReadTrap(t0)					// t1 -> trap handler
 
@@ -1722,6 +1757,10 @@ _SNCPU_Read8Trap:
 
 		jr		ra
         sb		R_Data,SNCPU_uOpenBus
+
+#if defined(SNCPU_ASM_VARIANT_SA1)
+#include "snsa1math_ee.inc"
+#endif
 
 /*
 //
@@ -3564,3 +3603,4 @@ _WAI_SkipIRQ:
 		nop
 
 #include "op65816_mips.h"
+
