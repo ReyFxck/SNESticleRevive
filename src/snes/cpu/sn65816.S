@@ -1755,6 +1755,77 @@ _SNCPU_Read8Trap:
 		jalr	t1
 		move	a1, R_Addr
 
+#if defined(SNCPU_ASM_VARIANT_HOST) && !SNESTICLE_ROMLAB && !SNES_DEBUG
+        /* A status wait can be entered halfway through a host slice.
+           Yield only after the high byte of a taken 16-bit BIT/BEQ or
+           BIT/BNE self-loop in WRAM. The scheduler sees the completed
+           BIT and can continue the existing timed polling path. */
+        andi    t0,R_Addr,0xffff
+        addiu   t0,t0,-0x2301
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lw      t0,SNCPU_Cycles
+        slti    t0,t0,64
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lbu     t0,SNCPU_uSignal
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lbu     t0,SNCPU_rP
+        andi    t0,t0,SNCPU_FLAG_M
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lbu     t0,SNCPU_rE
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lw      t0,SNCPU_Counter2
+        sltiu   t0,t0,1365
+        beq     t0,zr,_SNCPU_Read8TrapReturn
+        lw      t0,SP_Save0
+        blez    t0,_SNCPU_Read8TrapReturn
+        lw      t0,SP_PCBank
+        beq     t0,zr,_SNCPU_Read8TrapReturn
+        lw      t1,SP_Save4
+        subu    t2,t1,t0
+        andi    t0,t2,SNCPU_BANK_MASK
+        sltiu   t0,t0,3
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        andi    t0,t2,0xe000
+        bne     t0,zr,_SNCPU_StatusFullWRAM
+        srl     t2,t2,16
+        andi    t0,t2,0x40
+        beq     t0,zr,_SNCPU_StatusCheckBIT
+        nop
+_SNCPU_StatusFullWRAM:
+        andi    t2,t2,0xfe
+        addiu   t2,t2,-0x7e
+        bne     t2,zr,_SNCPU_Read8TrapReturn
+        nop
+_SNCPU_StatusCheckBIT:
+        lbu     t0,-3(t1)
+        addiu   t0,t0,-0x2c
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lbu     t0,-2(t1)
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lbu     t0,-1(t1)
+        addiu   t0,t0,-0x23
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lbu     t0,1(t1)
+        addiu   t0,t0,-0xfb
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        lbu     t2,0(t1)
+        andi    t0,t2,0xdf
+        addiu   t0,t0,-0xd0
+        bne     t0,zr,_SNCPU_Read8TrapReturn
+        andi    t1,v0,0xff
+        sll     t0,t1,8
+        or      t1,t1,t0
+        lhu     t0,SNCPU_rA
+        and     t1,t1,t0
+        sltiu   t1,t1,1
+        srl     t2,t2,5
+        andi    t2,t2,1
+        bne     t1,t2,_SNCPU_Read8TrapReturn
+        lw      t0,SNCPU_Cycles
+        sw      t0,SNCPU_nAbortCycles
+        sw      zr,SNCPU_Cycles
+_SNCPU_Read8TrapReturn:
+#endif
         andi	R_Data, v0, 0xFF
 
 		lw		ra,SP_RA1
