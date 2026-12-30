@@ -111,6 +111,76 @@ static Uint64 g_TmgWinSumSA1  = 0;
 // Sample 1/64 of advancing SA-1 syncs; avoid 3 extra Count reads per slice.
 static Uint32 g_SA1SyncCalls = 0, g_SA1SyncNoAdvance = 0, g_SA1SyncSamples = 0;
 static Uint64 g_SA1SampleBus = 0, g_SA1SampleStep = 0, g_SA1SampleIRQ = 0;
+
+enum SA1SyncSource {
+    SA1SyncScanline, SA1SyncRegisters, SA1SyncIRAMRead, SA1SyncIRAMWrite,
+    SA1SyncBWRAMRead, SA1SyncBWRAMWrite, SA1SyncPoll, SA1SyncSourceCount
+};
+struct SA1SyncSite {
+    Uint32 pc, address, samples;
+    Uint64 cycles;
+};
+struct SA1SyncProfile {
+    Uint32 samples, omitted;
+    Uint64 cycles;
+    SA1SyncSite sites[64];
+};
+static SA1SyncProfile g_SA1SyncProfile[SA1SyncSourceCount];
+static SA1SyncSource g_SA1SyncSource;
+static Uint32 g_SA1SyncAddress, g_SA1SyncPC;
+
+static void SnesDbgSampleSA1Sync(Uint32 cycles)
+{
+    SA1SyncProfile &profile = g_SA1SyncProfile[g_SA1SyncSource];
+    ++profile.samples;
+    profile.cycles += cycles;
+    const Uint32 pc = g_SA1SyncPC & 0xffffffu;
+    const Uint32 start = ((pc * 2654435761u) >> 26) & 63u;
+    for (Uint32 offset = 0; offset < 64u; ++offset) {
+        SA1SyncSite &site = profile.sites[(start + offset) & 63u];
+        if (site.samples && site.pc != pc) continue;
+        site.pc = pc;
+        site.address = g_SA1SyncAddress;
+        ++site.samples;
+        site.cycles += cycles;
+        return;
+    }
+    ++profile.omitted;
+}
+
+static void SnesDbgReportSA1Sync()
+{
+    static const char *const names[] = {
+        "scanline", "registers", "iram-read", "iram-write",
+        "bwram-read", "bwram-write", "poll"
+    };
+    for (Uint32 i = 0; i < SA1SyncSourceCount; ++i) {
+        const SA1SyncProfile &profile = g_SA1SyncProfile[i];
+        if (!profile.samples) continue;
+        const SA1SyncSite *first = NULL;
+        const SA1SyncSite *second = NULL;
+        for (Uint32 j = 0; j < 64u; ++j) {
+            const SA1SyncSite &site = profile.sites[j];
+            if (!site.samples) continue;
+            if (!first || site.cycles > first->cycles) {
+                second = first;
+                first = &site;
+            } else if (!second || site.cycles > second->cycles) {
+                second = &site;
+            }
+        }
+        DLog("[snes-sa1-sync-source] source=%s samples=%u cycles=%llu omitted=%u",
+            names[i], (unsigned)profile.samples,
+            (unsigned long long)profile.cycles, (unsigned)profile.omitted);
+        const SA1SyncSite *top[] = {first, second};
+        for (Uint32 j = 0; j < 2u && top[j]; ++j) {
+            DLog("[snes-sa1-sync-site] source=%s pc=%06X addr=%06X samples=%u cycles=%llu",
+                names[i], (unsigned)top[j]->pc, (unsigned)top[j]->address,
+                (unsigned)top[j]->samples, (unsigned long long)top[j]->cycles);
+        }
+    }
+}
+
 static Uint32 g_WRAMPollSkipped = 0, g_HVBJOYPollSkipped = 0;
 static Uint32 g_CPUBlockMoveBytes = 0, g_CPUAPUPollReads = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0, g_SCPUPollWordReads = 0, g_SCPUPollROM = 0;
@@ -459,6 +529,7 @@ static void SnesDbgResetWindow(void)
 	g_TmgWinSumSA1 = 0;
 	g_SA1SyncCalls = g_SA1SyncNoAdvance = g_SA1SyncSamples = 0;
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
+    memset(g_SA1SyncProfile, 0, sizeof(g_SA1SyncProfile));
 	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
 	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
@@ -718,6 +789,18 @@ void SnesSystem::SyncSPC(Int32 uExtra)
 
 }
 
+#if SNDBG_LOG
+#define SN_PROFILE_SA1_SYNC(source, address, pc, call) do { \
+    g_SA1SyncSource = source; \
+    g_SA1SyncAddress = address; \
+    g_SA1SyncPC = pc; \
+    call; \
+    g_SA1SyncSource = SA1SyncScanline; \
+} while (0)
+#else
+#define SN_PROFILE_SA1_SYNC(source, address, pc, call) call
+#endif
+
 void SnesSystem::SyncSA1To(Int32 nClock)
 {
 	if (!m_bSA1)
@@ -760,6 +843,11 @@ void SnesSystem::SyncSA1To(Int32 nClock)
 		g_SA1SampleBus += uBusCycles;
 		g_SA1SampleStep += (uStepEnd - uSA1Start) - uBusCycles;
 		g_SA1SampleIRQ += uIRQEnd - uStepEnd;
+        if (g_SA1SyncSource == SA1SyncScanline) {
+            g_SA1SyncPC = m_Cpu.Regs.rPC;
+            g_SA1SyncAddress = 0;
+        }
+        SnesDbgSampleSA1Sync(uIRQEnd - uSA1Start);
 	}
 #endif
 }
@@ -952,7 +1040,7 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 	{
 		if (uAddr >= 0x2200 && uAddr <= 0x23FF)
 		{
-			pSnes->SyncSA1();
+			SN_PROFILE_SA1_SYNC(SA1SyncRegisters, uAddr, pCpu->Regs.rPC, pSnes->SyncSA1());
 #if SNDBG_LOG
 			g_DbgChipReads[SNDBG_CHIP_SA1]++;
 #endif
@@ -960,7 +1048,7 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 		}
 		if (uAddr >= 0x3000 && uAddr <= 0x3FFF)
 		{
-			pSnes->SyncSA1();
+			SN_PROFILE_SA1_SYNC(SA1SyncIRAMRead, uAddr, pCpu->Regs.rPC, pSnes->SyncSA1());
 #if SNDBG_LOG
 			g_DbgChipReads[SNDBG_CHIP_SA1]++;
 #endif
@@ -1105,7 +1193,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	{
 		if (uAddr >= 0x2200 && uAddr <= 0x23FF)
 		{
-			pSnes->SyncSA1();
+			SN_PROFILE_SA1_SYNC(SA1SyncRegisters, uAddr, pCpu->Regs.rPC, pSnes->SyncSA1());
 #if SNDBG_LOG
 			g_DbgChipWrites[SNDBG_CHIP_SA1]++;
 #endif
@@ -1117,7 +1205,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		}
 		if (uAddr >= 0x3000 && uAddr <= 0x3FFF)
 		{
-			pSnes->SyncSA1();
+			SN_PROFILE_SA1_SYNC(SA1SyncIRAMWrite, uAddr, pCpu->Regs.rPC, pSnes->SyncSA1());
 #if SNDBG_LOG
 			g_DbgChipWrites[SNDBG_CHIP_SA1]++;
 #endif
@@ -2205,7 +2293,7 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadSA1BWRAM(SNCpuT *pCpu, Uint32 uAddr)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 	Uint8 uBank = (Uint8)(uAddr >> 16);
-	pSnes->SyncSA1();
+	SN_PROFILE_SA1_SYNC(SA1SyncBWRAMRead, uAddr, pCpu->Regs.rPC, pSnes->SyncSA1());
 #if SNDBG_LOG
 	g_DbgChipReads[SNDBG_CHIP_SA1]++;
 #endif
@@ -2218,7 +2306,7 @@ void SNCPU_TRAPFUNC SnesSystem::WriteSA1BWRAM(SNCpuT *pCpu, Uint32 uAddr, Uint8 
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 	Uint8 uBank = (Uint8)(uAddr >> 16);
-	pSnes->SyncSA1();
+	SN_PROFILE_SA1_SYNC(SA1SyncBWRAMWrite, uAddr, pCpu->Regs.rPC, pSnes->SyncSA1());
 #if SNDBG_LOG
 	g_DbgChipWrites[SNDBG_CHIP_SA1]++;
 #endif
@@ -2683,7 +2771,7 @@ Bool SnesSystem::TryExecuteSCPUIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
                 SNCPUSA1BusAppendEvent((Uint32)clock,pair.eventPrefix);
             else SNCPUSA1BusRecord(&m_Cpu,pair.addr,pair.speed,1);
             // Reuse this same timestamp for the actual synchronization.
-            SyncSA1To(clock);
+            SN_PROFILE_SA1_SYNC(SA1SyncPoll, pair.addr, pc, SyncSA1To(clock));
 #if SNDBG_LOG
             ++g_DbgChipReads[SNDBG_CHIP_SA1];
 #endif
@@ -2891,7 +2979,7 @@ Bool SnesSystem::TryExecuteSCPUROMIRAMPoll(Uint32 pc, const SNCpuBankT &bank)
                 m_Cpu.Cycles-=dataSpeed; ++m_Cpu.uCpuCycleCount;
                 const Int32 end=SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
                 SNCPUSA1BusAppendEvent((Uint32)end,ramPrefix);
-                SyncSA1To(end);
+                SN_PROFILE_SA1_SYNC(SA1SyncPoll, addr+byte, pc, SyncSA1To(end));
                 const Uint8 data=m_SA1.ReadIRAM((Uint16)(addr+byte));
                 m_Cpu.uOpenBus=data; value|=(Uint32)data<<(8*byte);
 #if SNESTICLE_ROMLAB
@@ -3054,7 +3142,7 @@ Bool SnesSystem::TryExecuteSCPUWordPoll(Uint32 pc, const SNCpuBankT &bank)
                 m_Cpu.Cycles-=p.speed; ++m_Cpu.uCpuCycleCount;
                 const Int32 clock=SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE);
                 if (p.iram) SNCPUSA1BusAppendEvent((Uint32)clock,p.prefix);
-                SyncSA1To(clock);
+                SN_PROFILE_SA1_SYNC(SA1SyncPoll, p.addr+byte, pc, SyncSA1To(clock));
 #if SNDBG_LOG
                 ++g_DbgChipReads[SNDBG_CHIP_SA1];
                 ++g_SCPUPollWordReads;
@@ -5564,6 +5652,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 					(unsigned)g_SA1SyncCalls, (unsigned)g_SA1SyncNoAdvance,
 					(unsigned)g_SA1SyncSamples, (unsigned long long)g_SA1SampleBus,
 					(unsigned long long)g_SA1SampleStep, (unsigned long long)g_SA1SampleIRQ);
+                SnesDbgReportSA1Sync();
 				DLog("[snes-cpu-poll] iterations vblank/iram=%u/%u",
 				     (unsigned)g_SCPUPollVBlank, (unsigned)g_SCPUPollIRAM);
 				DLog("[snes-cpu-poll-active] iram-reads=%u rom-wram-iterations=%u", (unsigned)g_SCPUPollIRAMExecuted, (unsigned)g_SCPUPollROM);
