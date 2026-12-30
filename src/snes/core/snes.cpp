@@ -129,6 +129,24 @@ static SA1SyncProfile g_SA1SyncProfile[SA1SyncSourceCount];
 static SA1SyncSource g_SA1SyncSource;
 static Uint32 g_SA1SyncAddress, g_SA1SyncPC;
 
+struct SA1BWMoveProfile {
+    Uint32 moves, sampled, bytes, entryChanges, stepChanges;
+    Uint32 movesWithChanges, cc1Changes;
+    Uint32 samePC, stopOrWait;
+};
+static SA1BWMoveProfile g_SA1BWMoveProfile;
+
+static void SnesDbgReportSA1BWMove()
+{
+    const SA1BWMoveProfile &p = g_SA1BWMoveProfile;
+    if (!p.sampled) return;
+    DLog("[snes-sa1-bwram-move] moves=%u sampled=%u bytes=%u changed-from-entry=%u changed-at-read=%u moves-with-changes=%u cc1-transitions=%u same-sa1-pc=%u stopped-or-waiting=%u",
+        (unsigned)p.moves, (unsigned)p.sampled, (unsigned)p.bytes,
+        (unsigned)p.entryChanges, (unsigned)p.stepChanges,
+        (unsigned)p.movesWithChanges, (unsigned)p.cc1Changes,
+        (unsigned)p.samePC, (unsigned)p.stopOrWait);
+}
+
 static void SnesDbgSampleSA1Sync(Uint32 cycles)
 {
     SA1SyncProfile &profile = g_SA1SyncProfile[g_SA1SyncSource];
@@ -530,6 +548,7 @@ static void SnesDbgResetWindow(void)
 	g_SA1SyncCalls = g_SA1SyncNoAdvance = g_SA1SyncSamples = 0;
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
     memset(g_SA1SyncProfile, 0, sizeof(g_SA1SyncProfile));
+    memset(&g_SA1BWMoveProfile, 0, sizeof(g_SA1BWMoveProfile));
 	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
 	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
@@ -3365,6 +3384,24 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
             (sb.uBankCycle < SNCPU_CYCLE_SLOW ? 1u << 16 : 0u);
         const Int32 step = forward ? 1 : -1;
         Uint32 moved = 0;
+#if SNDBG_LOG
+        Uint8 entryValues[64];
+        const Uint32 moveNumber = g_SA1BWMoveProfile.moves++;
+        const Uint32 ticket = ((moveNumber >> 6) * 2654435761u) >> 26;
+        bool sample = (moveNumber & 63u) == ticket &&
+            count <= sizeof(entryValues) && !m_SA1.IsCC1Active();
+        bool changed = false;
+        const bool direct = (src >> 16) >= 0x40u && (src >> 16) <= 0x4fu;
+        auto peekBW = [&](Uint32 address) {
+            return direct ? m_SA1.ReadSCPUBWRAMDirect(address) :
+                            m_SA1.ReadSCPUBWRAMWindow((Uint16)address);
+        };
+        if (sample) {
+            ++g_SA1BWMoveProfile.sampled;
+            for (Uint32 i = 0; i < count; ++i)
+                entryValues[i] = peekBW(src + (Int32)i * step);
+        }
+#endif
         m_Cpu.Regs.rDB = (Uint32)code[1] << 16;
         m_Cpu.bRunning = TRUE;
         do {
@@ -3391,7 +3428,27 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
             m_Cpu.uCpuCycleCount += 4u;
             m_Cpu.uOpenBus = code[2];
             const Int32 offset = (Int32)moved * step;
+#if SNDBG_LOG
+            const Uint8 before = sample ? peekBW(src + offset) : 0;
+            const Uint32 sa1PC = sample ? m_SA1.GetCpu()->Regs.rPC : 0;
+#endif
             const Uint8 value = ReadSA1BWRAM(&m_Cpu, src + offset);
+#if SNDBG_LOG
+            if (sample && m_SA1.IsCC1Active()) {
+                ++g_SA1BWMoveProfile.cc1Changes;
+                sample = false;
+            }
+            if (sample) {
+                const bool differs = entryValues[moved] != value;
+                changed |= differs;
+                ++g_SA1BWMoveProfile.bytes;
+                g_SA1BWMoveProfile.entryChanges += differs;
+                g_SA1BWMoveProfile.stepChanges += before != value;
+                g_SA1BWMoveProfile.samePC += sa1PC == m_SA1.GetCpu()->Regs.rPC;
+                g_SA1BWMoveProfile.stopOrWait += !m_SA1.GetState()->Running ||
+                    (m_SA1.GetCpu()->uSignal & (SNCPU_SIGNAL_STP | SNCPU_SIGNAL_WAI));
+            }
+#endif
             to[offset] = value;
             m_Cpu.uOpenBus = value;
             m_Cpu.Cycles -= (Int32)writeCost;
@@ -3409,6 +3466,7 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
         m_Cpu.Regs.rPC = pc + (moved == remain ? 3u : 0u);
 #if SNDBG_LOG
         g_CPUBlockMoveBytes += moved;
+        g_SA1BWMoveProfile.movesWithChanges += changed;
 #endif
         return TRUE;
     }
@@ -5737,6 +5795,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 					(unsigned)g_SA1SyncSamples, (unsigned long long)g_SA1SampleBus,
 					(unsigned long long)g_SA1SampleStep, (unsigned long long)g_SA1SampleIRQ);
                 SnesDbgReportSA1Sync();
+                SnesDbgReportSA1BWMove();
 				DLog("[snes-cpu-poll] iterations vblank/iram=%u/%u",
 				     (unsigned)g_SCPUPollVBlank, (unsigned)g_SCPUPollIRAM);
 				DLog("[snes-cpu-poll-active] iram-reads=%u rom-wram-iterations=%u", (unsigned)g_SCPUPollIRAMExecuted, (unsigned)g_SCPUPollROM);
