@@ -305,71 +305,6 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
 #ifdef __cplusplus
 }
 #endif
-/* A closed absolute LDA wait uses the same immutable decode and shared
-   RAM timing as BIT, while retaining the accumulator and open bus. */
-static _INLINE Uint32 SNCPUSA1ExecuteLoadPoll(SNCpuT *cpu,const SNCPUSA1WordPollCache *c,
-    Bool atBranch, Uint32 now)
-{
-    const SNCPUSA1WordPollPair *pair=&c->pair[0];
-    const Uint32 limit=now+(Uint32)cpu->Cycles;
-    if (limit>SNCPU_SA1_BUS_UNIT_MAX-96u) return 0;
-    const Uint8 *rom=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
-    const Uint8 *iram=g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
-    const Uint32 lo=g_SNCPU_SA1IRAM[pair->addr];
-    const Uint32 hi=c->dataBytes==2?g_SNCPU_SA1IRAM[pair->addr+1u]:lo;
-    const Uint32 value=c->dataBytes==2?lo|(hi<<8):lo;
-    const Uint32 nz=(hi&SNCPU_FLAG_N)|(value?0:SNCPU_FLAG_Z);
-    Uint32 clock=now, pc=c->start+(atBranch?3u:0u), p=cpu->Regs.rP;
-    Uint32 machine=0, bus=cpu->uOpenBus, a=cpu->Regs.rA.w;
-    const Uint32 loopTicks=6u+c->dataBytes;
-    const Uint32 loopClocks=loopTicks*SNCPU_CYCLE_FAST;
-    const Uint32 romEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_ROM];
-    const Uint32 iramEnd=g_SNCPU_SA1BusDirtyEnd[SNCPU_SA1_BUS_IRAM];
-    while (clock<limit) {
-        if (pc==c->start) {
-            /* With both bus rows clear, every full iteration reads the
-               same value and takes the same branch. A partial iteration
-               still executes at its original instruction boundaries. */
-            if (limit-clock>=2u*loopClocks && clock>=romEnd && clock>=iramEnd &&
-                (nz&pair->mask)==pair->want) {
-                const Uint32 loops=(limit-clock)/loopClocks;
-                clock+=loops*loopClocks;
-                machine+=loops*loopTicks;
-                a=c->dataBytes==2?value:((a&0xff00u)|value);
-                p=(p&~(SNCPU_FLAG_N|SNCPU_FLAG_Z))|nz;
-                bus=pair->rel;
-                if (clock==limit) break;
-            }
-            clock+=SNCPU_CYCLE_FAST+rom[clock];
-            clock+=SNCPU_CYCLE_FAST+rom[clock];
-            clock+=SNCPU_CYCLE_FAST+rom[clock];
-            clock+=SNCPU_CYCLE_FAST+iram[clock];
-            if (c->dataBytes==2) clock+=SNCPU_CYCLE_FAST+iram[clock];
-            machine+=3u+c->dataBytes;
-            a=c->dataBytes==2?value:((a&0xff00u)|value);
-            p=(p&~(SNCPU_FLAG_N|SNCPU_FLAG_Z))|nz;
-            bus=hi; pc+=3;
-            if (clock>=limit) break;
-        }
-        clock+=SNCPU_CYCLE_FAST+rom[clock];
-        clock+=SNCPU_CYCLE_FAST+rom[clock];
-        machine+=2;
-        bus=pair->rel;
-        if ((p&pair->mask)!=pair->want) {pc+=2;break;}
-        ++machine;
-        clock+=SNCPU_CYCLE_FAST;
-        pc=c->start;
-    }
-    const Uint32 elapsed=clock-now;
-    cpu->Cycles-=(Int32)elapsed;
-    cpu->uCpuCycleCount+=machine;
-    cpu->Regs.rPC=pc; cpu->Regs.rP=(Uint8)p;
-    cpu->Regs.rA.w=(Uint16)a; cpu->uOpenBus=(Uint8)bus;
-    if (p&SNCPU_FLAG_X) {cpu->Regs.rX.w&=0xff;cpu->Regs.rY.w&=0xff;}
-    g_SNCPU_SA1BusConflictTicks+=(elapsed-machine*SNCPU_CYCLE_FAST)/SNCPU_CYCLE_FAST;
-    return machine;
-}
-
 /* A cached, short, trap-free slice needs no decoder stack frame or
    dirty-row lookups.  Every fetch/data byte still pays the exact
    finalized contention penalty. Zero means no architectural change;
@@ -383,19 +318,16 @@ static _INLINE Uint32 SNCPUSA1ExecuteCachedWordPoll(SNCpuT *cpu,
     const Int32 budget = cpu->Cycles;
     const Int32 now = SNCPUGetCounter(cpu, SNCPU_COUNTER_LINE);
     Uint32 p = cpu->Regs.rP;
-    const Uint8 dataBytes = (p & SNCPU_FLAG_M) ? 1u : 2u;
-    if (!c->mapping || budget <= 0 || budget > 192 || now < 0 ||
+    if (c->loadsAccumulator || !c->mapping || budget <= 0 || budget > 192 || now < 0 ||
         (Uint32)now > SNCPU_SA1_BUS_UNIT_MAX - 96u - (Uint32)budget ||
-        cpu->Regs.rE || cpu->uSignal || cpu->nAbortCycles || !g_SNCPU_SA1IRAM ||
-        c->db != cpu->Regs.rDB || c->dataBytes != dataBytes ||
+        cpu->Regs.rE || (p & SNCPU_FLAG_M) || cpu->uSignal ||
+        cpu->nAbortCycles || !g_SNCPU_SA1IRAM || c->db != cpu->Regs.rDB ||
         (d != 0 && d != 3 && (c->count != 2 || (d != 5 && d != 8))))
         return 0;
     const SNCpuBankT *bank = &cpu->Bank[initialPC >> SNCPU_BANK_SHIFT];
     if (bank->pMem != c->mapping || bank->bRAM ||
         bank->uBankCycle != SNCPU_CYCLE_FAST)
         return 0;
-    if (c->loadsAccumulator)
-        return SNCPUSA1ExecuteLoadPoll(cpu,c,d==3,(Uint32)now);
 
     const Uint8 *rom = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_ROM];
     const Uint8 *iram = g_SNCPU_SA1BusPenaltyUnits[SNCPU_SA1_BUS_IRAM];
