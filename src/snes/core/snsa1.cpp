@@ -7,6 +7,7 @@
  */
 
 #include <string.h>
+#include <stddef.h>
 #include "snsa1.h"
 #include "sntiming.h"
 #include "sndbglog.h"
@@ -39,8 +40,23 @@ static Uint32 _SA1TraceCount = 0;
 #define SNSA1_TRACE_MAX 64u
 #endif
 
+#if defined(__mips__)
+#include "snsa1math_ee.h"
+static_assert(offsetof(SA1State,Registers)==SA1_EE_REGS &&
+              offsetof(SA1State,ArithmeticOp1)==SA1_EE_MATH_OP1 &&
+              offsetof(SA1State,ArithmeticOp2)==SA1_EE_MATH_OP2 &&
+              offsetof(SA1State,ArithmeticResult)==SA1_EE_MATH_RESULT &&
+              offsetof(SA1State,ArithmeticStartClock)==SA1_EE_MATH_START &&
+              offsetof(SA1State,ArithmeticOverflow)==SA1_EE_MATH_OVERFLOW &&
+              offsetof(SA1State,ArithmeticPending)==SA1_EE_MATH_PENDING &&
+              SNCPU_COUNTER_FRAME==1, "R5900 arithmetic register layout");
+#endif
+
 SNSA1::SNSA1()
 {
+#if defined(__mips__)
+    static_assert(offsetof(SNSA1,m_State)==0, "R5900 pUserData layout");
+#endif
 	m_pRom = NULL;
 	m_uRomBytes = 0;
 	m_pBWRAM = NULL;
@@ -1853,9 +1869,9 @@ void SNSA1::RunScheduled(Uint32 uSA1Cycles, Int32 nBusClock, Uint32 *pBusCycles)
 	m_State.ExecutedCycles += uSA1Cycles;
 }
 
-void SNSA1::RunScheduledCpu()
+void SNSA1::RunScheduledCpu(Int32 nGuardLimit)
 {
-	Int32 nGuard, nGuardLimit = 4;
+	Int32 nGuard;
 #if SNDBG_DEEP
 	if (g_DbgCaptureActive)
 		nGuardLimit = (Int32)SNSA1_TRACE_MAX + 4;
@@ -2117,31 +2133,40 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
 			return;
 		}
 #if defined(__mips__)
-		// An already decoded, trap-free polling slice can use the
-		// scheduled clock directly, without the generic DMA/IRQ/idle
-		// dispatch. If it leaves the loop, resume the normal executor
-		// with the remaining *already credited* budget.
-		if (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u &&
-			m_WordPollCache.dataBytes==((m_Cpu.Regs.rP&SNCPU_FLAG_M)?1u:2u) && !m_Cpu.Regs.rE &&
-			!m_Cpu.uSignal && !m_Cpu.nAbortCycles && !m_State.NMIPending &&
-			!m_State.ArithmeticPending && !m_State.TimerMatch
+        /* Width-stable, signal-free slices can enter the R5900 executor
+           directly. In 16-bit mode the generic idle decoder is ineligible.
+           Pending arithmetic still advances at the original entry clock.
+           A trap-driven exit spends one of the original four retries. */
+        if (!m_Cpu.uSignal && !m_Cpu.nAbortCycles && !m_Cpu.Regs.rE &&
+            !m_State.NMIPending && !m_State.TimerMatch
 #if SNDBG_DEEP
-			&& !g_DbgCaptureActive
+            && !g_DbgCaptureActive
 #endif
-			)
-		{
-			SNCPUAddCycles(&m_Cpu,units);
-			FinalizeScheduledBus(nBusClock,pBusCycles);
-            Uint32 retired = SNCPUSA1ExecuteCachedWordPoll(&m_Cpu,&m_WordPollCache);
-            if (!retired) retired = SNCPUSA1ExecuteWordPoll(&m_Cpu,&m_WordPollCache);
+            )
+        {
+            const Uint8 width=(m_Cpu.Regs.rP&SNCPU_FLAG_M)?1u:2u;
+            const Bool cachedPoll=!m_State.ArithmeticPending &&
+                m_WordPollCache.mapping && m_WordPollCache.dataBytes==width &&
+                m_Cpu.Regs.rPC-m_WordPollCache.start<=8u;
+            if (cachedPoll || width==2) {
+                SNCPUAddCycles(&m_Cpu,units);
+                FinalizeScheduledBus(nBusClock,pBusCycles);
+                if (cachedPoll) {
+                    Uint32 retired=SNCPUSA1ExecuteCachedWordPoll(&m_Cpu,&m_WordPollCache);
+                    if (!retired) retired=SNCPUSA1ExecuteWordPoll(&m_Cpu,&m_WordPollCache);
 #if SNDBG_LOG
-            if (retired) {m_uWordPollTicks+=retired;++m_uWordPollSlices;}
+                    if (retired) {m_uWordPollTicks+=retired;++m_uWordPollSlices;}
 #endif
-			if (m_Cpu.Cycles>0) RunScheduledCpu();
-			++m_State.ExecutionSlices;
-			m_State.ExecutedCycles+=uTicks;
-			return;
-		}
+                    if (m_Cpu.Cycles>0) RunScheduledCpu();
+                } else {
+                    if (m_State.ArithmeticPending) ProcessArithmetic();
+                    if (!ExecuteCpuFast() && m_Cpu.Cycles>0) RunScheduledCpu(3);
+                }
+                ++m_State.ExecutionSlices;
+                m_State.ExecutedCycles+=uTicks;
+                return;
+            }
+        }
 #endif
 	}
 	RunScheduled(uTicks, nBusClock, pBusCycles);
