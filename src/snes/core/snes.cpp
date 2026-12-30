@@ -135,6 +135,9 @@ struct SA1BWMoveProfile {
     Uint32 samePC, stopOrWait, nativeMoves, nativeBytes;
 };
 static SA1BWMoveProfile g_SA1BWMoveProfile;
+#if defined(__mips__)
+extern Uint32 g_SA1BWMoveReject[12];
+#endif
 
 static void SnesDbgReportSA1BWMove()
 {
@@ -146,6 +149,17 @@ static void SnesDbgReportSA1BWMove()
         (unsigned)p.movesWithChanges, (unsigned)p.cc1Changes,
         (unsigned)p.samePC, (unsigned)p.stopOrWait,
         (unsigned)p.nativeMoves, (unsigned)p.nativeBytes);
+#if defined(__mips__)
+    static const char *const reasons[] = {
+        "count-or-cc1", "scheduler-state", "timer", "irq-or-emulation",
+        "cached-wait", "8-bit-wait", "odd-phase", "cycle-debt",
+        "line-boundary", "bus-event-order", "capacity", "bwram-wrap"
+    };
+    for (Uint32 i = 0; i < 12u; ++i)
+        if (g_SA1BWMoveReject[i])
+            DLog("[snes-sa1-bwram-admission] reason=%s blocks=%u",
+                reasons[i], (unsigned)g_SA1BWMoveReject[i]);
+#endif
 }
 
 static void SnesDbgSampleSA1Sync(Uint32 cycles)
@@ -550,6 +564,9 @@ static void SnesDbgResetWindow(void)
 	g_SA1SampleBus = g_SA1SampleStep = g_SA1SampleIRQ = 0;
     memset(g_SA1SyncProfile, 0, sizeof(g_SA1SyncProfile));
     memset(&g_SA1BWMoveProfile, 0, sizeof(g_SA1BWMoveProfile));
+#if defined(__mips__)
+    memset(g_SA1BWMoveReject, 0, sizeof(g_SA1BWMoveReject));
+#endif
 	g_WRAMPollSkipped = g_HVBJOYPollSkipped = 0;
 	g_CPUBlockMoveBytes = g_CPUAPUPollReads = 0;
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;

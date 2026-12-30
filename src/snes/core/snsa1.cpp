@@ -2008,6 +2008,19 @@ Bool SNSA1::RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
     return TRUE;
 }
 
+#if SNDBG_LOG
+Uint32 g_SA1BWMoveReject[12];
+#endif
+static inline Uint32 SA1BWMoveRejected(Uint32 reason)
+{
+#if SNDBG_LOG
+    ++g_SA1BWMoveReject[reason];
+#else
+    (void)reason;
+#endif
+    return 0;
+}
+
 /* Preserve a read horizon for each copied byte while keeping the SA-1
    interpreter live between reads of ordinary BW-RAM. The WRAM destination
    is private to the host. Return at any unhandled scheduler boundary. */
@@ -2015,44 +2028,50 @@ Uint32 SNSA1::RunNativeBWMove(Uint32 source, Uint8 *destination, Int32 step,
     Uint32 count, Uint32 firstRead, Uint32 previousClock, Uint32 period,
     Uint32 sourceClocks, Uint32 romEvent, Uint32 readEvent)
 {
-    if (count<3u || !m_pBWRAM || !m_uBWRAMBytes || m_State.CC1Active ||
-        !m_State.Running || m_State.DMARunning || m_bIdlePollSleeping ||
-        m_State.NMIPending || m_State.TimerMatch ||
-        (m_State.Registers[0x010]&0x83) || SCPUIRQPending() ||
-        m_Cpu.uSignal || m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay ||
-        m_Cpu.nAbortCycles || m_Cpu.Regs.rE ||
-        m_State.MasterRemainder>1u || m_State.TimerRemainder>1u ||
-        m_State.VCounter>=(m_State.TimerScanlines?m_State.TimerScanlines:262u) ||
-        (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u))
-        return 0;
+    if (count<3u || !m_pBWRAM || !m_uBWRAMBytes || m_State.CC1Active)
+        return SA1BWMoveRejected(0);
+    if (!m_State.Running || m_State.DMARunning || m_bIdlePollSleeping ||
+        m_State.NMIPending || m_State.TimerMatch)
+        return SA1BWMoveRejected(1);
+    if ((m_State.Registers[0x010]&0x83) || m_State.MasterRemainder>1u ||
+        m_State.TimerRemainder>1u ||
+        m_State.VCounter>=(m_State.TimerScanlines?m_State.TimerScanlines:262u))
+        return SA1BWMoveRejected(2);
+    if (SCPUIRQPending() || m_Cpu.uSignal || m_Cpu.uIrqPending ||
+        m_Cpu.uNmiDmaDelay || m_Cpu.nAbortCycles || m_Cpu.Regs.rE)
+        return SA1BWMoveRejected(3);
+    if (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u)
+        return SA1BWMoveRejected(4);
 
     if (m_Cpu.Regs.rP&SNCPU_FLAG_M) {
         const Uint32 pc=m_Cpu.Regs.rPC&0xffffffu;
         const Uint8 *memory=m_Cpu.Bank[pc>>SNCPU_BANK_SHIFT].pMem;
-        if (!memory) return 0;
+        if (!memory) return SA1BWMoveRejected(5);
         const Uint8 opcode=memory[pc];
-        if (opcode==0xa5 || opcode==0xf0 || opcode==0xd0) return 0;
+        if (opcode==0xa5 || opcode==0xf0 || opcode==0xd0) return SA1BWMoveRejected(5);
     }
 
     const Uint32 lead=firstRead-previousClock;
     const Int32 units=(Int32)(lead*3u);
-    if (!lead || (lead&1u) || (period&1u) || m_Cpu.Cycles<=-units ||
-        firstRead>SNES_CYCLESPERLINE || m_State.HCounter>=SNES_CYCLESPERLINE ||
+    if (!lead || (lead&1u) || (period&1u)) return SA1BWMoveRejected(6);
+    if (m_Cpu.Cycles<=-units) return SA1BWMoveRejected(7);
+    if (firstRead>SNES_CYCLESPERLINE || m_State.HCounter>=SNES_CYCLESPERLINE ||
         lead>=SNES_CYCLESPERLINE-m_State.HCounter)
-        return 0;
+        return SA1BWMoveRejected(8);
 
     const Uint32 fetchClocks=(romEvent&(1u<<16))?18u:24u;
     const Uint32 firstFetch=firstRead-sourceClocks-fetchClocks;
     const Uint32 events=g_SNCPU_SA1BusEventCount;
     if (events>SNCPU_SA1_BUS_EVENT_MAX ||
         (events && (g_SNCPU_SA1BusEventInfo[events-1u]&0xffffu)>firstFetch))
-        return 0;
+        return SA1BWMoveRejected(9);
     const Uint32 byEvents=(SNCPU_SA1_BUS_EVENT_MAX-events)/2u;
     const Uint32 byLine=1u+(SNES_CYCLESPERLINE-firstRead)/period;
     const Uint32 byTimer=1u+(SNES_CYCLESPERLINE-1u-m_State.HCounter-lead)/period;
     if (count>byEvents) count=byEvents;
     if (count>byLine) count=byLine;
     if (count>byTimer) count=byTimer;
+    if (count<3u) return SA1BWMoveRejected(10);
 
     const Uint32 bank=source>>16;
     const bool direct=bank>=0x40u && bank<=0x4fu;
@@ -2061,7 +2080,7 @@ Uint32 SNSA1::RunNativeBWMove(Uint32 source, Uint8 *destination, Int32 step,
     const Uint32 physical=MirrorBWRAM(offset);
     const Uint32 byRAM=step>0 ? m_uBWRAMBytes-physical : physical+1u;
     if (count>byRAM) count=byRAM;
-    if (count<3u) return 0;
+    if (count<3u) return SA1BWMoveRejected(11);
 
     SNCPUSA1BWMove move={
         {period,0,count,1,0,0},
