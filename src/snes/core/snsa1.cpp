@@ -11,9 +11,7 @@
 #include "snsa1.h"
 #include "sntiming.h"
 #include "sndbglog.h"
-#if SNDBG_LOG
 #include "prof.h"
-#endif
 
 #ifndef SNESTICLE_ROMLAB
 #define SNESTICLE_ROMLAB 0
@@ -70,6 +68,55 @@ static_assert(offsetof(SA1State,Registers)==SA1_EE_REGS &&
               offsetof(SA1State,ArithmeticPending)==SA1_EE_MATH_PENDING &&
               SNCPU_COUNTER_FRAME==1, "R5900 arithmetic register layout");
 #endif
+
+namespace {
+enum ProbePartId { Whole, Timer, Bus, Poll, Interpreter, Dma, PartCount };
+struct ProbeTotals { Uint64 cycles[PartCount]; Uint32 calls[PartCount], slices; };
+ProbeTotals totals[2];
+Uint32 reportFrames;
+bool sampleSlice, inStatusLoop;
+
+struct ProbeStatusScope {
+    ProbeStatusScope() { inStatusLoop=true; }
+    ~ProbeStatusScope() { inStatusLoop=false; }
+};
+
+struct ProbeScope {
+    ProbePartId part;
+    Uint32 start;
+    explicit ProbeScope(ProbePartId id):part(id) {
+        if (id==Whole) {
+            const Uint32 i=totals[inStatusLoop].slices++;
+            const Uint32 ticket=((i>>6)*2654435761u)>>24;
+            sampleSlice=(i&63u)==(ticket&63u);
+        }
+        if (sampleSlice) start=ProfCtrGetCycle();
+    }
+    ~ProbeScope() {
+        if (sampleSlice) {
+            ProbeTotals &t=totals[inStatusLoop];
+            t.cycles[part]+=(Uint32)(ProfCtrGetCycle()-start);
+            ++t.calls[part];
+        }
+        if (part==Whole) sampleSlice=false;
+    }
+};
+} // namespace
+
+void SA1ProbeReportFrame()
+{
+    if (++reportFrames%120u) return;
+    for (Uint32 i=0;i<2;++i) {
+        const ProbeTotals &t=totals[i];
+        DLog("[sa1-step-parts] f=%u route=%u n=%u samples=%u total=%llu timer=%llu bus=%llu poll=%llu asm=%llu dma=%llu asm-calls=%u",
+            (unsigned)reportFrames,(unsigned)i,(unsigned)t.slices,(unsigned)t.calls[Whole],
+            (unsigned long long)t.cycles[Whole],(unsigned long long)t.cycles[Timer],
+            (unsigned long long)t.cycles[Bus],(unsigned long long)t.cycles[Poll],
+            (unsigned long long)t.cycles[Interpreter],(unsigned long long)t.cycles[Dma],
+            (unsigned)t.calls[Interpreter]);
+    }
+    memset(totals,0,sizeof(totals));
+}
 
 SNSA1::SNSA1()
 {
@@ -1620,6 +1667,7 @@ Bool SNSA1::ExecuteCpuFast()
 	if (!m_State.DMARunning && !m_State.ArithmeticPending &&
 	    !m_State.NMIPending && !m_State.TimerMatch && !m_Cpu.uSignal)
 	{
+        ProbeScope measure(Poll);
 #if SNDBG_LOG
 		const Uint32 retired = SNCPUSA1ExecuteWordPoll(&m_Cpu, &m_WordPollCache);
 		if (retired) { m_uWordPollTicks += retired; ++m_uWordPollSlices; }
@@ -1645,7 +1693,10 @@ Bool SNSA1::ExecuteCpuFast()
                 !SNCPUSA1ExecuteNative(&m_Cpu)) break;
     }
 #endif
-	if (m_Cpu.Cycles > 0) SNCPUExecute_ASM_SA1Dispatch(&m_Cpu);
+    if (m_Cpu.Cycles > 0) {
+        ProbeScope probe(Interpreter);
+        SNCPUExecute_ASM_SA1Dispatch(&m_Cpu);
+    }
 	/* Keep the I-RAM sidecar live between slices. The dedicated SA-1 R5900 entry selects
 	   those fast paths, so the host S-CPU cannot accidentally use them. The pointer/config is refreshed on every
 	   architectural mutation instead of per micro-slice. */
@@ -1828,7 +1879,7 @@ static inline void FinalizeScheduledBus(Int32 nBusClock, Uint32 *pBusCycles)
 #if SNDBG_LOG
 	const Uint32 start = pBusCycles ? ProfCtrGetCycle() : 0;
 #endif
-	SNCPUSA1BusFinalize((Uint32)nBusClock);
+    { ProbeScope measure(Bus); SNCPUSA1BusFinalize((Uint32)nBusClock); }
 #if SNDBG_LOG
 	if (pBusCycles) *pBusCycles += ProfCtrGetCycle() - start;
 #else
@@ -1851,7 +1902,7 @@ void SNSA1::RunScheduled(Uint32 uSA1Cycles, Int32 nBusClock, Uint32 *pBusCycles)
 		ClearIdlePollSleep();
 		FinalizeScheduledBus(nBusClock, pBusCycles);
 		nBusClock = -1;
-		uCpuCycles = RunDMA(uCpuCycles);
+        { ProbeScope measure(Dma); uCpuCycles = RunDMA(uCpuCycles); }
 	}
 
 	if (!uCpuCycles || (m_Cpu.uSignal & SNCPU_SIGNAL_STP))
@@ -2110,6 +2161,7 @@ Bool SNSA1::RunHostStatusPoll(SNCpuT *host,const SNCPUSA1HostPollPair *pairs,
 
     Uint32 time=(Uint32)now, deadline=time+(Uint32)host->Cycles;
     if (deadline>lineLimit) return FALSE;
+    ProbeStatusScope measureStatus;
     Uint32 pc=host->Regs.rPC, flags=host->Regs.rP;
     Uint32 openBus=host->uOpenBus, machine=0, reads=0, nativeWords=0;
     Uint32 nextBurstRead=0;
@@ -2199,13 +2251,14 @@ Bool SNSA1::RunHostStatusPoll(SNCpuT *host,const SNCPUSA1HostPollPair *pairs,
 void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusCycles)
 {
 	Uint32 uTotal, uTicks;
+    ProbeScope measure(Whole);
 
 	m_State.LastSliceCycles = 0;
 	if (nMasterCycles <= 0)
 		return;
 
 	m_State.MasterCycles += (Uint32)nMasterCycles;
-	UpdateTimer((Uint32)nMasterCycles);
+    { ProbeScope measureTimer(Timer); UpdateTimer((Uint32)nMasterCycles); }
 
 	// The SA-1 internal clock keeps running while CCNT WAIT/RESET prevents
 	// instruction execution.  Keep the independent 65C816 timebase moving so
@@ -2273,8 +2326,12 @@ void SNSA1::StepMasterCycles(Int32 nMasterCycles, Int32 nBusClock, Uint32 *pBusC
                 SNCPUAddCycles(&m_Cpu,units);
                 FinalizeScheduledBus(nBusClock,pBusCycles);
                 if (cachedPoll) {
-                    Uint32 retired=SNCPUSA1ExecuteCachedWordPoll(&m_Cpu,&m_WordPollCache);
-                    if (!retired) retired=SNCPUSA1ExecuteWordPoll(&m_Cpu,&m_WordPollCache);
+                    Uint32 retired;
+                    {
+                        ProbeScope measurePoll(Poll);
+                        retired=SNCPUSA1ExecuteCachedWordPoll(&m_Cpu,&m_WordPollCache);
+                        if (!retired) retired=SNCPUSA1ExecuteWordPoll(&m_Cpu,&m_WordPollCache);
+                    }
 #if SNDBG_LOG
                     if (retired) {m_uWordPollTicks+=retired;++m_uWordPollSlices;}
 #endif
