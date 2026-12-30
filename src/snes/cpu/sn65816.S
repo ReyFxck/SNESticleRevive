@@ -25,6 +25,9 @@
 #if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_SA1) && !defined(SNCPU_ASM_VARIANT_HOST)
 	.globl		SNCPUExecute_ASM_SA1
 #endif
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        .globl SNCPU_ASM_SA1_BURST
+#endif
 
 		.set noreorder
 		.set noat
@@ -87,6 +90,8 @@
 #define SP_WrapAddr   0x8C(sp) /* survives nested read trap spills */
 #if defined(SNCPU_ASM_VARIANT_SA1)
 #include "../core/snsa1math_ee.h"
+#include "../core/snsa1burst_ee.h"
+#define SP_SA1Burst 0x98(sp)
 #define SNCPU_STACK_SIZE 0xC0
 #define SP_HostGP 0x90(sp)
 #define SP_SA1Math0 0xA0(sp)
@@ -2727,6 +2732,10 @@ SNCPU_ASM_EXECUTE:
 SNCPUExecute_ASM_SA1:
 		addiu	a1,zr,1
 _SNCPUExecute_ASM_SharedEntry:
+#elif defined(SNCPU_ASM_VARIANT_SA1)
+SNCPU_ASM_EXECUTE:
+        move a1,zr
+SNCPU_ASM_SA1_BURST:
 #else
 SNCPU_ASM_EXECUTE:
 #endif
@@ -2752,6 +2761,7 @@ SNCPU_ASM_EXECUTE:
 #else
 #if defined(SNCPU_ASM_VARIANT_SA1)
         sd gp,SP_HostGP
+        sw a1,SP_SA1Burst
 #else
 		/* a1=0 selects the host recorder, a1=1 the SA-1 penalty paths. */
         sw zr,SP_SA1PCType
@@ -2862,8 +2872,13 @@ _SNCPU_ExecuteMappedOpcode:
 #endif
 
 _SNCPU_ExecuteFetchUpdate:
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        blez R_Cycles,_SNCPU_SA1BurstAtFetchBoundary
+        nop
+#else
         blez R_Cycles,_SNCPUExecute_DoneNoRewind
         nop
+#endif
 #if defined(SNCPU_ASM_VARIANT_PLAIN)
         /* Normalize only at a page crossing or an invalidated cursor.
            PB must not change at the $ffff -> $0000 boundary. */
@@ -2919,9 +2934,20 @@ _SNCPUExecute_Loop:
 */
 
 _SNCPUExecute_Abort:
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        b _SNCPUExecute_DoneNoRewind
+        addiu R_PC,R_PC,-1
+#endif
 
 _SNCPUExecute_Done:
-        addiu	R_PC,R_PC,-1
+        addiu R_PC,R_PC,-1
+#if defined(SNCPU_ASM_VARIANT_SA1)
+_SNCPU_SA1BurstAtFetchBoundary:
+        b _SNCPU_SA1BurstBoundary
+        addiu R_PCCount,R_PCCount,1
+
+#include "snsa1burst_ee.inc"
+#endif
 
 _SNCPUExecute_DoneNoRewind:
 		lw		t0,SP_PCBank
@@ -3369,8 +3395,13 @@ _SNCPU_SA1_MVN00_X0_Transfer:
 		/* Non-final MVN bytes architecturally rewind to the opcode. */
 		addiu	R_PC,R_PC,-3
 		addiu	R_PCCount,R_PCCount,3
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        blez R_Cycles,_SNCPU_SA1BurstBoundary
+        nop
+#else
 		blez	R_Cycles,_SNCPUExecute_DoneNoRewind
 		nop
+#endif
 
 		/* Stop batching before either pointer leaves I-RAM. The next byte then
 		   runs through the ordinary instruction path with identical state. */
