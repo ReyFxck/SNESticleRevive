@@ -160,7 +160,7 @@ private:
 	void MapCpuMemory();
 	void MapRomGroup(Uint32 uWhich, Uint8 uMap);
 	void RunScheduled(Uint32 uSA1Cycles, Int32 nBusClock, Uint32 *pBusCycles);
-	void RunScheduledCpu();
+	void RunScheduledCpu(Int32 nGuardLimit = 4);
 	Bool ExecuteCpuC();
 	Bool ExecuteCpuFast();
 	Bool TryFastForwardIdleLoop();

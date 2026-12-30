@@ -1,4 +1,4 @@
-name: SA1 native arithmetic comparison
+name: SA1 direct slice comparison
 
 on:
   push:
@@ -29,9 +29,6 @@ jobs:
         include:
           - variant: release
             elf: SNESticle.elf
-            sample: base
-          - variant: release
-            elf: SNESticle.elf
             sample: candidate
           - variant: diag1
             elf: SNESticle-diag1.elf
@@ -43,11 +40,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 2
-
-      - name: Select reference sources
-        if: matrix.sample == 'base'
-        shell: bash
-        run: git checkout HEAD^ -- src/snes/cpu/sn65816.S src/snes/core/snsa1.cpp
 
       - name: Add only the release frame timer
         if: matrix.variant == 'release'
