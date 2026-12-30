@@ -132,19 +132,20 @@ static Uint32 g_SA1SyncAddress, g_SA1SyncPC;
 struct SA1BWMoveProfile {
     Uint32 moves, sampled, bytes, entryChanges, stepChanges;
     Uint32 movesWithChanges, cc1Changes;
-    Uint32 samePC, stopOrWait;
+    Uint32 samePC, stopOrWait, nativeMoves, nativeBytes;
 };
 static SA1BWMoveProfile g_SA1BWMoveProfile;
 
 static void SnesDbgReportSA1BWMove()
 {
     const SA1BWMoveProfile &p = g_SA1BWMoveProfile;
-    if (!p.sampled) return;
-    DLog("[snes-sa1-bwram-move] moves=%u sampled=%u bytes=%u changed-from-entry=%u changed-at-read=%u moves-with-changes=%u cc1-transitions=%u same-sa1-pc=%u stopped-or-waiting=%u",
+    if (!p.sampled && !p.nativeBytes) return;
+    DLog("[snes-sa1-bwram-move] moves=%u sampled=%u bytes=%u changed-from-entry=%u changed-at-read=%u moves-with-changes=%u cc1-transitions=%u same-sa1-pc=%u stopped-or-waiting=%u native-moves=%u native-bytes=%u",
         (unsigned)p.moves, (unsigned)p.sampled, (unsigned)p.bytes,
         (unsigned)p.entryChanges, (unsigned)p.stepChanges,
         (unsigned)p.movesWithChanges, (unsigned)p.cc1Changes,
-        (unsigned)p.samePC, (unsigned)p.stopOrWait);
+        (unsigned)p.samePC, (unsigned)p.stopOrWait,
+        (unsigned)p.nativeMoves, (unsigned)p.nativeBytes);
 }
 
 static void SnesDbgSampleSA1Sync(Uint32 cycles)
@@ -3403,8 +3404,32 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
         }
 #endif
         m_Cpu.Regs.rDB = (Uint32)code[1] << 16;
+#if SNDBG_LOG
+        if (!sample) {
+            const Uint32 nativeStart=ProfCtrGetCycle();
+#endif
+            const Uint32 firstRead=(Uint32)SNCPUGetCounter(&m_Cpu,SNCPU_COUNTER_LINE)+readCost;
+            moved=m_SA1.RunNativeBWMove(src,to,step,count,firstRead,(Uint32)m_nSA1LineClock,
+                cost,sb.uBankCycle,fetchEvent|(2u<<17),readEvent);
+            if (moved) {
+                m_nSA1LineClock=(Int32)(firstRead+(moved-1u)*cost);
+                m_Cpu.Cycles-=(Int32)(moved*cost);
+                m_Cpu.uCpuCycleCount+=moved*7u;
+                m_Cpu.uOpenBus=to[(Int32)(moved-1u)*step];
+                RefreshSCPUIRQ();
+#if SNDBG_LOG
+                g_DbgChipReads[SNDBG_CHIP_SA1]+=moved;
+                ++g_SA1BWMoveProfile.nativeMoves;
+                g_SA1BWMoveProfile.nativeBytes+=moved;
+                g_TmgCycSA1+=(Uint32)(ProfCtrGetCycle()-nativeStart);
+#endif
+            }
+#if SNDBG_LOG
+        }
+#endif
         m_Cpu.bRunning = TRUE;
-        do {
+        while (moved < count && m_Cpu.Cycles > 0 && !m_Cpu.uSignal &&
+               !m_bLineIRQReschedule && g_SNCPU_SA1BusEventCount <= SNCPU_SA1_BUS_EVENT_MAX - 4u) {
             const Uint32 start = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
             const Uint32 event = g_SNCPU_SA1BusEventCount;
             const Uint32 readClock = start + readCost;
@@ -3454,8 +3479,7 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
             m_Cpu.Cycles -= (Int32)writeCost;
             m_Cpu.uCpuCycleCount += 3u;
             ++moved;
-        } while (moved < count && m_Cpu.Cycles > 0 && !m_Cpu.uSignal &&
-                 !m_bLineIRQReschedule && g_SNCPU_SA1BusEventCount <= SNCPU_SA1_BUS_EVENT_MAX - 4u);
+        }
         m_Cpu.bRunning = FALSE;
         m_Cpu.Cycles += m_Cpu.nAbortCycles;
         m_Cpu.nAbortCycles = 0;

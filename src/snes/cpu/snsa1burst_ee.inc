@@ -12,6 +12,8 @@ _SNCPU_SA1BurstBoundary:
     lw R_t0,SNCPU_pUserData
 
 _SNCPU_SA1BurstCheck:
+    lw t1,SA1_BURST_HIGH_DELTA(t0)
+    beq t1,zr,_SNCPU_SA1BWMoveRead
     lw R_Addr,SA1_BURST_GRANTED(t0)
     andi t1,R_Addr,1
     beq t1,zr,_SNCPU_SA1BurstHighDone
@@ -30,6 +32,29 @@ _SNCPU_SA1BurstCheck:
     nop
 
 _SNCPU_SA1BurstHighDone:
+    lw t1,SA1_BURST_LIMIT(t0)
+    beq R_Addr,t1,_SNCPUExecute_DoneNoRewind
+    lw R_Data,SA1_BURST_LOW_DELTA(t0)
+    lbu t1,SA1_EE_REGS+0x100(R_t0)
+    lbu t2,SA1_EE_REGS+0x01(R_t0)
+    and t1,t1,t2
+    andi t1,t1,0xa0
+    bne t1,zr,_SNCPUExecute_DoneNoRewind
+    nop
+
+_SNCPU_SA1BWMoveRead:
+    lbu t1,SA1_EE_CC1_ACTIVE(R_t0)
+    bne t1,zr,_SNCPUExecute_DoneNoRewind
+    lw t1,SA1_BW_MOVE_SOURCE(t0)
+    lw t2,SA1_BW_MOVE_DESTINATION(t0)
+    lbu R_t1,0(t1)
+    sb R_t1,0(t2)
+    lw R_t1,SA1_BW_MOVE_STEP(t0)
+    addu t1,t1,R_t1
+    addu t2,t2,R_t1
+    sw t1,SA1_BW_MOVE_SOURCE(t0)
+    sw t2,SA1_BW_MOVE_DESTINATION(t0)
+    sw R_Addr,SA1_BW_MOVE_COPIED(t0)
     lw t1,SA1_BURST_LIMIT(t0)
     beq R_Addr,t1,_SNCPUExecute_DoneNoRewind
     lw R_Data,SA1_BURST_LOW_DELTA(t0)
@@ -75,6 +100,10 @@ _SNCPU_SA1BurstAdvance:
     nop
 
 _SNCPU_SA1BurstCanCredit:
+    lw t1,SA1_BURST_HIGH_DELTA(t0)
+    beq t1,zr,_SNCPU_SA1BWMoveCredit
+    addiu R_t1,zr,1
+
     /* A high byte with no runnable clocks has no architectural observer:
        it returns the retained low byte. Credit it with the next low slice. */
     andi t1,R_Addr,1
@@ -89,7 +118,37 @@ _SNCPU_SA1BurstCanCredit:
     bgtz t2,_SNCPU_SA1BurstCredit
     lw t1,SA1_BURST_LOW_DELTA(t0)
     addu R_Data,R_Data,t1
+    b _SNCPU_SA1BurstCredit
     addiu R_t1,zr,2
+
+_SNCPU_SA1BWMoveCredit:
+    /* Some paths loop back here without a fresh instruction after a
+       debt-only slice. The active scheduler still owns every transition. */
+    lbu t1,SNCPU_uSignal
+    bne t1,zr,_SNCPUExecute_DoneNoRewind
+    lw t1,SA1_EE_HCOUNTER(R_t0)
+    addu t1,t1,R_Data
+    sltiu t2,t1,1364
+    beq t2,zr,_SNCPUExecute_DoneNoRewind
+    nop
+
+    sll t1,R_Data,1
+    addu t1,t1,R_Data
+    addu R_t1,t1,R_Cycles
+    SNCPU_SAVEREGSTATE()
+    lw a0,SP_SA1Burst
+    jal SNCPUSA1RecordBWMove
+    slt a1,zr,R_t1
+    SNCPU_LOADREGSTATE()
+    lui t0,%hi(g_SNCPU_SA1BusDirtyEnd)
+    addiu t0,t0,%lo(g_SNCPU_SA1BusDirtyEnd)
+    lw t1,4(t0)
+    sw t1,SP_SA1RomEnd
+    lw t0,SP_SA1Burst
+    lw R_Addr,SA1_BURST_GRANTED(t0)
+    lw R_Data,SA1_BURST_LOW_DELTA(t0)
+    lw R_t0,SNCPU_pUserData
+    addiu R_t1,zr,1
 
 _SNCPU_SA1BurstCredit:
     lw t1,SA1_EE_HCOUNTER(R_t0)

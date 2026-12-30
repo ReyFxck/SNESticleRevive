@@ -557,6 +557,20 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 	}
 	if (i != initial) g_SNCPU_SA1BusFinalized=i;
 }
+#if defined(__mips__)
+void SNCPUSA1RecordBWMove(SNCPUSA1BWMove *move, Bool active)
+{
+    move->readClock += move->burst.lowDelta;
+    const Uint32 clock = move->readClock;
+    const Uint32 event = g_SNCPU_SA1BusEventCount;
+    /* Admission reserved both entries for every read in the move. */
+    g_SNCPU_SA1BusEventInfo[event] = move->romEvent | (clock - move->sourceClocks);
+    g_SNCPU_SA1BusEventInfo[event+1] = move->readEvent | clock;
+    g_SNCPU_SA1BusEventCount = event + 2u;
+    if (active) SNCPUSA1BusFinalize(clock);
+}
+#endif
+
 /* Re-materialize only on a discontinuous SA-1 clock change. Normal
    instruction/DMA cursors advance monotonically within one scanline, so
    finalized event history strictly behind the cursor is unobservable. */

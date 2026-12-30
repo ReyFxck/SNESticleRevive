@@ -261,7 +261,20 @@ typedef struct {
 void SNCPUSA1TraceStats(Uint32 *attempts,Uint32 *hits,Uint32 *built,Uint32 *reads);
 typedef struct {
     Uint32 lowDelta, highDelta, limit, granted, status, value;
-} SNCPUSA1StatusBurst;
+ } SNCPUSA1StatusBurst;
+
+/* A BW-RAM move uses the same per-read horizon driver. A zero high
+   delta distinguishes it from the two-byte status wait. */
+typedef struct {
+    SNCPUSA1StatusBurst burst;
+    const Uint8 *source;
+    Uint8 *destination;
+    Int32 step;
+    Uint32 copied;
+    Uint32 readClock, sourceClocks, romEvent, readEvent;
+} SNCPUSA1BWMove;
+
+void SNCPUSA1RecordBWMove(SNCPUSA1BWMove *move, Bool active);
 Int32 SNCPUExecute_ASM_SA1SpecialBurst(SNCpuT *cpu, SNCPUSA1StatusBurst *burst);
 Int32 SNCPUExecute_ASM_SA1NoROMBurst(SNCpuT *cpu, SNCPUSA1StatusBurst *burst);
 /* Native SA-1 blocks are opt-in until their whole-path cost and correctness

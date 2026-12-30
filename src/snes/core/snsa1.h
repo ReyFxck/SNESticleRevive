@@ -133,6 +133,9 @@ public:
         Uint32 count, Uint32 clock, Uint32 lineLimit, SNCPUSA1PairedResult *result);
     Uint32 RunNativeStatusBurst(const SNCPUSA1HostPollPair &pair, Uint32 now,
         Uint32 clock, Uint32 deadline, Uint16 hostA, Uint8 &lastStatus);
+    Uint32 RunNativeBWMove(Uint32 source, Uint8 *destination, Int32 step,
+        Uint32 count, Uint32 firstRead, Uint32 previousClock, Uint32 period,
+        Uint32 sourceClocks, Uint32 romEvent, Uint32 readEvent);
 #endif
 
 	Bool   IsRunning() const { return m_State.Running; }
