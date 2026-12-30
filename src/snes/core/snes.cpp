@@ -116,7 +116,7 @@ static Uint32 g_CPUBlockMoveBytes = 0, g_CPUAPUPollReads = 0;
 static Uint32 g_SCPUPollVBlank = 0, g_SCPUPollIRAM = 0, g_SCPUPollIRAMExecuted = 0, g_SCPUPollWordReads = 0, g_SCPUPollROM = 0;
 static Uint32 g_SA1PairedAttempts=0, g_SA1PairedBlocks=0, g_SA1PairedSyncs=0, g_SA1PairedReads=0;
 static Uint64 g_SA1PairedCycles=0, g_SA1StatusCycles=0;
-static Uint32 g_SA1StatusAttempts=0, g_SA1StatusEligible=0, g_SA1StatusBlocks=0, g_SA1StatusReads=0;
+static Uint32 g_SA1StatusAttempts=0, g_SA1StatusEligible=0, g_SA1StatusBlocks=0, g_SA1StatusReads=0, g_SA1StatusNativeWords=0;
 static Uint32 g_GSUPollOps = 0, g_GSUPollBatchedOps = 0;
 static Uint32 g_DbgGSUSyncCalls[2] = {}, g_DbgGSUBatchCalls = 0;
 static Uint32 g_DbgGSUStopFreeRuns = 0, g_DbgGSUStopFreeClocks = 0;
@@ -464,7 +464,7 @@ static void SnesDbgResetWindow(void)
 	g_SNCPUPlainWordReads = g_SNCPUPlainWordWrites = 0;
 	g_SCPUPollVBlank = g_SCPUPollIRAM = g_SCPUPollIRAMExecuted = g_SCPUPollWordReads = g_SCPUPollROM = 0;
 	g_SA1PairedAttempts=g_SA1PairedBlocks=g_SA1PairedSyncs=g_SA1PairedReads=0; g_SA1PairedCycles=0;
-    g_SA1StatusAttempts=g_SA1StatusEligible=g_SA1StatusBlocks=g_SA1StatusReads=0; g_SA1StatusCycles=0;
+    g_SA1StatusAttempts=g_SA1StatusEligible=g_SA1StatusBlocks=g_SA1StatusReads=g_SA1StatusNativeWords=0; g_SA1StatusCycles=0;
 	g_GSUPollOps = g_GSUPollBatchedOps = 0;
     memset(g_DbgGSUSyncCalls, 0, sizeof(g_DbgGSUSyncCalls));
     g_DbgGSUStopFreeRuns = g_DbgGSUStopFreeClocks = 0;
@@ -3029,6 +3029,7 @@ Bool SnesSystem::TryExecuteSCPUWordPoll(Uint32 pc, const SNCpuBankT &bank)
             g_SCPUPollWordReads+=result.wordReads;
             ++g_SA1StatusBlocks;
             g_SA1StatusReads+=result.reads;
+            g_SA1StatusNativeWords+=result.nativeStatusWords;
             g_SA1StatusCycles+=(Uint32)(ProfCtrGetCycle()-start);
 #endif
             return TRUE;
@@ -5571,10 +5572,10 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				    (unsigned)g_SA1PairedAttempts,(unsigned)g_SA1PairedBlocks,(unsigned)g_SA1PairedSyncs,
 				    (unsigned)g_SA1PairedReads,(unsigned long long)g_SA1PairedCycles);
 #if defined(__mips__)
-                DLog("[snes-sa1-status-block] candidates=%u eligible=%u blocks=%u reads=%u ee-cycles=%llu",
+                DLog("[snes-sa1-status-block] candidates=%u eligible=%u blocks=%u reads=%u native-words=%u ee-cycles=%llu",
                      (unsigned)g_SA1StatusAttempts,(unsigned)g_SA1StatusEligible,
                      (unsigned)g_SA1StatusBlocks,(unsigned)g_SA1StatusReads,
-                     (unsigned long long)g_SA1StatusCycles);
+                     (unsigned)g_SA1StatusNativeWords,(unsigned long long)g_SA1StatusCycles);
                 { Uint32 attempts,hits,built,reads;
                   SNCPUSA1TraceStats(&attempts,&hits,&built,&reads);
                   DLog("[snes-sa1-trace] attempts=%u hits=%u built=%u replay-reads=%u",

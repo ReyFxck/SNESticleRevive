@@ -42,6 +42,25 @@ static Uint32 _SA1TraceCount = 0;
 
 #if defined(__mips__)
 #include "snsa1math_ee.h"
+#include "snsa1burst_ee.h"
+static_assert(offsetof(SA1State,MasterCycles)==SA1_EE_MASTER &&
+              offsetof(SA1State,ScheduledCycles)==SA1_EE_SCHEDULED &&
+              offsetof(SA1State,ExecutedCycles)==SA1_EE_EXECUTED &&
+              offsetof(SA1State,LastSliceCycles)==SA1_EE_LAST_TICKS &&
+              offsetof(SA1State,ExecutionSlices)==SA1_EE_SLICES &&
+              offsetof(SA1State,HCounter)==SA1_EE_HCOUNTER &&
+              offsetof(SA1State,TimerMatch)==SA1_EE_TIMER_MATCH &&
+              offsetof(SA1State,NMIPending)==SA1_EE_NMI_PENDING &&
+              offsetof(SA1State,DMARunning)==SA1_EE_DMA_RUNNING &&
+              offsetof(SA1State,Running)==SA1_EE_RUNNING &&
+              offsetof(SNCPUSA1StatusBurst,lowDelta)==SA1_BURST_LOW_DELTA &&
+              offsetof(SNCPUSA1StatusBurst,highDelta)==SA1_BURST_HIGH_DELTA &&
+              offsetof(SNCPUSA1StatusBurst,limit)==SA1_BURST_LIMIT &&
+              offsetof(SNCPUSA1StatusBurst,granted)==SA1_BURST_GRANTED &&
+              offsetof(SNCPUSA1StatusBurst,status)==SA1_BURST_STATUS &&
+              offsetof(SNCPUSA1StatusBurst,value)==SA1_BURST_VALUE &&
+              SNES_CYCLESPERLINE==1364 && SNCPU_CYCLE_FAST==6,
+              "R5900 status-burst layout");
 static_assert(offsetof(SA1State,Registers)==SA1_EE_REGS &&
               offsetof(SA1State,ArithmeticOp1)==SA1_EE_MATH_OP1 &&
               offsetof(SA1State,ArithmeticOp2)==SA1_EE_MATH_OP2 &&
@@ -1982,6 +2001,73 @@ Bool SNSA1::RunPairedHostPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
     return TRUE;
 }
 
+/* Keep the interpreter resident across even-clock reads of one private
+   host status loop. A changed SFR ends the prediction at the first low
+   byte that observes it; a partial word finishes through the scheduler. */
+Uint32 SNSA1::RunNativeStatusBurst(const SNCPUSA1HostPollPair &pair, Uint32 now,
+    Uint32 clock, Uint32 deadline, Uint16 hostA, Uint8 &lastStatus)
+{
+    if (pair.target!=pair.pc || !m_State.Running || m_State.DMARunning ||
+        m_bIdlePollSleeping || m_State.NMIPending || m_State.TimerMatch ||
+        (m_State.Registers[0x010]&0x83) ||
+        (m_State.Registers[0x001]&0xa0) || m_Cpu.uSignal ||
+        m_Cpu.nAbortCycles || m_Cpu.Regs.rE || (m_Cpu.Regs.rP&SNCPU_FLAG_M) ||
+        m_State.MasterRemainder>1u || m_State.TimerRemainder>1u ||
+        m_State.VCounter>=(m_State.TimerScanlines?m_State.TimerScanlines:262u) ||
+        (m_WordPollCache.mapping && m_Cpu.Regs.rPC-m_WordPollCache.start<=8u))
+        return 0;
+
+    const Uint32 loadClocks=3u*pair.fetchSpeed+2u*pair.dataSpeed;
+    const Uint32 branchClocks=2u*pair.fetchSpeed+SNCPU_CYCLE_FAST;
+    const Uint32 period=loadClocks+branchClocks;
+    const Uint32 words=(deadline-now+branchClocks)/period;
+    const Uint32 lead=now-clock+loadClocks-pair.dataSpeed;
+    const Uint32 units=lead*3u;
+    if (words<2 || (lead&1u) || m_Cpu.Cycles<=-(Int32)units ||
+        m_State.HCounter+(words-1u)*period+now-clock+loadClocks>=SNES_CYCLESPERLINE)
+        return 0;
+
+    const Uint32 status=ReadRegister(0x2300);
+    const Uint32 flags=(status&(SNCPU_FLAG_N|SNCPU_FLAG_V)) |
+                       ((hostA&(status*0x0101u))?0:SNCPU_FLAG_Z);
+    if ((flags&pair.mask)!=pair.want) return 0;
+
+    const Uint32 firstLow=clock+lead;
+    const Uint32 events=g_SNCPU_SA1BusEventCount;
+    if (events && (g_SNCPU_SA1BusEventInfo[events-1u]&0xffffu)>firstLow)
+        return 0;
+
+    SNCPUSA1StatusBurst burst={
+        period-pair.dataSpeed, pair.dataSpeed, words*2u, 1, status, status
+    };
+    m_State.MasterCycles+=lead;
+    UpdateTimer(lead);
+    m_State.LastSliceCycles=lead>>1;
+    m_State.ScheduledCycles+=lead>>1;
+    m_State.ExecutedCycles+=lead>>1;
+    ++m_State.ExecutionSlices;
+    SNCPUAddCycles(&m_Cpu,(Int32)units);
+    FinalizeScheduledBus((Int32)firstLow,NULL);
+    if (m_State.ArithmeticPending) ProcessArithmetic();
+    m_Cpu.bRunning=TRUE;
+    if (SNCPUSA1CanOmitROMChecks(&m_Cpu))
+        SNCPUExecute_ASM_SA1NoROMBurst(&m_Cpu,&burst);
+    else SNCPUExecute_ASM_SA1SpecialBurst(&m_Cpu,&burst);
+    m_Cpu.bRunning=FALSE;
+    if (m_Cpu.nAbortCycles) {
+        m_Cpu.Cycles+=m_Cpu.nAbortCycles;
+        m_Cpu.nAbortCycles=0;
+        if (m_Cpu.Cycles>0) RunScheduledCpu(3);
+    }
+
+    if (burst.granted&1u) {
+        const Uint32 lowClock=firstLow+(burst.granted/2u)*period;
+        lastStatus=ReadRegister(0x2300);
+        StepMasterCycles(pair.dataSpeed,(Int32)(lowClock+pair.dataSpeed));
+    } else lastStatus=(Uint8)burst.value;
+    return (burst.granted+1u)/2u;
+}
+
 /* Execute a private WRAM status-poll loop as one scheduler operation, even
    while SA-1 is running ordinary code. Every low-byte read observes the
    status after advancing to its precise clock. The high byte sees the
@@ -2013,14 +2099,35 @@ Bool SNSA1::RunHostStatusPoll(SNCpuT *host,const SNCPUSA1HostPollPair *pairs,
     Uint32 time=(Uint32)now, deadline=time+(Uint32)host->Cycles;
     if (deadline>lineLimit) return FALSE;
     Uint32 pc=host->Regs.rPC, flags=host->Regs.rP;
-    Uint32 openBus=host->uOpenBus, machine=0, reads=0;
+    Uint32 openBus=host->uOpenBus, machine=0, reads=0, nativeWords=0;
+    bool tryBurst=true;
     while (time<deadline) {
         Uint32 i=0;
         while (i<count && pc!=pairs[i].pc && pc!=pairs[i].pc+3u) ++i;
         if (i==count || pairs[i].iramPrefix) break;
         const SNCPUSA1HostPollPair &p=pairs[i];
         if (pc==p.pc) {
-            if (3u*p.fetchSpeed+2u*p.dataSpeed>deadline-time) break;
+            const Uint32 loadClocks=3u*p.fetchSpeed+2u*p.dataSpeed;
+            if (loadClocks>deadline-time) break;
+            if (tryBurst) {
+                tryBurst=false;
+                Uint8 status=0;
+                const Uint32 words=RunNativeStatusBurst(p,time,clock,deadline,host->Regs.rA.w,status);
+                if (words) {
+                    time+=loadClocks+(words-1u)*(loadClocks+2u*p.fetchSpeed+SNCPU_CYCLE_FAST);
+                    clock=time;
+                    reads+=words*2u;
+                    nativeWords=words;
+                    machine+=5u+(words-1u)*8u;
+                    openBus=status;
+                    flags=(flags&~(SNCPU_FLAG_N|SNCPU_FLAG_V|SNCPU_FLAG_Z)) |
+                          (status&(SNCPU_FLAG_N|SNCPU_FLAG_V)) |
+                          ((host->Regs.rA.w&(status*0x0101u))?0:SNCPU_FLAG_Z);
+                    pc+=3;
+                    if (SCPUIRQPending()) break;
+                    continue;
+                }
+            }
             time+=3u*p.fetchSpeed+p.dataSpeed;
             StepMasterCycles((Int32)(time-clock),(Int32)time);
             openBus=ReadRegister(0x2300);
@@ -2071,6 +2178,7 @@ Bool SNSA1::RunHostStatusPoll(SNCpuT *host,const SNCPUSA1HostPollPair *pairs,
     out->reads=reads;
     out->wordReads=reads;
     out->syncs=reads;
+    out->nativeStatusWords=nativeWords;
     return TRUE;
 }
 #endif

@@ -131,6 +131,8 @@ public:
         Uint32 count, Uint32 clock, Uint32 lineLimit, SNCPUSA1PairedResult *result);
     Bool RunHostStatusPoll(SNCpuT *host, const SNCPUSA1HostPollPair *pairs,
         Uint32 count, Uint32 clock, Uint32 lineLimit, SNCPUSA1PairedResult *result);
+    Uint32 RunNativeStatusBurst(const SNCPUSA1HostPollPair &pair, Uint32 now,
+        Uint32 clock, Uint32 deadline, Uint16 hostA, Uint8 &lastStatus);
 #endif
 
 	Bool   IsRunning() const { return m_State.Running; }

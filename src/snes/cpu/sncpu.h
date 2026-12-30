@@ -255,10 +255,15 @@ typedef struct {
 } SNCPUSA1HostPollPair;
 typedef struct {
     Uint32 endClock, masterTicks, lastTicks, slices;
-    Uint32 retired, pollSlices, reads, wordReads, syncs;
+    Uint32 retired, pollSlices, reads, wordReads, syncs, nativeStatusWords;
 } SNCPUSA1PairedResult;
 #if defined(__mips__)
 void SNCPUSA1TraceStats(Uint32 *attempts,Uint32 *hits,Uint32 *built,Uint32 *reads);
+typedef struct {
+    Uint32 lowDelta, highDelta, limit, granted, status, value;
+} SNCPUSA1StatusBurst;
+Int32 SNCPUExecute_ASM_SA1SpecialBurst(SNCpuT *cpu, SNCPUSA1StatusBurst *burst);
+Int32 SNCPUExecute_ASM_SA1NoROMBurst(SNCpuT *cpu, SNCPUSA1StatusBurst *burst);
 /* Native SA-1 blocks are opt-in until their whole-path cost and correctness
    beat the existing paired scheduler. Kirby gameplay on the PS2 ELF showed
    real native hits, but the per-slice lookup and exit cost regressed core
