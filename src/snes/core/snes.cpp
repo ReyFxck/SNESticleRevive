@@ -3371,13 +3371,22 @@ Bool SnesSystem::TryExecuteBlockMove(Uint32 pc, const SNCpuBankT &bank)
             const Uint32 start = (Uint32)SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
             const Uint32 event = g_SNCPU_SA1BusEventCount;
             const Uint32 readClock = start + readCost;
-            // Replay the three ROM fetches and the BW-RAM access in order.
-            // The read trap sees the same queue and clock as the interpreter.
-            g_SNCPU_SA1BusEventInfo[event] = fetchEvent | ((start + fetchSpeed) & 0xffffu);
-            g_SNCPU_SA1BusEventInfo[event+1] = fetchEvent | ((start + 2u*fetchSpeed) & 0xffffu);
-            g_SNCPU_SA1BusEventInfo[event+2] = fetchEvent | ((start + 3u*fetchSpeed) & 0xffffu);
-            g_SNCPU_SA1BusEventInfo[event+3] = readEvent | (readClock & 0xffffu);
-            g_SNCPU_SA1BusEventCount = event + 4u;
+            const Uint32 operandEnd = start + 3u*fetchSpeed;
+            if (operandEnd <= SNES_CYCLESPERLINE) {
+                // The source read is the first synchronization after these
+                // contiguous ROM fetches. Record their occupied span once.
+                g_SNCPU_SA1BusEventInfo[event] = fetchEvent | (2u << 17) | operandEnd;
+                g_SNCPU_SA1BusEventInfo[event+1] = readEvent | (readClock & 0xffffu);
+                g_SNCPU_SA1BusEventCount = event + 2u;
+            } else {
+                // At a clipped scanline boundary the scheduler can observe
+                // only a prefix of the fetches, so keep them separate.
+                g_SNCPU_SA1BusEventInfo[event] = fetchEvent | ((start + fetchSpeed) & 0xffffu);
+                g_SNCPU_SA1BusEventInfo[event+1] = fetchEvent | ((start + 2u*fetchSpeed) & 0xffffu);
+                g_SNCPU_SA1BusEventInfo[event+2] = fetchEvent | (operandEnd & 0xffffu);
+                g_SNCPU_SA1BusEventInfo[event+3] = readEvent | (readClock & 0xffffu);
+                g_SNCPU_SA1BusEventCount = event + 4u;
+            }
             m_Cpu.Cycles -= (Int32)readCost;
             m_Cpu.uCpuCycleCount += 4u;
             m_Cpu.uOpenBus = code[2];
