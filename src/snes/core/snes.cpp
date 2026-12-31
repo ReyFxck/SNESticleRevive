@@ -3055,16 +3055,6 @@ Bool SnesSystem::TryExecuteSCPUWordPoll(Uint32 pc, const SNCpuBankT &bank)
     // Verify private WRAM, including low-bank mirrors. All admitted bytes
     // are immutable during the loop: SA-1 cannot write S-CPU WRAM.
     const Uint32 page=pc & ~((Uint32)SNCPU_BANK_MASK);
-    const bool shortSlice=m_Cpu.Cycles<160;
-    if (shortSlice) {
-        // Only the status path can use the smaller scheduler budget.
-        const Uint32 back=op==0x2c?0u:3u;
-        const Uint32 offset=pc-page;
-        if (offset<back || offset-back>SNCPU_BANK_SIZE-5u) return FALSE;
-        const Uint8 *code=bank.pMem+pc-back;
-        if (code[0]!=0x2c || code[1]!=0 || code[2]!=0x23 || code[4]!=0xfb)
-            return FALSE;
-    }
     struct Pair { Uint32 pc,addr,target,prefix; Uint8 branch,rel,hi,speed; Bool iram; };
     Pair pairs[2]={};
     unsigned count=0, phase=0;
@@ -3154,7 +3144,6 @@ Bool SnesSystem::TryExecuteSCPUWordPoll(Uint32 pc, const SNCpuBankT &bank)
         }
     }
 #endif
-    if (shortSlice) return FALSE;
     m_Cpu.nAbortCycles=0;
     m_Cpu.bRunning=TRUE;
     while (m_Cpu.Cycles>0 && !m_Cpu.uSignal && !m_bLineIRQReschedule) {
@@ -3222,8 +3211,7 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 #if SNESTICLE_ROMLAB
 	if (!g_RomLabSCPUPollFastPath && !g_RomLabSA1ROMPollOnly) return FALSE;
 #endif
-    const bool shortSlice=m_Cpu.Cycles<160;
-    if (!m_bSA1 || m_Cpu.Cycles < 2*SNCPU_CYCLE_SLOW || m_Cpu.uSignal ||
+	if (!m_bSA1 || m_Cpu.Cycles < 160 || m_Cpu.uSignal ||
 	    m_Cpu.uIrqPending || m_Cpu.uNmiDmaDelay || m_Cpu.Regs.rE ||
 	    m_bLineIRQReschedule)
 		return FALSE;
@@ -3232,13 +3220,6 @@ Bool SnesSystem::TryFastForwardSCPUPoll()
 		return FALSE;
 	Uint32 pc = m_Cpu.Regs.rPC & 0xFFFFFFu;
 	const SNCpuBankT &bank = m_Cpu.Bank[pc >> SNCPU_BANK_SHIFT];
-    if (shortSlice) {
-#if defined(__mips__) && !SNESTICLE_ROMLAB
-        return TryExecuteSCPUWordPoll(pc,bank);
-#else
-        return FALSE;
-#endif
-    }
     if (bank.pMem && !bank.bRAM) {
 #if defined(__mips__) && !SNESTICLE_ROMLAB
         const Uint8 opcode = bank.pMem[pc];

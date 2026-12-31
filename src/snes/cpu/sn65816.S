@@ -1763,8 +1763,10 @@ _SNCPU_Read8Trap:
         andi    t0,R_Addr,0xffff
         addiu   t0,t0,-0x2301
         bne     t0,zr,_SNCPU_Read8TrapReturn
+        andi    R_Data,v0,0xff
         lw      t0,SNCPU_Cycles
-        slti    t0,t0,64
+        /* Short budgets are handled directly in the interpreter. */
+        slti    t0,t0,160
         bne     t0,zr,_SNCPU_Read8TrapReturn
         lbu     t0,SNCPU_uSignal
         bne     t0,zr,_SNCPU_Read8TrapReturn
@@ -1812,7 +1814,7 @@ _SNCPU_StatusCheckBIT:
         andi    t0,t2,0xdf
         addiu   t0,t0,-0xd0
         bne     t0,zr,_SNCPU_Read8TrapReturn
-        andi    t1,v0,0xff
+        move    t1,R_Data
         sll     t0,t1,8
         or      t1,t1,t0
         lhu     t0,SNCPU_rA
@@ -1825,8 +1827,9 @@ _SNCPU_StatusCheckBIT:
         sw      t0,SNCPU_nAbortCycles
         sw      zr,SNCPU_Cycles
 _SNCPU_Read8TrapReturn:
-#endif
+#else
         andi	R_Data, v0, 0xFF
+#endif
 
 		lw		ra,SP_RA1
         SNCPU_LOADREGSTATE()
