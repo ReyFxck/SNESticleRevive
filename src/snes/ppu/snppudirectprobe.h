@@ -448,92 +448,6 @@ static inline void SnesPPUProbeMath4RGBA(Uint32 *out,
     out[3] = SnesPPUProbeBlendPixel(a3,b3,true,true,Half,Subtract,15);
 }
 
-#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
-// A window or a layer's color-math enable can split a group of pixels.
-// With no halving, both operands can be independently clipped in MMI.
-template<bool Subtract>
-static inline void SnesPPUProbeMath4MaskedRGBA(Uint32 *out, const Uint8 *main,
-    const Uint8 *sub, const Uint32 *rgba, Uint32 fixedColor,
-    unsigned mainBits, unsigned subBits)
-{
-    static const Uint32 select[16][4] _ALIGN(16) = {
-        {0, 0, 0, 0},
-        {~0u, 0, 0, 0},
-        {0, ~0u, 0, 0},
-        {~0u, ~0u, 0, 0},
-        {0, 0, ~0u, 0},
-        {~0u, 0, ~0u, 0},
-        {0, ~0u, ~0u, 0},
-        {~0u, ~0u, ~0u, 0},
-        {0, 0, 0, ~0u},
-        {~0u, 0, 0, ~0u},
-        {0, ~0u, 0, ~0u},
-        {~0u, ~0u, 0, ~0u},
-        {0, 0, ~0u, ~0u},
-        {~0u, 0, ~0u, ~0u},
-        {0, ~0u, ~0u, ~0u},
-        {~0u, ~0u, ~0u, ~0u},
-    };
-    static const Uint32 rgb[4] _ALIGN(16) = {
-        0x00ffffffu, 0x00ffffffu, 0x00ffffffu, 0x00ffffffu
-    };
-    static const Uint32 alpha[4] _ALIGN(16) = {
-        0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u
-    };
-    const unsigned s0 = sub[0], s1 = sub[1], s2 = sub[2], s3 = sub[3];
-    const Uint32 b0 = s0 ? rgba[s0] : fixedColor;
-    const Uint32 b1 = s1 ? rgba[s1] : fixedColor;
-    const Uint32 b2 = s2 ? rgba[s2] : fixedColor;
-    const Uint32 b3 = s3 ? rgba[s3] : fixedColor;
-    __asm__ __volatile__(
-        "pextlw $8,%[a1],%[a0]\n\t"
-        "pextlw $9,%[a3],%[a2]\n\t"
-        "pcpyld $8,$9,$8\n\t"
-        "pextlw $9,%[b1],%[b0]\n\t"
-        "pextlw $10,%[b3],%[b2]\n\t"
-        "pcpyld $9,$10,$9\n\t"
-        "lq $10,0(%[m])\n\t"
-        "lq $11,0(%[s])\n\t"
-        "pand $8,$8,$10\n\t"
-        "pand $9,$9,$11\n\t"
-        ".if %[subtract]\n\t"
-        "psubub $8,$8,$9\n\t"
-        ".else\n\t"
-        "paddub $8,$8,$9\n\t"
-        ".endif\n\t"
-        "lq $10,0(%[rgb])\n\t"
-        "lq $11,0(%[alpha])\n\t"
-        "pand $8,$8,$10\n\t"
-        "por $8,$8,$11\n\t"
-        "sq $8,0(%[out])"
-        : : [out] "r"(out), [a0] "r"(rgba[main[0]]), [a1] "r"(rgba[main[1]]),
-            [a2] "r"(rgba[main[2]]), [a3] "r"(rgba[main[3]]),
-            [b0] "r"(b0), [b1] "r"(b1), [b2] "r"(b2), [b3] "r"(b3),
-            [m] "r"(select[mainBits]), [s] "r"(select[subBits]),
-            [rgb] "r"(rgb), [alpha] "r"(alpha), [subtract] "i"(Subtract)
-        : "$8","$9","$10","$11","memory");
-}
-
-template<bool Subtract>
-static inline bool SnesPPUProbeCheckMaskedMath4RGBA(const Uint32 *a, const Uint32 *b)
-{
-    const Uint32 lut[8] = {a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]};
-    const Uint8 main[4] = {0, 1, 2, 3};
-    const Uint8 sub[4] = {0, 5, 6, 7};
-    Uint32 output[4] _ALIGN(16);
-    for (unsigned m = 0; m < 16; ++m)
-        for (unsigned s = 0; s < 16; ++s)
-        {
-            SnesPPUProbeMath4MaskedRGBA<Subtract>(output,main,sub,lut,b[0],m,s);
-            for (unsigned j = 0; j < 4; ++j)
-                if (output[j] != SnesPPUProbeBlendPixel(a[j],b[j],
-                    m & (1u << j),s & (1u << j),false,Subtract,15))
-                    return false;
-        }
-    return true;
-}
-#endif
-
 template<bool Subtract, bool Half>
 static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *, const Uint8 *,
     const Uint32 *, Uint32);
@@ -608,11 +522,6 @@ static inline bool SnesPPUProbeCheckNativeMath()
             a[2]=0x00ffffffu; b[2]=0x00000000u;
             a[3]=0x00010203u; b[3]=0x00040302u;
         }
-#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
-        if (group < 2 && (!SnesPPUProbeCheckMaskedMath4RGBA<false>(a,b) ||
-                          !SnesPPUProbeCheckMaskedMath4RGBA<true>(a,b)))
-            return false;
-#endif
         if (!SnesPPUProbeCheckMath4<false,false>(a,b) ||
             !SnesPPUProbeCheckMath4<false,true>(a,b) ||
             !SnesPPUProbeCheckMath4<true,false>(a,b) ||
@@ -1268,18 +1177,6 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             }
             continue;
         }
-#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
-        if (!FixedSub && FullIntensity && !Carrier16 && b && !h &&
-            SnesPPUProbeMmiReady && !((unsigned long)(out + x) & 15u))
-        {
-            const Uint32 fixedRgba = SnesPPUProbeUnpack(fixedColor);
-            SnesPPUProbeMath4MaskedRGBA<Subtract>(out+x,main+x,sub+x,lut,
-                fixedRgba,m & 15u,b & 15u);
-            SnesPPUProbeMath4MaskedRGBA<Subtract>(out+x+4,main+x+4,sub+x+4,lut,
-                fixedRgba,m >> 4,b >> 4);
-            continue;
-        }
-#endif
         for (unsigned j = 0; j < 8; ++j, ++x)
         {
             unsigned bit = 1u << j;
