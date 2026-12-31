@@ -457,8 +457,9 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
         ++_SNPPUGSDiag.BackdropLutRepairs;
 #endif
     }
-    const Uint32 *directLut = bDirectMain ?
-        (bApplyIntensity ? m_DimLut.TryGet(tables.packed, uIntensity, SNES_CARRIER_NATIVE_HIRES) : tables.lut) : NULL;
+    const Uint32 *dimLut = bApplyIntensity ?
+        m_DimLut.TryGet(tables.packed, uIntensity, SNES_CARRIER_NATIVE_HIRES) : NULL;
+    const Uint32 *directLut = bDirectMain ? (bApplyIntensity ? dimLut : tables.lut) : NULL;
     if (directLut)
         SnesPPUProbeFastDirect(pStage, pInfo->uMain8, directLut);
     else
@@ -469,7 +470,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
             pColorMask ? pColorMask[1].uMask8 : NULL,
             pColorMask ? pColorMask[2].uMask8 : NULL,
             SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
-            bAddSub, uIntensity, &m_ProbeFixedCache, &m_ProbePairCache);
+            bAddSub, uIntensity, &m_ProbeFixedCache, &m_ProbePairCache, dimLut);
 #if SNDBG_LOG
     const Uint32 ticks = ProfCtrGetCycle() - start;
     _SNPPUGSDiag.CopyCycles += ticks;

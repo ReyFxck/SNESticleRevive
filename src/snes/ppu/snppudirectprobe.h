@@ -453,6 +453,11 @@ static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *, const Uint8 *,
     const Uint32 *, Uint32, unsigned subMask = 255);
 
 template<bool Subtract, bool Half>
+static __attribute__((noinline)) void SnesPPUProbeMath8DimFixedRGBA(
+    Uint32 *, const Uint8 *, const Uint32 *, Uint32,
+    unsigned, unsigned, unsigned, unsigned);
+
+template<bool Subtract, bool Half>
 static inline bool SnesPPUProbeCheckFlatMath8RGBA(const Uint32 *a, const Uint32 *b)
 {
     const Uint8 indices[8] = {0,1,2,3,3,1,0,2};
@@ -470,6 +475,14 @@ static inline bool SnesPPUProbeCheckFlatMath8RGBA(const Uint32 *a, const Uint32 
                     (subMask & (1u << j)) != 0,false,Subtract,15))
                 return false;
     }
+    const unsigned level = b[3] % 15u;
+    const unsigned m = b[0] & 255u, sub = b[1] & 255u, half = b[2] & 255u;
+    SnesPPUProbeMath8DimFixedRGBA<Subtract,Half>(
+        output,indices,a,b[3],level*128u/15u,m,sub,half);
+    for (unsigned j=0;j<8;++j)
+        if (output[j] != SnesPPUProbeBlendPixel(a[indices[j]],b[3],
+                m & (1u << j),sub & (1u << j),Half && (half & (1u << j)),Subtract,level))
+            return false;
     return true;
 }
 
@@ -502,9 +515,6 @@ static inline bool SnesPPUProbeCheckMath4RGBA(const Uint32 *a, const Uint32 *b)
             return false;
     return true;
 }
-static inline void SnesPPUProbeLookupDimFixed8(Uint32 *, const Uint8 *,
-    const Uint32 *, unsigned);
-
 static inline bool SnesPPUProbeCheckNativeMath()
 {
     {
@@ -517,17 +527,6 @@ static inline bool SnesPPUProbeCheckNativeMath()
             for (unsigned k=0;k<8;++k)
                 if (result[k]!=lut[input[k]]) return false;
         }
-    }
-
-    {
-        Uint32 lut[512], output[8] _ALIGN(16);
-        const Uint8 indices[8] _ALIGN(16) = {0, 53, 255, 97, 11, 131, 8, 220};
-        const unsigned subMask = 0xa6;
-        for (unsigned i=0;i<512;++i) lut[i] = i * 0x10203u;
-        SnesPPUProbeLookupDimFixed8(output,indices,lut,subMask);
-        for (unsigned j=0;j<8;++j)
-            if (output[j] != lut[indices[j] + ((subMask & (1u << j)) ? 256u : 0u)])
-                return false;
     }
 
     Uint32 rng = 0x913157acu;
@@ -606,6 +605,31 @@ static inline void SnesPPUProbeMath8RGBA(Uint32 *out, const Uint8 *main,
     }
 }
 
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+static inline const Uint32 *SnesPPUProbeLaneMask(unsigned bits)
+{
+    static const Uint32 enabled[16][4] _ALIGN(16) = {
+        {0, 0, 0, 0},
+        {~0u, 0, 0, 0},
+        {0, ~0u, 0, 0},
+        {~0u, ~0u, 0, 0},
+        {0, 0, ~0u, 0},
+        {~0u, 0, ~0u, 0},
+        {0, ~0u, ~0u, 0},
+        {~0u, ~0u, ~0u, 0},
+        {0, 0, 0, ~0u},
+        {~0u, 0, 0, ~0u},
+        {0, ~0u, 0, ~0u},
+        {~0u, ~0u, 0, ~0u},
+        {0, 0, ~0u, ~0u},
+        {~0u, 0, ~0u, ~0u},
+        {0, ~0u, ~0u, ~0u},
+        {~0u, ~0u, ~0u, ~0u},
+    };
+    return enabled[bits & 15u];
+}
+#endif
+
 template<bool Subtract, bool Half, bool Masked>
 static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *out, const Uint8 *main,
     const Uint32 *rgba, Uint32 flatOperand, unsigned subMask)
@@ -622,24 +646,6 @@ static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *out, const Uint8 *main,
             {0x80000000u,0x80000000u,0x80000000u,0x80000000u}
         };
         static_assert(!Masked || !Half, "Masked fixed-color math requires no halving");
-        static const Uint32 enabled[16][4] _ALIGN(16) = {
-            {0, 0, 0, 0},
-            {~0u, 0, 0, 0},
-            {0, ~0u, 0, 0},
-            {~0u, ~0u, 0, 0},
-            {0, 0, ~0u, 0},
-            {~0u, 0, ~0u, 0},
-            {0, ~0u, ~0u, 0},
-            {~0u, ~0u, ~0u, 0},
-            {0, 0, 0, ~0u},
-            {~0u, 0, 0, ~0u},
-            {0, ~0u, 0, ~0u},
-            {~0u, ~0u, 0, ~0u},
-            {0, 0, ~0u, ~0u},
-            {~0u, 0, ~0u, ~0u},
-            {0, ~0u, ~0u, ~0u},
-            {~0u, ~0u, ~0u, ~0u},
-        };
         const Uint32 b = Half ? ((flatOperand >> 1) & 0x007f7f7fu) : flatOperand;
         __asm__ __volatile__(
             "pextlw $8,%[b],%[b]\n\t"
@@ -695,8 +701,8 @@ static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *out, const Uint8 *main,
                 [a4] "r"(rgba[main[4]]), [a5] "r"(rgba[main[5]]),
                 [a6] "r"(rgba[main[6]]), [a7] "r"(rgba[main[7]]),
                 [half] "i"(Half), [sub] "i"(Subtract), [masked] "i"(Masked),
-                [enableLo] "r"(Masked ? enabled[subMask & 15u] : 0),
-                [enableHi] "r"(Masked ? enabled[(subMask >> 4) & 15u] : 0)
+                [enableLo] "r"(Masked ? SnesPPUProbeLaneMask(subMask) : NULL),
+                [enableHi] "r"(Masked ? SnesPPUProbeLaneMask(subMask >> 4) : NULL)
             : "$8","$9","$10","$11","$12","$13","memory");
         return;
     }
@@ -707,6 +713,93 @@ static inline void SnesPPUProbeMath8FixedRGBA(Uint32 *out, const Uint8 *main,
                 (subMask & (1u << j)) != 0,false,Subtract,15);
     else
         SnesPPUProbeMath8RGBA<Subtract,Half>(out,main,main,rgba,flatOperand,true,flatOperand);
+}
+
+// Process four independent RGBA pixels at a time. Saturate first,
+// then expand and scale the byte lanes. Products fit in 16 bits even
+// at full brightness (255 * 128), so PMFHL.LH is exact.
+template<bool Subtract, bool Half>
+static __attribute__((noinline)) void SnesPPUProbeMath8DimFixedRGBA(
+    Uint32 *out, const Uint8 *main, const Uint32 *palette, Uint32 fixed,
+    unsigned brightness, unsigned mainBits, unsigned subBits, unsigned halfBits)
+{
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+    if (!((unsigned long)out & 15u))
+    {
+        static const Uint32 constants[3][4] _ALIGN(16) = {
+            {0x7f7f7f7fu, 0x7f7f7f7fu, 0x7f7f7f7fu, 0x7f7f7f7fu},
+            {0x00ffffffu, 0x00ffffffu, 0x00ffffffu, 0x00ffffffu},
+            {0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u}
+        };
+        const Uint32 scale = brightness | (brightness << 16);
+        for (unsigned j = 0; j < 8; j += 4)
+        {
+            __asm__ __volatile__(
+                "pextlw $8,%[a1],%[a0]\n\t"
+                "pextlw $9,%[a3],%[a2]\n\t"
+                "pcpyld $8,$9,$8\n\t"
+                "pextlw $9,%[fixed],%[fixed]\n\t"
+                "pcpyld $9,$9,$9\n\t"
+                "lq $10,0(%[m])\n\t"
+                "lq $11,0(%[s])\n\t"
+                "pand $8,$8,$10\n\t"
+                "pand $9,$9,$11\n\t"
+                ".if %[half]\n\t"
+                "lq $12,0(%[constants])\n\t"
+                "lq $13,0(%[h])\n\t"
+                "psrlw $10,$8,1\n\t"
+                "psrlw $11,$9,1\n\t"
+                "pand $10,$10,$12\n\t"
+                "pand $11,$11,$12\n\t"
+                "pxor $10,$10,$8\n\t"
+                "pxor $11,$11,$9\n\t"
+                "pand $10,$10,$13\n\t"
+                "pand $11,$11,$13\n\t"
+                "pxor $8,$8,$10\n\t"
+                "pxor $9,$9,$11\n\t"
+                ".endif\n\t"
+                ".if %[subtract]\n\t"
+                "psubub $8,$8,$9\n\t"
+                ".else\n\t"
+                "paddub $8,$8,$9\n\t"
+                ".endif\n\t"
+                "pextlw $11,%[scale],%[scale]\n\t"
+                "pcpyld $11,$11,$11\n\t"
+                "pextlb $10,$0,$8\n\t"
+                "pextub $8,$0,$8\n\t"
+                "pmulth $0,$10,$11\n\t"
+                "pmfhl.lh $10\n\t"
+                "pmulth $0,$8,$11\n\t"
+                "pmfhl.lh $8\n\t"
+                "psrlh $10,$10,7\n\t"
+                "psrlh $8,$8,7\n\t"
+                "ppacb $8,$8,$10\n\t"
+                "lq $10,16(%[constants])\n\t"
+                "lq $11,32(%[constants])\n\t"
+                "pand $8,$8,$10\n\t"
+                "por $8,$8,$11\n\t"
+                "sq $8,0(%[out])"
+                : : [out] "r"(out+j), [fixed] "r"(fixed), [scale] "r"(scale),
+                    [a0] "r"(palette[main[j]]), [a1] "r"(palette[main[j+1]]),
+                    [a2] "r"(palette[main[j+2]]), [a3] "r"(palette[main[j+3]]),
+                    [m] "r"(SnesPPUProbeLaneMask(mainBits >> j)),
+                    [s] "r"(SnesPPUProbeLaneMask(subBits >> j)),
+                    [h] "r"(Half ? SnesPPUProbeLaneMask(halfBits >> j) : NULL),
+                    [constants] "r"(constants), [half] "i"(Half),
+                    [subtract] "i"(Subtract)
+                : "$8","$9","$10","$11","$12","$13","hi","lo","memory");
+        }
+        return;
+    }
+#endif
+    for (unsigned j = 0; j < 8; ++j)
+    {
+        const unsigned bit = 1u << j;
+        const Uint32 a = (mainBits & bit) ? SnesPPUProbePack(palette[main[j]]) : 0;
+        const Uint32 b = (subBits & bit) ? SnesPPUProbePack(fixed) : 0;
+        out[j] = SnesPPUProbeFinishPacked<false,false>(
+            SnesPPUProbePackedMath<Subtract>(a,b,Half && (halfBits & bit)),brightness);
+    }
 }
 
 template<bool Subtract, bool Half, bool Carrier16>
@@ -727,49 +820,6 @@ static inline void SnesPPUProbeMath8Native(Uint32 *out, const Uint8 *main,
 /* Reuse fixed-color results across scanlines. The key includes the actual
    packed source color, not just its palette index, so CGRAM/HDMA writes
    cannot expose stale output. The complete tag also contains the effect; changing effects needs no table clear. */
-struct SnesPPUProbeDimFixedLut
-{
-    Uint32 pixels[512];
-    Uint32 effect, pending;
-
-    void Reset() { effect = pending = ~0u; }
-
-    void Set(unsigned index, Uint32 source)
-    {
-        if (effect == ~0u) return;
-        const Uint32 fixed = SnesPPUProbePack(effect);
-        const bool half = (effect & (1u << 30)) != 0;
-        const unsigned brightness = ((effect >> 24) & 15u) * 128u / 15u;
-        const bool carrier16 = (effect & (1u << 29)) != 0;
-        const Uint32 blended = (effect & (1u << 28)) ?
-            SnesPPUProbePackedMath<true>(source,fixed,half) :
-            SnesPPUProbePackedMath<false>(source,fixed,half);
-        pixels[index] = SnesPPUProbeCarrier(
-            SnesPPUProbeScale(SnesPPUProbeUnpack(source),brightness),carrier16);
-        pixels[256 + index] = SnesPPUProbeCarrier(
-            SnesPPUProbeScale(SnesPPUProbeUnpack(blended),brightness),carrier16);
-    }
-
-    const Uint32 *TryGet(const Uint32 *packed, Uint32 state, bool half)
-    {
-        const Uint32 key = state | (Uint32(half) << 30);
-        if (effect != key)
-        {
-            // A single raster line with a new color does not pay to build
-            // a palette. Repeated fades do, even when the math mask varies.
-            if (pending != key)
-            {
-                pending = key;
-                return NULL;
-            }
-            effect = key;
-            for (unsigned i = 0; i < 256; ++i) Set(i, packed[i]);
-        }
-        pending = key;
-        return pixels;
-    }
-};
-
 struct SnesPPUProbeFixedCache
 {
     Uint32 effect;
@@ -779,11 +829,9 @@ struct SnesPPUProbeFixedCache
     Uint32 boundEpoch, boundEffect;
     bool fullReady, fullSeen;
     Uint32 boundSource[256], boundTag[512], boundPixel[512];
-    SnesPPUProbeDimFixedLut dimFixed;
     void BindPaletteEntry(unsigned i, Uint32 source) {
         if (boundSource[i] == source) return;
         boundSource[i] = source;
-        dimFixed.Set(i, source);
         fullReady = fullSeen = false;
         boundTag[i] = boundTag[i+256] = 0;
     }
@@ -802,7 +850,6 @@ struct SnesPPUProbeFixedCache
     Uint32 dimPixel[256];
     void Reset() {
         effect = boundEffect = 0xffffffffu;
-        dimFixed.Reset();
         boundEpoch = 1;
         fullReady = fullSeen = false;
         memset(boundSource, 0, sizeof(boundSource));
@@ -1065,127 +1112,6 @@ static inline void SnesPPUProbeFill16(Uint32 *out, Uint32 color)
     for (unsigned j=0;j<16;++j) out[j]=color;
 }
 
-// Both palettes are looked up in the same instruction sequence. A set
-// mask bit selects the second table, which already includes fixed math.
-static inline void SnesPPUProbeLookupDimFixed8(Uint32 *out, const Uint8 *main,
-    const Uint32 *lut, unsigned subMask)
-{
-#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
-    __asm__ __volatile__(
-        "sll $24,%[bits],10\n\t"
-        "lbu $8,0(%[src])\n\t"
-        "lbu $9,1(%[src])\n\t"
-        "lbu $10,2(%[src])\n\t"
-        "lbu $11,3(%[src])\n\t"
-        "lbu $12,4(%[src])\n\t"
-        "lbu $13,5(%[src])\n\t"
-        "lbu $14,6(%[src])\n\t"
-        "lbu $15,7(%[src])\n\t"
-        "sll $8,$8,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $8,$8,$25\n\t"
-        "addu $8,$8,%[lut]\n\t"
-        "srl $24,$24,1\n\t"
-        "sll $9,$9,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $9,$9,$25\n\t"
-        "addu $9,$9,%[lut]\n\t"
-        "srl $24,$24,1\n\t"
-        "sll $10,$10,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $10,$10,$25\n\t"
-        "addu $10,$10,%[lut]\n\t"
-        "srl $24,$24,1\n\t"
-        "sll $11,$11,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $11,$11,$25\n\t"
-        "addu $11,$11,%[lut]\n\t"
-        "srl $24,$24,1\n\t"
-        "sll $12,$12,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $12,$12,$25\n\t"
-        "addu $12,$12,%[lut]\n\t"
-        "srl $24,$24,1\n\t"
-        "sll $13,$13,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $13,$13,$25\n\t"
-        "addu $13,$13,%[lut]\n\t"
-        "srl $24,$24,1\n\t"
-        "sll $14,$14,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $14,$14,$25\n\t"
-        "addu $14,$14,%[lut]\n\t"
-        "srl $24,$24,1\n\t"
-        "sll $15,$15,2\n\t"
-        "andi $25,$24,1024\n\t"
-        "or $15,$15,$25\n\t"
-        "addu $15,$15,%[lut]\n\t"
-        "lw $8,0($8)\n\t"
-        "lw $9,0($9)\n\t"
-        "lw $10,0($10)\n\t"
-        "lw $11,0($11)\n\t"
-        "lw $12,0($12)\n\t"
-        "lw $13,0($13)\n\t"
-        "lw $14,0($14)\n\t"
-        "lw $15,0($15)\n\t"
-        "sw $8,0(%[dst])\n\t"
-        "sw $9,4(%[dst])\n\t"
-        "sw $10,8(%[dst])\n\t"
-        "sw $11,12(%[dst])\n\t"
-        "sw $12,16(%[dst])\n\t"
-        "sw $13,20(%[dst])\n\t"
-        "sw $14,24(%[dst])\n\t"
-        "sw $15,28(%[dst])\n\t"
-        : : [dst] "r"(out), [src] "r"(main), [lut] "r"(lut), [bits] "r"(subMask)
-        : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
-#else
-    for (unsigned j = 0; j < 8; ++j)
-        out[j] = lut[main[j] + (((subMask >> j) & 1u) << 8)];
-#endif
-}
-
-static inline bool SnesPPUProbeTryDimFixed(Uint32 *out, const Uint8 *main,
-    const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
-    const Uint8 *halfMask, SnesPPUProbeFixedCache &cache)
-{
-#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
-    if (!SnesPPUProbeMmiReady) return false;
-#endif
-    // On an unclipped line the fixed operand is either always halved
-    // when selected or always full. Leave more general masks to the
-    // existing compositor.
-    Uint32 invalid = 0, halved = 0, unhalved = 0;
-    for (unsigned g = 0; g < 32; g += 4)
-    {
-        Uint32 m, b, h;
-        memcpy(&m, mainMask+g,4);
-        memcpy(&b, subMask+g,4);
-        memcpy(&h, halfMask+g,4);
-        invalid |= ~m | (h & ~b);
-        halved |= h;
-        unhalved |= b & ~h;
-    }
-    if (invalid || (halved && unhalved)) return false;
-    const Uint32 *palette = cache.dimFixed.TryGet(packed,cache.effect,halved != 0);
-    if (!palette) return false;
-    for (unsigned g = 0; g < 32; ++g)
-    {
-        const unsigned x = g * 8;
-        const unsigned bits = subMask[g];
-        if (!bits || bits == 255)
-        {
-            const Uint32 *lut = palette + (bits ? 256u : 0u);
-            if (SnesPPUProbeFlat8(main+x))
-                SnesPPUProbeFill8(out+x,lut[main[x]]);
-            else
-                SnesPPUProbeLookup8(out+x,main+x,lut);
-        }
-        else
-            SnesPPUProbeLookupDimFixed8(out+x,main+x,palette,bits);
-    }
-    return true;
-}
-
 /* Process eight pixels per mask byte. Unaffected groups use the native
    palette directly, and full-intensity math avoids all multiplication.
    Fixed-sub is specialized so no subscreen read is performed. */
@@ -1194,7 +1120,8 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
     const Uint8 *halfMask, Uint32 fixedColor, unsigned brightness,
-    SnesPPUProbeFixedCache *cache, SnesPPUProbePairCache *pairs)
+    SnesPPUProbeFixedCache *cache, SnesPPUProbePairCache *pairs,
+    const Uint32 *dimLut)
 {
     for (unsigned group = 0; group < 32; ++group)
     {
@@ -1219,6 +1146,13 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                     else
                         for (unsigned j=0;j<8;++j) out[x+j] = lut[main[x+j]] | alpha;
                 }
+                else if (dimLut)
+                {
+                    if (SnesPPUProbeFlat8(main+x))
+                        SnesPPUProbeFill8(out+x,dimLut[main[x]]);
+                    else
+                        SnesPPUProbeLookup8(out+x,main+x,dimLut);
+                }
                 else
                     for (unsigned j=0;j<8;++j)
                         out[x+j] = SnesPPUProbeDimPixel<Carrier16>(
@@ -1232,6 +1166,7 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                 {
                     if (!(m & (1u << j))) out[x+j] = alpha;
                     else if (FullIntensity) out[x+j] = lut[main[x+j]] | alpha;
+                    else if (dimLut) out[x+j] = dimLut[main[x+j]];
                     else out[x+j] = SnesPPUProbeDimPixel<Carrier16>(
                         cache,main[x+j],packed[main[x+j]],brightness);
                 }
@@ -1305,6 +1240,17 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
                     if (h) SnesPPUProbeMath8FixedRGBA<Subtract,true>(out+x,main+x,lut,operand);
                     else SnesPPUProbeMath8FixedRGBA<Subtract,false>(out+x,main+x,lut,operand);
                 }
+                continue;
+            }
+#endif
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+            if (!FullIntensity && !Carrier16 && SnesPPUProbeMmiReady)
+            {
+                const Uint32 operand = SnesPPUProbeUnpack(fixedColor);
+                if (h) SnesPPUProbeMath8DimFixedRGBA<Subtract,true>(
+                    out+x,main+x,lut,operand,brightness,m,b,h);
+                else SnesPPUProbeMath8DimFixedRGBA<Subtract,false>(
+                    out+x,main+x,lut,operand,brightness,m,b,h);
                 continue;
             }
 #endif
@@ -1429,6 +1375,19 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             continue;
         }
 #endif
+#if CODE_PLATFORM == CODE_PS2 && defined(__mips__)
+        if (!FullIntensity && !Carrier16 && SnesPPUProbeMmiReady &&
+            (FixedSub || SnesPPUProbeFlat8(sub+x)))
+        {
+            const unsigned si = FixedSub ? 0 : sub[x];
+            const Uint32 operand = si ? lut[si] : SnesPPUProbeUnpack(fixedColor);
+            if (h) SnesPPUProbeMath8DimFixedRGBA<Subtract,true>(
+                out+x,main+x,lut,operand,brightness,m,b,h);
+            else SnesPPUProbeMath8DimFixedRGBA<Subtract,false>(
+                out+x,main+x,lut,operand,brightness,m,b,h);
+            continue;
+        }
+#endif
         for (unsigned j = 0; j < 8; ++j, ++x)
         {
             unsigned bit = 1u << j;
@@ -1436,6 +1395,7 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
             {
                 if (!(m & bit)) out[x] = alpha;
                 else if (FullIntensity) out[x] = lut[main[x]] | alpha;
+                else if (dimLut) out[x] = dimLut[main[x]];
                 else out[x] = SnesPPUProbeDimPixel<Carrier16>(
                     cache,main[x],packed[main[x]],brightness);
                 continue;
@@ -1468,15 +1428,16 @@ static inline void SnesPPUProbeComposeFastBrightness(Uint32 *out,
     const Uint8 *main, const Uint8 *sub, const Uint32 *lut,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
     const Uint8 *halfMask, Uint32 fixedColor, unsigned intensity,
-    SnesPPUProbeFixedCache *cache, SnesPPUProbePairCache *pairs = 0)
+    SnesPPUProbeFixedCache *cache, SnesPPUProbePairCache *pairs,
+    const Uint32 *dimLut)
 {
     const unsigned brightness = intensity * 128u / 15u;
     if (intensity == 15)
         SnesPPUProbeComposeFastImpl<FixedSub,Subtract,true,Carrier16,Bound>(
-            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache,pairs);
+            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache,pairs,dimLut);
     else
         SnesPPUProbeComposeFastImpl<FixedSub,Subtract,false,Carrier16,Bound>(
-            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache,pairs);
+            out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,brightness,cache,pairs,dimLut);
 }
 template<bool Carrier16, bool Bound = false>
 static inline void SnesPPUProbeComposeFast(Uint32 *out,
@@ -1484,7 +1445,7 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
     const Uint32 *packed, const Uint8 *mainMask, const Uint8 *subMask,
     const Uint8 *halfMask, Uint32 fixedColor, bool fixedSub,
     bool subtract, unsigned intensity, SnesPPUProbeFixedCache *cache = 0,
-    SnesPPUProbePairCache *pairs = 0)
+    SnesPPUProbePairCache *pairs = 0, const Uint32 *dimLut = 0)
 {
     if (!intensity)
     {
@@ -1504,12 +1465,7 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
     }
     if (fixedSub && cache) {
         cache->Prepare(fixedColor, intensity, subtract, Carrier16);
-        if (Bound) {
-            if (mainMask && intensity < 15 && SnesPPUProbeTryDimFixed(
-                    out,main,packed,mainMask,subMask,halfMask,*cache))
-                return;
-            cache->PrepareBound();
-        }
+        if (Bound) cache->PrepareBound();
     }
     // Full intensity uses complete repeated cells only; MMI handles misses.
     // Dim math uses palette pairs, where avoiding per-pixel scaling pays.
@@ -1555,11 +1511,11 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
         }
     }
     if (fixedSub) {
-        if (subtract) SnesPPUProbeComposeFastBrightness<true,true,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
-        else SnesPPUProbeComposeFastBrightness<true,false,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache);
+        if (subtract) SnesPPUProbeComposeFastBrightness<true,true,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,0,dimLut);
+        else SnesPPUProbeComposeFastBrightness<true,false,Carrier16,Bound>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,0,dimLut);
     } else {
-        if (subtract) SnesPPUProbeComposeFastBrightness<false,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,pairs);
-        else SnesPPUProbeComposeFastBrightness<false,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,pairs);
+        if (subtract) SnesPPUProbeComposeFastBrightness<false,true,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,pairs,dimLut);
+        else SnesPPUProbeComposeFastBrightness<false,false,Carrier16>(out,main,sub,lut,packed,mainMask,subMask,halfMask,fixedColor,intensity,cache,pairs,dimLut);
         if (pairs) pairs->EndLine(intensity == 15);
     }
 }
