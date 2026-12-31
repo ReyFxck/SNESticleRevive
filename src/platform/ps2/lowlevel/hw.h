@@ -31,6 +31,7 @@ void install_VRstart_handler();
 void remove_VRstart_handler();
 void WaitForNextVRstart(int numvrs);
 int TestVRstart();
+unsigned int GetVRstartCycle(void);
 void ClearVRcount();
 
 void initGraph(int mode);

@@ -23,6 +23,8 @@
 #include "raster_trace.h"
 #include "raster_rect.h"
 #include "audio_log.h"
+#include "hw.h"
+#include "profclock.h"
 
 /* Frontend coordinates retain the original 256x240 logical canvas.
    Gameplay is drawn in a separate framebuffer rectangle, never by
@@ -43,6 +45,7 @@
 static GSGLOBAL *_pGsGlobal = NULL;
 static int       _gsk_initialised = 0;
 static int       _gsk_invalidate_pending = 0;
+static Uint32    _gsk_last_flip_vblank = 0;
 
 /* Output mode is independent of the game viewport settings. */
 int g_GskVideoMode  = GSK_VIDMODE_480I;
@@ -62,6 +65,7 @@ static int _gsk_gameplay_view = 0; /* UI/game presentation selector       */
 /* CSR.FIELD bit 13 is the hardware field sample, distinct from gsKit's
    static Field configuration. Sample after flip; no register writes. */
 static unsigned _rasterFieldCount[2], _rasterFieldRepeat, _rasterFlipCount;
+static unsigned _rasterReusedVblank;
 static int _rasterPreviousField = -1;
 static int _rasterPreviousBuffer = -1;
 static unsigned _rasterBufferRepeat;
@@ -466,7 +470,44 @@ void GSK_SyncFlip(void)
         return;
     }
 
-    gsKit_sync_flip(_pGsGlobal);
+    GSGLOBAL *gs = _pGsGlobal;
+    const Uint32 vblank = (Uint32)TestVRstart();
+
+    /* gsKit normally discards a pending GS VSINT before waiting. If this
+       field is still in its early blank, use it instead of repeating the
+       previous field. Use the EE interrupt timestamp to reject stale
+       VSINTs, and keep this limited to the standard NTSC interlaced mode.
+       The 700 us window starts at EE VBlank-S, before GS VSINT, and
+       leaves time before active scanout. Every swap consumes one field. */
+    int reuse = 0;
+    if (_gsk_gameplay_view && _gsk_active_mode == GSK_VIDMODE_480I &&
+        gs->Mode == GS_MODE_NTSC && !gs->FirstFrame &&
+        gs->DoubleBuffering == GS_SETTING_ON &&
+        vblank && vblank != _gsk_last_flip_vblank && (*GS_CSR & 8))
+    {
+        const Uint32 started = GetVRstartCycle();
+        Uint32 now;
+        __asm__ __volatile__("mfc0 %0, $9" : "=r"(now));
+        reuse = vblank == (Uint32)TestVRstart() &&
+                now - started <= (PROFCTR_COUNT_HZ / 10000u) * 7u;
+    }
+    if (reuse)
+    {
+        gsKit_display_buffer(gs);
+        gsKit_vsync_nowait();
+        gs->ActiveBuffer ^= 1;
+        gsKit_setactive(gs);
+        _gsk_last_flip_vblank = vblank;
+#if SNDBG_LOG
+        ++_rasterReusedVblank;
+#endif
+    }
+    else
+    {
+        gsKit_sync_flip(gs);
+        gsKit_vsync_nowait();
+        _gsk_last_flip_vblank = (Uint32)TestVRstart();
+    }
 #if SNDBG_LOG
     if (_gsk_gameplay_view && _pGsGlobal->Interlace == GS_INTERLACED)
     {
@@ -750,10 +791,10 @@ void GSK_RasterReport(unsigned first, unsigned count)
             memcpy(_rasterLastGeometry, geometry, sizeof geometry);
             _rasterLayoutValid = 1;
         }
-        DLog("[raster-flip] flips=%u field0/1=%u/%u repeated-field=%u repeated-buffer=%u drawbuf=%d",
+        DLog("[raster-flip] flips=%u field0/1=%u/%u repeated-field=%u repeated-buffer=%u drawbuf=%d reused-vblank=%u",
             _rasterFlipCount, _rasterFieldCount[0], _rasterFieldCount[1],
-            _rasterFieldRepeat, _rasterBufferRepeat, gs->ActiveBuffer);
-        _rasterFlipCount = _rasterFieldCount[0] = _rasterFieldCount[1] = 0;
+            _rasterFieldRepeat, _rasterBufferRepeat, gs->ActiveBuffer, _rasterReusedVblank);
+        _rasterFlipCount = _rasterFieldCount[0] = _rasterFieldCount[1] = _rasterReusedVblank = 0;
         _rasterFieldRepeat = _rasterBufferRepeat = 0;
         DLog("[raster-window] frames=%u bad=%u max-missing=%u first=%d max-dup=%u",
              _rasterWindowFrames, _rasterWindowBad, _rasterWindowMaxMissing,

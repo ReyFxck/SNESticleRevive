@@ -15,6 +15,7 @@ VRendf:     .word 0
 VRendid:    .word 0
 VRcount:    .word 0
 VRstartid:  .word 0
+VRstartcycle: .word 0
 
 
 # ----------------------------
@@ -87,6 +88,10 @@ remove_VRstart_handler:
 
     .ent VRstart_handler
 VRstart_handler:
+    mfc0 $3, $9
+    la $2, VRstartcycle
+    sw $3, 0($2)
+
     la $2, VRcount
     lw $3, 0($2)
     nop
@@ -135,6 +140,18 @@ TestVRstart:
     nop
 
     .end TestVRstart
+
+# CP0 Count recorded by the latest start-of-vertical-retrace interrupt.
+    .globl GetVRstartCycle
+    .ent GetVRstartCycle
+GetVRstartCycle:
+    la $3, VRstartcycle
+    lw $2, 0($3)
+
+    jr $31
+    nop
+
+    .end GetVRstartCycle
 
 
 # clear the start-of-Vertical-Retrace flag
