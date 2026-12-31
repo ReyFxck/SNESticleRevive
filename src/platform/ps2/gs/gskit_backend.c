@@ -477,8 +477,8 @@ void GSK_SyncFlip(void)
        field is still in its early blank, use it instead of repeating the
        previous field. Use the EE interrupt timestamp to reject stale
        VSINTs, and keep this limited to the standard NTSC interlaced mode.
-       The 700 us window starts at EE VBlank-S, before GS VSINT, and
-       leaves time before active scanout. Every swap consumes one field. */
+       A 1 ms window from EE VBlank-S leaves about six NTSC scanlines
+       before nominal active scanout. Every swap consumes one field. */
     int reuse = 0;
     if (_gsk_gameplay_view && _gsk_active_mode == GSK_VIDMODE_480I &&
         gs->Mode == GS_MODE_NTSC && !gs->FirstFrame &&
@@ -489,7 +489,7 @@ void GSK_SyncFlip(void)
         Uint32 now;
         __asm__ __volatile__("mfc0 %0, $9" : "=r"(now));
         reuse = vblank == (Uint32)TestVRstart() &&
-                now - started <= (PROFCTR_COUNT_HZ / 10000u) * 7u;
+                now - started <= PROFCTR_COUNT_HZ / 1000u;
     }
     if (reuse)
     {
