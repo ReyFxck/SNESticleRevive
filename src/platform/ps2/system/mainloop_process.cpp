@@ -193,6 +193,30 @@ static void _MainLoopResetSnesRegionCadence(void)
 static AudRateClock s_GameAudioClock;
 static Bool s_GameAudioClockActive;
 
+#if SNDBG_LOG
+struct MainLoopHitchT
+{
+    Uint32 Frame, SourceFrames, Count, Budget, Gap, Core, Work;
+    Uint32 Report, Tail, Prep, Submit, Flip, VBlanks;
+    Uint32 CPU, PPU, Blend, SPC, Mix, DMA, HDMA, SA1, GSU;
+
+    void Log(Uint32 session) const
+    {
+        if (!Count) return;
+        const Uint32 gapMs10 = SnesTargetProfileMillis10(Gap, 1);
+        DLog("[ps2-hitch] session=%u frame=%u source-frames=%u count=%u gap-ms=%u.%u ticks budget=%u gap=%u core=%u work=%u report=%u prev-tail=%u prep=%u submit=%u flip=%u vblank-irqs=%u",
+            session, Frame, SourceFrames, Count, gapMs10 / 10, gapMs10 % 10,
+            Budget, Gap, Core, Work,
+            Report, Tail, Prep, Submit, Flip, VBlanks);
+        // Core timers nest (for example, blend belongs to the PPU). A
+        // catch-up iteration also has no single-frame breakdown to report.
+        if (SourceFrames == 1 && Core)
+            DLog("[ps2-hitch-core] session=%u frame=%u inclusive-ticks cpu=%u ppu=%u blend=%u spc=%u mix=%u dma=%u hdma=%u sa1=%u gsu=%u",
+                session, Frame, CPU, PPU, Blend, SPC, Mix, DMA, HDMA, SA1, GSU);
+    }
+};
+#endif
+
 Bool MainLoopProcess()
 {
 #if SNDBG_LOG || SNES_TARGET_PROFILE
@@ -201,6 +225,7 @@ Bool MainLoopProcess()
 #endif
 #if SNDBG_LOG
     const Uint32 uStartVR = (Uint32)TestVRstart();
+    Uint32 uSnesFrames = 0;
     g_DbgFrameReportCycles = 0;
     g_DbgFrameCoreCycles = 0;
 #endif
@@ -463,6 +488,9 @@ Bool MainLoopProcess()
                 if (!bRegionHold)
                 {
                     Uint32 uHiddenFrames = uCatchupFrames + uRegionExtra;
+#if SNDBG_LOG
+                    uSnesFrames = uHiddenFrames + 1;
+#endif
                     for (Uint32 uCatchup = 0; uCatchup < uHiddenFrames; ++uCatchup)
                     {
 #if SNDBG_LOG
@@ -555,7 +583,9 @@ Bool MainLoopProcess()
     {
         Uint32 Session, HostHz, PrevStart, PrevLoop, HavePrev;
         Uint32 PrevWork, PrevReport, PrevVR, PrevCore;
+        Uint32 PrevFlipEnd, PrevFlipVR;
         MainLoopLateDiagT Late;
+        MainLoopHitchT Hitch;
         Uint32 Count, Max, Over105, Over150;
         Uint64 Total, Tail;
     };
@@ -563,6 +593,7 @@ Bool MainLoopProcess()
     if (!bSnesDisplay || cadence.Session != g_DbgSessionId ||
         cadence.HostHz != g_DbgHostRefreshHz)
     {
+        cadence.Hitch.Log(cadence.Session);
         memset(&cadence, 0, sizeof(cadence));
         cadence.Session = g_DbgSessionId;
         cadence.HostHz = g_DbgHostRefreshHz;
@@ -644,6 +675,39 @@ Bool MainLoopProcess()
             if (interval > cadence.Max) cadence.Max = interval;
             if (interval > budget + budget / 20) ++cadence.Over105;
             if (interval > budget + budget / 2) ++cadence.Over150;
+            // A flip-to-flip gap can land on a different frame than the
+            // start-to-start interval. Pair it with the iteration that
+            // finished the flip and keep only the worst gap in this window.
+            const Uint32 flipGap = _MainLoop_DiagFlipEnd - cadence.PrevFlipEnd;
+            if (flipGap > budget + budget / 2)
+            {
+                MainLoopHitchT &hitch = cadence.Hitch;
+                ++hitch.Count;
+                if (flipGap > hitch.Gap)
+                {
+                    hitch.Frame = _pSnes->GetFrame();
+                    hitch.SourceFrames = uSnesFrames;
+                    hitch.Budget = budget;
+                    hitch.Gap = flipGap;
+                    hitch.Flip = _MainLoop_DiagFlipCount;
+                    hitch.Tail = uLoopStart - cadence.PrevFlipEnd;
+                    hitch.Work = flipGap - hitch.Tail - hitch.Flip;
+                    hitch.Core = g_DbgFrameCoreCycles;
+                    hitch.Report = g_DbgFrameReportCycles;
+                    hitch.Prep = _MainLoop_DiagPrepCount;
+                    hitch.Submit = _MainLoop_DiagSubmitCount;
+                    hitch.VBlanks = _MainLoop_DiagVRAfter - cadence.PrevFlipVR;
+                    hitch.CPU = g_TmgCycCPU;
+                    hitch.PPU = g_TmgCycPPU;
+                    hitch.Blend = g_TmgCycBlend;
+                    hitch.SPC = g_TmgCycAPU;
+                    hitch.Mix = g_TmgCycMix;
+                    hitch.DMA = g_TmgCycMDMA;
+                    hitch.HDMA = g_TmgCycHDMA;
+                    hitch.SA1 = g_TmgCycSA1;
+                    hitch.GSU = g_TmgCycGSU;
+                }
+            }
             if (++cadence.Count == SNDBG_FRAME_PERIOD)
             {
                 DLog("[ps2-cadence] session=%u host-hz=%u intervals=%u avg/max/tail=%u/%u/%u over105/150=%u/%u",
@@ -663,6 +727,8 @@ Bool MainLoopProcess()
                     (unsigned)cadence.Session, (unsigned)cadence.Count,
                     (unsigned)cadence.Late.CoreOver, (unsigned)cadence.Late.FrontOver,
                     (unsigned)cadence.Late.CoreInvalid);
+                cadence.Hitch.Log(cadence.Session);
+                memset(&cadence.Hitch, 0, sizeof(cadence.Hitch));
                 memset(&cadence.Late, 0, sizeof(cadence.Late));
                 cadence.Count = cadence.Max = cadence.Over105 = cadence.Over150 = 0;
                 cadence.Total = cadence.Tail = 0;
@@ -674,6 +740,8 @@ Bool MainLoopProcess()
         cadence.PrevReport = g_DbgFrameReportCycles;
         cadence.PrevCore = g_DbgFrameCoreCycles;
         cadence.PrevVR = uStartVR;
+        cadence.PrevFlipEnd = _MainLoop_DiagFlipEnd;
+        cadence.PrevFlipVR = _MainLoop_DiagVRAfter;
         cadence.HavePrev = 1;
         if (!window.nFrames || uWork < window.uMinWork) window.uMinWork = uWork;
         if (uWork > window.uMaxWork) window.uMaxWork = uWork;

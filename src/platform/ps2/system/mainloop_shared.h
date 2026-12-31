@@ -172,7 +172,7 @@ extern Uint32 _MainLoop_DiagPrepCount;
 extern Uint32 _MainLoop_DiagSubmitCount;
 extern Uint32 _MainLoop_DiagFlipCount;
 #if SNDBG_LOG
-extern Uint32 _MainLoop_DiagVRBefore, _MainLoop_DiagVRAfter;
+extern Uint32 _MainLoop_DiagVRBefore, _MainLoop_DiagVRAfter, _MainLoop_DiagFlipEnd;
 #endif
 #endif
 

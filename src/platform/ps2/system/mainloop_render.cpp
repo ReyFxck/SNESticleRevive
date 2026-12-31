@@ -416,7 +416,7 @@ Uint32 _MainLoop_DiagPrepCount;
 Uint32 _MainLoop_DiagSubmitCount;
 Uint32 _MainLoop_DiagFlipCount;
 #if SNDBG_LOG
-Uint32 _MainLoop_DiagVRBefore, _MainLoop_DiagVRAfter;
+Uint32 _MainLoop_DiagVRBefore, _MainLoop_DiagVRAfter, _MainLoop_DiagFlipEnd;
 #endif
 #endif
 
@@ -645,7 +645,11 @@ void MainLoopRender()
     _MainLoop_DiagVRAfter = (Uint32)TestVRstart();
 #endif
 #if SNDBG_LOG || SNES_TARGET_PROFILE
-    _MainLoop_DiagFlipCount = measure ? ProfCtrGetCycle() - uFlipStart : 0;
+    const Uint32 uFlipEnd = measure ? ProfCtrGetCycle() : 0;
+    _MainLoop_DiagFlipCount = uFlipEnd - uFlipStart;
+#if SNDBG_LOG
+    _MainLoop_DiagFlipEnd = uFlipEnd;
+#endif
 #endif
     if ( (_iFrame&15)==0)   _uVblankCycle = ProfCtrGetCycle() - _uVblankCycle;
 	MainLoopSafeFrameskipAfterFlip();

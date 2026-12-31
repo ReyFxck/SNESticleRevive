@@ -68,6 +68,19 @@ repository tools directory was removed. This correction requires a physical
 PS2 check (start capture, verify a nonempty header, play, return to menu,
 turn capture off); HostFS does not reproduce FAT/BDM close semantics.
 
+## Reading frame hitches
+
+`[ps2-hitch]` reports the largest interval between completed GS flip calls in
+each diagnostic window that exceeded 150% of the host refresh budget. It
+includes the frame number and the number of intervals over that threshold.
+The total gap in EE ticks is the previous iteration's tail, this iteration's
+work before the flip call, and the flip call itself. The VBlank IRQ count
+comes from the same pair of flips. Core, report, prep, and submit are measured
+within work. `[ps2-hitch-core]` shows the inclusive breakdown when that
+iteration executed one SNES frame. The timers can overlap. For example,
+PPU time includes blending. A partially filled window is reported when
+leaving gameplay on a normal menu return.
+
 ## Usage
 
 1. Build/use an ELF with `SNES_DIAGNOSTICS=1` or `SNES_DIAGNOSTICS=2`.
