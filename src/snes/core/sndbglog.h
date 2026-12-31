@@ -235,6 +235,7 @@ extern Uint32 g_DbgDMAOAMBytes;
 extern Uint32 g_DbgDMAVRAMBytes;
 extern Uint32 g_DbgMDMAZeroCopyBytes;
 extern Uint32 g_DbgMDMAOtherZeroCopyBytes;
+extern Uint32 g_DbgMDMAWorkRAMBytes;
 extern Uint32 g_DbgDMACGRAMBytes;
 extern Uint32 g_DbgDMAOtherBytes;
 extern Uint32 g_DbgDMAWraps;

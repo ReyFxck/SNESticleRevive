@@ -405,6 +405,7 @@ Uint32 g_DbgDMAOAMBytes = 0;
 Uint32 g_DbgDMAVRAMBytes = 0;
 Uint32 g_DbgMDMAZeroCopyBytes = 0;
 Uint32 g_DbgMDMAOtherZeroCopyBytes = 0;
+Uint32 g_DbgMDMAWorkRAMBytes = 0;
 Uint32 g_DbgDMACGRAMBytes = 0;
 Uint32 g_DbgDMAOtherBytes = 0;
 Uint32 g_DbgDMAWraps = 0;
@@ -649,6 +650,7 @@ static void SnesDbgResetWindow(void)
 	g_DbgDMAVRAMBytes = 0;
 	g_DbgMDMAZeroCopyBytes = 0;
     g_DbgMDMAOtherZeroCopyBytes = 0;
+    g_DbgMDMAWorkRAMBytes = 0;
 	g_DbgDMACGRAMBytes = 0;
 	g_DbgDMAOtherBytes = 0;
 	g_DbgDMAWraps = 0;
@@ -2386,6 +2388,7 @@ SnesSystem::SnesSystem()
 	m_DMAC.SetCPU(&m_Cpu);
 	m_DMAC.SetPPU(&m_PPU);
     m_DMAC.SetCanonicalPPUWrite(Write2000);
+    m_DMAC.SetWorkRAMPort(m_Ram, &m_IO.m_Regs.wmadd);
     m_DMAC.SetCartVRAMSource(BorrowCartVRAMSource);
 	m_DMAC.SetSDD1(&m_SDD1);
 	m_DMAC.SetSA1(&m_SA1);
@@ -5742,8 +5745,9 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 				(unsigned)g_DbgDMAModes[2], (unsigned)g_DbgDMAModes[3],
 				(unsigned)g_DbgDMAModes[4], (unsigned)g_DbgDMAModes[5],
 				(unsigned)g_DbgDMAModes[6], (unsigned)g_DbgDMAModes[7]);
-            DLog("[snes-dma-copy] direct-vram-bytes=%u direct-oam-cgram-bytes=%u",
-                 (unsigned)g_DbgMDMAZeroCopyBytes, (unsigned)g_DbgMDMAOtherZeroCopyBytes);
+            DLog("[snes-dma-copy] direct-vram-bytes=%u direct-oam-cgram-bytes=%u direct-wram-bytes=%u",
+                 (unsigned)g_DbgMDMAZeroCopyBytes, (unsigned)g_DbgMDMAOtherZeroCopyBytes,
+                 (unsigned)g_DbgMDMAWorkRAMBytes);
 			DLog("[snes-hdma] bytes scroll/cgram/window-color/other=%u/%u/%u/%u",
 				(unsigned)g_DbgHDMAScrollBytes,
 				(unsigned)g_DbgHDMACGRAMBytes,

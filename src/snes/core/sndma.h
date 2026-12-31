@@ -48,6 +48,8 @@ public:
        write mappings and instrumentation keep their original behavior. */
     void                        SetCanonicalPPUWrite(void (*trap)(struct SNCpu_t *, Uint32, Uint8))
     { m_pCanonicalPPUWrite = trap; }
+    void SetWorkRAMPort(Uint8 *ram, Uint32 *address)
+    { m_pWorkRAM = ram; m_pWorkRAMAddress = address; }
     // A cartridge owner may expose a synchronized, contiguous read-only
     // span for a VRAM upload. NULL retains the ordinary trapped bus path.
     void SetCartVRAMSource(const Uint8 *(*source)(struct SNCpu_t *, Uint32, Uint32))
@@ -102,6 +104,8 @@ private:
 	SNCpu_t	*                   m_pCPU;
 	SnesPPU	*                   m_pPPU;
     void (*m_pCanonicalPPUWrite)(struct SNCpu_t *, Uint32, Uint8);
+    Uint8 *m_pWorkRAM;
+    Uint32 *m_pWorkRAMAddress;
     const Uint8 *(*m_pCartVRAMSource)(struct SNCpu_t *, Uint32, Uint32);
 	SNSDD1  *                   m_pSDD1;
 	SNSA1   *                   m_pSA1;

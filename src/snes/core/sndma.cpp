@@ -72,6 +72,8 @@ SnesDMAC::SnesDMAC()
 	m_pCPU = NULL;
 	m_pPPU = NULL;
     m_pCanonicalPPUWrite = NULL;
+    m_pWorkRAM = NULL;
+    m_pWorkRAMAddress = NULL;
     m_pCartVRAMSource = NULL;
 	m_pSDD1 = NULL;
 	m_pSA1 = NULL;
@@ -896,6 +898,10 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
     const Bool bVRAMPair = (uMode == 1 || uMode == 5) && port == 0x18;
     const Bool bVRAMSingle = bFixed && (port == 0x18 || port == 0x19);
     const Bool bOtherMemory = bFixed && (port == 0x04 || port == 0x22);
+    const auto &wramPort = m_pCPU->Bank[0x2180u >> SNCPU_BANK_SHIFT];
+    const Bool bWorkRAM = !bSA1CC1 && bFixed && port == 0x80 &&
+        m_pWorkRAM && m_pCanonicalPPUWrite && !wramPort.pMem &&
+        wramPort.pWriteTrapFunc == m_pCanonicalPPUWrite;
 
     do
 	{
@@ -922,6 +928,42 @@ void SnesDMAC::ProcessMDMAChFast(Uint32 uChan)
             const Uint32 addr = uBank | pChan->a1tx;
             const Uint8 *mapped = bSA1CC1 ? NULL :
                 DMAMappedSpan(m_pCPU, addr, (Uint32)nBytes, iDelta);
+
+            // WMDATA can receive an entire scheduler burst from mapped
+            // non-WRAM, either by copying ROM bytes or repeating one byte.
+            // WRAM mirrors and trapped sources retain the byte path.
+            if (bWorkRAM && mapped && iDelta >= 0 && !IsWorkRAMAddress(addr) &&
+                !m_pCPU->Bank[addr >> SNCPU_BANK_SHIFT].bRAM)
+            {
+                const unsigned capacity = 0x20000u;
+                const unsigned start = *m_pWorkRAMAddress;
+                const unsigned count = (unsigned)nBytes;
+                const unsigned left = capacity - start;
+                const unsigned first = count < left ? count : left;
+                if (iDelta)
+                {
+                    memcpy(m_pWorkRAM + start, mapped, first);
+                    if (first < count)
+                        memcpy(m_pWorkRAM, mapped + first, count - first);
+                    m_pCPU->uOpenBus = mapped[count - 1];
+                    pChan->a1tx = (Uint16)(pChan->a1tx + count);
+                }
+                else
+                {
+                    const Uint8 value = *mapped;
+                    memset(m_pWorkRAM + start, value, first);
+                    if (first < count)
+                        memset(m_pWorkRAM, value, count - first);
+                    m_pCPU->uOpenBus = value;
+                }
+                *m_pWorkRAMAddress = (start + count) & (capacity - 1);
+                ConsumeMasterClocks(SNCPU_CYCLE_SLOW * nBytes);
+                pChan->dasx -= nBytes;
+#if SNDBG_LOG
+                g_DbgMDMAWorkRAMBytes += count;
+#endif
+                continue;
+            }
 
             // The destination cannot mutate the mapped A-bus span. Keep
             // the existing scheduler chunk, even at a partial final burst.

@@ -672,18 +672,52 @@ struct SnesPPUProbeFixedCache
     // index, instead of loading and comparing a 64-bit RGB/effect key
     // for every pixel. Generic callers retain self-validating tags.
     Uint32 boundEpoch, boundEffect;
-    bool fullReady, fullSeen;
+    Uint8 readyMask, seenMask;
     Uint32 boundSource[256], boundTag[512], boundPixel[512];
+    Uint32 TransformBoundColor(Uint32 source, bool half) const
+    {
+        const Uint32 fixed = SnesPPUProbePack(boundEffect);
+        const Uint32 result = (boundEffect & (1u << 28)) ?
+            SnesPPUProbePackedMath<true>(source,fixed,half) :
+            SnesPPUProbePackedMath<false>(source,fixed,half);
+        const unsigned brightness = ((boundEffect >> 24) & 15u) * 128u / 15u;
+        return (boundEffect & (1u << 29)) ?
+            SnesPPUProbeFinishPacked<false,true>(result,brightness) :
+            SnesPPUProbeFinishPacked<false,false>(result,brightness);
+    }
     void BindPaletteEntry(unsigned i, Uint32 source) {
         if (boundSource[i] == source) return;
         boundSource[i] = source;
-        fullReady = fullSeen = false;
-        boundTag[i] = boundTag[i+256] = 0;
+        // Reuse the transformed palette when CGRAM animates a few colors.
+        // Lazy entries still use the usual tag check after an update.
+        if (readyMask & 1) boundPixel[i] = TransformBoundColor(source,false);
+        else boundTag[i] = 0;
+        if (readyMask & 2) boundPixel[i+256] = TransformBoundColor(source,true);
+        else boundTag[i+256] = 0;
+        seenMask = readyMask;
+    }
+    bool PrepareDensePalette(const Uint32 *packed, bool half)
+    {
+        const unsigned bit = half ? 2u : 1u;
+        if (readyMask & bit) return true;
+        // Repeated dense lines have enough lookups to pay for the table.
+        if (!(seenMask & bit)) {
+            seenMask |= bit;
+            return false;
+        }
+        const unsigned base = half ? 256u : 0u;
+        for (unsigned i = 0; i < 256; ++i)
+        {
+            boundPixel[base+i] = TransformBoundColor(packed[i],half);
+            boundTag[base+i] = boundEpoch;
+        }
+        readyMask |= bit;
+        return true;
     }
     void PrepareBound() {
         if (boundEffect == effect) return;
         boundEffect = effect;
-        fullReady = fullSeen = false;
+        readyMask = seenMask = 0;
         if (++boundEpoch == 0) {
             memset(boundTag, 0, sizeof(boundTag));
             boundEpoch = 1;
@@ -696,7 +730,7 @@ struct SnesPPUProbeFixedCache
     void Reset() {
         effect = boundEffect = 0xffffffffu;
         boundEpoch = 1;
-        fullReady = fullSeen = false;
+        readyMask = seenMask = 0;
         memset(boundSource, 0, sizeof(boundSource));
         memset(boundTag, 0, sizeof(boundTag));
         for (unsigned i=0;i<512;++i) key[i]=~(Uint64)0;
@@ -1030,12 +1064,13 @@ static inline void SnesPPUProbeComposeFastImpl(Uint32 *out,
         {
             // For repeated fixed-color effects, the complete transformed
             // palette is already verified for this CGRAM/effect generation.
-            if (Bound && cache->fullReady && !h)
+            if (Bound && (cache->readyMask & (h ? 2u : 1u)))
             {
+                const Uint32 *transformed = cache->boundPixel + (h ? 256u : 0u);
                 if (SnesPPUProbeFlat8(main+x))
-                    SnesPPUProbeFill8(out+x,cache->boundPixel[main[x]]);
+                    SnesPPUProbeFill8(out+x,transformed[main[x]]);
                 else
-                    SnesPPUProbeLookup8(out+x,main+x,cache->boundPixel);
+                    SnesPPUProbeLookup8(out+x,main+x,transformed);
                 continue;
             }
             if (FullIntensity && h == 0 && fixedColor == 0)
@@ -1258,41 +1293,33 @@ static inline void SnesPPUProbeComposeFast(Uint32 *out,
         !pairs->Prepare(fixedColor,intensity,subtract,Carrier16))
         pairs = 0;
     fixedColor = SnesPPUProbePack(fixedColor);
-    if (Bound && fixedSub && cache && mainMask && intensity == 15 && fixedColor) {
-        // When already prepared, the only scanline-level question is
-        // whether all 256 dots use the same operation. Collapse four mask
-        // bytes per test. Mixed lines use the LUT at eligible group edges.
-        Uint32 nonuniform=0;
+    if (Bound && fixedSub && cache && mainMask) {
+        Uint32 visible = ~0u, halfAny = 0, halfAll = ~0u;
         for (unsigned g=0;g<32;g+=4) {
             Uint32 m,b,h;
             memcpy(&m,mainMask+g,4);
             memcpy(&b,subMask+g,4);
             memcpy(&h,halfMask+g,4);
-            nonuniform |= ~(m&b) | h;
+            visible &= m&b;
+            halfAny |= h;
+            halfAll &= h;
         }
-        if (!cache->fullReady) {
-            unsigned dense=32;
-            if (nonuniform) {
-                dense=0;
-                for (unsigned g=0;g<32;++g)
-                    dense += mainMask[g]==255 && subMask[g]==255 && halfMask[g]==0;
+        const bool needFull = fixedColor || intensity < 15;
+        if (visible == ~0u && (!halfAny || halfAll == ~0u)) {
+            const bool half = halfAll == ~0u;
+            if ((half || needFull) && cache->PrepareDensePalette(packed,half)) {
+                SnesPPUProbeFastDirect(out,main,cache->boundPixel + (half ? 256u : 0u));
+                return;
             }
-            // Wait for another dense line with the same palette and effect:
-            // raster-changing HDMA and sparse math never rebuild a full LUT.
-            if (dense>=16) {
-                if (cache->fullSeen) {
-                    for (unsigned i=0;i<256;++i) {
-                        cache->boundPixel[i] = subtract ?
-                            SnesPPUProbeFixedPixel<true,true,Carrier16,true>(cache,i,packed,fixedColor,false,128) :
-                            SnesPPUProbeFixedPixel<false,true,Carrier16,true>(cache,i,packed,fixedColor,false,128);
-                    }
-                    cache->fullReady=true;
-                } else cache->fullSeen=true;
-            }
-        }
-        if (cache->fullReady && !nonuniform) {
-            SnesPPUProbeFastDirect(out,main,cache->boundPixel);
-            return;
+        } else if ((cache->readyMask | (needFull ? 0u : 1u)) != 3u) {
+            unsigned fullGroups = 0, halfGroups = 0;
+            for (unsigned g = 0; g < 32; ++g)
+                if (mainMask[g] == 255 && subMask[g] == 255) {
+                    fullGroups += halfMask[g] == 0;
+                    halfGroups += halfMask[g] == 255;
+                }
+            if (needFull && fullGroups >= 16) cache->PrepareDensePalette(packed,false);
+            if (halfGroups >= 16) cache->PrepareDensePalette(packed,true);
         }
     }
     if (fixedSub) {
