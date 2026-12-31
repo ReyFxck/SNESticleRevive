@@ -310,29 +310,32 @@ struct SnesPPUVramStampT
 			(uMode == 5u && pInfo->uBitDepth && pInfo->uChrSize) ? 2u : 1u;
 		Uint32 uLastChunk = 0xFFFFFFFFu;
 #if SNPPU_BG_CACHE_FAST_STAMP
-		/* Common Mode 1 / small Mode 5 case: the CHR base is aligned to
-		   a 32-word chunk. Fold the word-to-chunk conversion outside the
-		   tile loop and avoid the inner physical-half loop altogether.
-		   No dependency is dropped: the arithmetic is identical modulo VRAM. */
-		if (nPhysicalTiles == 1u && !(pInfo->uChrAddr & 31u))
-		{
-			const Uint32 uBaseChunk = pInfo->uChrAddr >> 5;
-			const Uint32 uChunkShift = 5u - uTileShift;
-			for (Uint32 i = 0; i < nTiles; ++i)
-			{
-				const Uint32 uChunk = (uBaseChunk +
-					((Uint32)pTiles[i].uTile >> uChunkShift)) & 1023u;
-				if (uChunk != uLastChunk)
-				{
-					const Uint32 uChunkStamp = uChunks32[uChunk];
-					if (uChunkStamp > uStamp) uStamp = uChunkStamp;
+        /* With an aligned CHR base each 2/4-bpp tile is contained in
+           one 16-word block. Use its existing fine stamp so writing a
+           neighboring 4-bpp tile cannot evict this decoded BG line.
+           An 8-bpp tile still requires the whole 32-word chunk. */
+        if (nPhysicalTiles == 1u && !(pInfo->uChrAddr & 31u))
+        {
+            const bool fine = uTileShift < 5u;
+            const Uint32 addressShift = fine ? 4u : 5u;
+            const Uint32 base = pInfo->uChrAddr >> addressShift;
+            const Uint32 tileToStamp = addressShift - uTileShift;
+            const Uint32 wrap = 0x7fffu >> addressShift;
+            const Uint32 *stamps = fine ? uBlocks : uChunks32;
+            for (Uint32 i = 0; i < nTiles; ++i)
+            {
+                const Uint32 index = (base + ((Uint32)pTiles[i].uTile >> tileToStamp)) & wrap;
+                if (index != uLastChunk)
+                {
+                    const Uint32 stamp = stamps[index];
+                    if (stamp > uStamp) uStamp = stamp;
 #if SNPPU_BG_CACHE_ROWMEMO
-                    dependencyPages |= 1u << (uChunk >> 5);
+                    dependencyPages |= 1u << (index >> (10u - addressShift));
 #endif
-					uLastChunk = uChunk;
-				}
-			}
-		}
+                    uLastChunk = index;
+                }
+            }
+        }
 		else
 #endif
 		for (Uint32 i = 0; i < nTiles; ++i)

@@ -355,95 +355,84 @@ void SnesPPU::WriteVMDATABlock(const Uint8 *pData, Int32 nBytes)
 	    ((m_Regs.vmain >> 2) & 3) == 0 &&
 	    m_Regs.vminc[0] == 0 && m_Regs.vminc[1] == 1)
 	{
-		Int32 nWords = nBytes >> 1;
-		Int32 nWordsLeft = nWords;
-		Uint32 uFirstPhysical = m_Regs.vmaddr.w & 0x7FFF;
-		Int32 iFirstChanged = nWords;
-
-		while (nWordsLeft > 0)
-		{
-			Uint32 uPhysical = m_Regs.vmaddr.w & 0x7FFF;
-			Int32 nChunk = 0x8000 - (Int32)uPhysical;
-			Int32 iWord;
-
-			if (nChunk > nWordsLeft)
-				nChunk = nWordsLeft;
-
-			/* Games often resend identical character data each VBlank. Scan
-			   only the unchanged prefix. Once a difference is found, retain
-			   the existing fast copy loop for the rest of this burst. This
-			   never skips VMADDR advancement or the diagnostic write counts. */
-			iWord = 0;
-			if (iFirstChanged == nWords)
-			{
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-				/* The common repeated 32/64-byte character DMA is aligned.
-				   Compare 16 bytes per iteration; a mismatch falls back to
-				   the exact word scan so invalidation starts at the same
-				   address. No loads cross the physical VRAM wrap or tail. */
-				typedef Uint32 AliasWord __attribute__((may_alias));
-				if (nChunk >= 8 &&
-				    (((uintptr_t)pData | (uintptr_t)(m_VRAM + uPhysical)) & 3u) == 0)
-				{
-					const AliasWord *src = (const AliasWord *)pData;
-					const AliasWord *dst = (const AliasWord *)(m_VRAM + uPhysical);
-					while (iWord + 8 <= nChunk)
-					{
-						const Uint32 diff = (src[0] ^ dst[0]) | (src[1] ^ dst[1]) |
-							(src[2] ^ dst[2]) | (src[3] ^ dst[3]);
-						if (diff) break;
-						src += 4; dst += 4; iWord += 8;
-					}
-					pData += iWord * 2;
-				}
+        const Int32 nWords = nBytes >> 1;
+        Int32 nWordsLeft = nWords;
+#if SNDBG_LOG
+        Int32 nIdentical = 0;
 #endif
-				while (iWord < nChunk)
-				{
-					const Uint16 uWord = (Uint16)pData[0] | ((Uint16)pData[1] << 8);
-					if (m_VRAM[uPhysical + iWord] != uWord)
-					{
-						iFirstChanged = nWords - nWordsLeft + iWord;
-						break;
-					}
-					++iWord;
-					pData += 2;
-				}
-			}
+        while (nWordsLeft > 0)
+        {
+            const Uint32 uPhysical = m_Regs.vmaddr.w & 0x7FFFu;
+            Int32 nChunk = 0x8000 - (Int32)uPhysical;
+            if (nChunk > nWordsLeft) nChunk = nWordsLeft;
+            Uint16 *dstWords = m_VRAM + uPhysical;
+
+            Int32 first = 0;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            // The checked prefix is unchanged. Copy the remaining words
-            // as bytes, preserving the exact changed-range invalidation.
-            // DMA supplies separate CPU memory or its staging buffer.
-            if (iWord < nChunk)
+            // Most repeated tile DMA is aligned. Keep the wide prefix test
+            // and start the exact scan only at the first differing block.
+            typedef Uint32 AliasWord __attribute__((may_alias));
+            if (nChunk >= 8 && (((uintptr_t)pData | (uintptr_t)dstWords) & 3u) == 0)
             {
-                const Uint32 bytes = (Uint32)(nChunk - iWord) * 2u;
-                memcpy(m_VRAM + uPhysical + iWord, pData, bytes);
-                pData += bytes;
+                const AliasWord *src = (const AliasWord *)pData;
+                const AliasWord *dst = (const AliasWord *)dstWords;
+                while (first + 8 <= nChunk)
+                {
+                    const Uint32 diff = (src[0] ^ dst[0]) | (src[1] ^ dst[1]) |
+                        (src[2] ^ dst[2]) | (src[3] ^ dst[3]);
+                    if (diff) break;
+                    src += 4;
+                    dst += 4;
+                    first += 8;
+                }
             }
-#else
-			for (; iWord < nChunk; iWord++)
-			{
-				m_VRAM[uPhysical + iWord] =
-					(Uint16)pData[0] | ((Uint16)pData[1] << 8);
-				pData += 2;
-			}
 #endif
+            for (; first < nChunk; ++first)
+            {
+                const Uint16 word = (Uint16)pData[first*2] | ((Uint16)pData[first*2+1] << 8);
+                if (dstWords[first] != word) break;
+            }
 
-			m_Regs.vmaddr.w = (Uint16)(m_Regs.vmaddr.w + nChunk);
-			nWordsLeft -= nChunk;
-		}
+            // An animation can change the front of a long upload while
+            // leaving the neighboring tiles intact. Do not invalidate
+            // their decoded rows along with the actual changes.
+            Int32 end = nChunk;
+            if (first != nChunk)
+            {
+                while (end > first + 1)
+                {
+                    const Int32 i = end - 1;
+                    const Uint16 word = (Uint16)pData[i*2] | ((Uint16)pData[i*2+1] << 8);
+                    if (dstWords[i] != word) break;
+                    --end;
+                }
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                memcpy(dstWords + first, pData + first*2, (Uint32)(end - first)*2u);
+#else
+                for (Int32 i = first; i < end; ++i)
+                    dstWords[i] = (Uint16)pData[i*2] | ((Uint16)pData[i*2+1] << 8);
+#endif
+                if (m_pRender)
+                    m_pRender->UpdateVRAMRange(uPhysical + (Uint32)first, (Uint32)(end - first));
+            }
 
 #if SNDBG_LOG
-		g_DbgVRAMWrites += nWords * 2;
-		g_DbgVRAMIdenticalBytes += (Uint32)iFirstChanged * 2u;
-		if (iFirstChanged == nWords) ++g_DbgVRAMIdenticalBlocks;
+            nIdentical += first + nChunk - end;
+#endif
+            pData += nChunk * 2;
+            m_Regs.vmaddr.w = (Uint16)(m_Regs.vmaddr.w + nChunk);
+            nWordsLeft -= nChunk;
+        }
+
+#if SNDBG_LOG
+        g_DbgVRAMWrites += nWords * 2;
+        g_DbgVRAMIdenticalBytes += (Uint32)nIdentical * 2u;
+        if (nIdentical == nWords) ++g_DbgVRAMIdenticalBlocks;
 #endif
 #if SNDBG_DEEP
-		g_DbgPPURegWrites[0x18] += (Uint32)nWords;
-		g_DbgPPURegWrites[0x19] += (Uint32)nWords;
+        g_DbgPPURegWrites[0x18] += (Uint32)nWords;
+        g_DbgPPURegWrites[0x19] += (Uint32)nWords;
 #endif
-		if (m_pRender && iFirstChanged < nWords)
-			m_pRender->UpdateVRAMRange((uFirstPhysical + (Uint32)iFirstChanged) & 0x7FFFu,
-				(Uint32)(nWords - iFirstChanged));
 
 		nBytes -= nWords * 2;
 	}
