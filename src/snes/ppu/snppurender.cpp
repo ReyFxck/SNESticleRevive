@@ -398,6 +398,7 @@ void SnesPPURender::RenderLine32(Int32 iLine, Bool bPlanar)
 		Uint8 uMainSub = ((Uint8)pRegs->tm | (Uint8)pRegs->ts) & 0x1Fu;
 
 		g_DbgPPUModeLines[uMode]++;
+		g_DbgFrameModes[uMode]++;
 		if (g_DbgPPULastMode != 0xFF && g_DbgPPULastMode != uMode)
 			g_DbgPPUModeChanges++;
 		g_DbgPPULastMode = uMode;

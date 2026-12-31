@@ -164,6 +164,9 @@ extern Uint32 g_TmgCycHDMA;  // HDMA por scanline
 extern Uint32 g_TmgCycAPU;   // execucao SPC700
 extern Uint32 g_TmgCycMix;   // mixer DSP de audio
 extern Uint32 g_TmgCycBlend; // composicao final main/sub da PPU
+// Direct, fixed-color and subscreen output, each at full then dim brightness.
+extern Uint32 g_DbgFrameBlendTicks[6];
+extern Uint32 g_DbgFrameModes[8];
 extern Uint32 g_TmgCycPPUSync;    // SyncPPU completo (fila + render, inclusivo)
 extern Uint32 g_TmgCycBGInfo;     // decodificacao dos registradores de BG
 extern Uint32 g_TmgCycBGOffset;   // busca de offset-per-tile (modos 2/4)

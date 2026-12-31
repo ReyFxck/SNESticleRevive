@@ -471,7 +471,10 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
             SNPPUColorConvert15to32(uFixedColor32), bFixedSub,
             bAddSub, uIntensity, &m_ProbeFixedCache, &m_ProbePairCache);
 #if SNDBG_LOG
-    _SNPPUGSDiag.CopyCycles += ProfCtrGetCycle() - start;
+    const Uint32 ticks = ProfCtrGetCycle() - start;
+    _SNPPUGSDiag.CopyCycles += ticks;
+    const unsigned blendKind = bDirectMain ? 0u : bFixedSub ? 2u : 4u;
+    g_DbgFrameBlendTicks[blendKind + unsigned(bApplyIntensity != FALSE)] += ticks;
     if (bDirectMain && !bApplyIntensity) ++_SNPPUGSDiag.DirectMainLines;
     if (directLut && bApplyIntensity) ++_SNPPUGSDiag.DimDirectLines;
     if (bApplyIntensity) ++_SNPPUGSDiag.IntensityLines;

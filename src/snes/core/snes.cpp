@@ -339,6 +339,8 @@ Uint32 g_TmgCycHDMA = 0;
 Uint32 g_TmgCycAPU = 0;
 Uint32 g_TmgCycMix = 0;
 Uint32 g_TmgCycBlend = 0;
+Uint32 g_DbgFrameBlendTicks[6] = {};
+Uint32 g_DbgFrameModes[8] = {};
 Uint32 g_TmgCycPPUSync = 0;
 Uint32 g_TmgCycBGInfo = 0;
 Uint32 g_TmgCycBGOffset = 0;
@@ -4966,6 +4968,8 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	g_TmgCycAPU = 0;
 	g_TmgCycMix = 0;
 	g_TmgCycBlend = 0;
+	memset(g_DbgFrameBlendTicks, 0, sizeof(g_DbgFrameBlendTicks));
+	memset(g_DbgFrameModes, 0, sizeof(g_DbgFrameModes));
 	g_TmgCycPPUSync = 0;
 	g_TmgCycBGInfo = 0;
 	g_TmgCycBGOffset = 0;

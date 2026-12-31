@@ -199,6 +199,8 @@ struct MainLoopHitchT
     Uint32 Frame, SourceFrames, Count, Budget, Gap, Core, Work;
     Uint32 Report, Tail, Prep, Submit, Flip, VBlanks;
     Uint32 CPU, PPU, Blend, SPC, Mix, DMA, HDMA, SA1, GSU;
+    Uint32 BGMap, BGChr, BGMain, BGSub, OBJ, ColorMath, BGValidate, BGRestore;
+    Uint32 Modes[8], BlendTicks[6];
 
     void Log(Uint32 session) const
     {
@@ -211,8 +213,16 @@ struct MainLoopHitchT
         // Core timers nest (for example, blend belongs to the PPU). A
         // catch-up iteration also has no single-frame breakdown to report.
         if (SourceFrames == 1 && Core)
+        {
             DLog("[ps2-hitch-core] session=%u frame=%u inclusive-ticks cpu=%u ppu=%u blend=%u spc=%u mix=%u dma=%u hdma=%u sa1=%u gsu=%u",
                 session, Frame, CPU, PPU, Blend, SPC, Mix, DMA, HDMA, SA1, GSU);
+            DLog("[ps2-hitch-ppu] session=%u frame=%u ticks map/chr/main/sub/obj/cmath/validate/restore=%u/%u/%u/%u/%u/%u/%u/%u modes=%u/%u/%u/%u/%u/%u/%u/%u",
+                session, Frame, BGMap, BGChr, BGMain, BGSub, OBJ, ColorMath, BGValidate, BGRestore,
+                Modes[0], Modes[1], Modes[2], Modes[3], Modes[4], Modes[5], Modes[6], Modes[7]);
+            DLog("[ps2-hitch-blend] session=%u frame=%u ticks direct-full/dim fixed-full/dim sub-full/dim=%u/%u %u/%u %u/%u",
+                session, Frame, BlendTicks[0], BlendTicks[1], BlendTicks[2], BlendTicks[3],
+                BlendTicks[4], BlendTicks[5]);
+        }
     }
 };
 #endif
@@ -706,6 +716,16 @@ Bool MainLoopProcess()
                     hitch.HDMA = g_TmgCycHDMA;
                     hitch.SA1 = g_TmgCycSA1;
                     hitch.GSU = g_TmgCycGSU;
+                    hitch.BGMap = g_TmgCycBGMap;
+                    hitch.BGChr = g_TmgCycBGChr;
+                    hitch.BGMain = g_TmgCycBGMain;
+                    hitch.BGSub = g_TmgCycBGSub;
+                    hitch.OBJ = g_TmgCycObj;
+                    hitch.ColorMath = g_TmgCycColorMath;
+                    hitch.BGValidate = g_TmgCycBGLineValidate;
+                    hitch.BGRestore = g_TmgCycBGLineRestore;
+                    memcpy(hitch.Modes, g_DbgFrameModes, sizeof(hitch.Modes));
+                    memcpy(hitch.BlendTicks, g_DbgFrameBlendTicks, sizeof(hitch.BlendTicks));
                 }
             }
             if (++cadence.Count == SNDBG_FRAME_PERIOD)
