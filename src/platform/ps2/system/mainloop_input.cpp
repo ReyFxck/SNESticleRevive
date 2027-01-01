@@ -39,23 +39,58 @@ static MainLoopSnesPeripheralModeE _MainLoop_eSnesInputMode =
 	MAINLOOP_SNES_INPUT_STANDARD;
 
 static int s_gunX[2]={128,128}, s_gunY[2]={112,112};
-static void ResetAim(){ for(int i=0;i<2;++i){s_gunX[i]=128;s_gunY[i]=112;} }
+static Uint16 s_pachinkoDial = 0;
+static Uint8 s_pianoBank = 2;
+static Uint32 s_pianoShoulders = 0;
+static Uint64 s_barcode = 0;
+static bool s_barcodeQueued = false;
+
+static void ResetSpecialInput()
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        s_gunX[i] = 128;
+        s_gunY[i] = 112;
+    }
+    s_pachinkoDial = 0;
+    s_pianoBank = 2;
+    s_pianoShoulders = 0;
+    s_barcodeQueued = false;
+}
+
+void _MainLoopSnesQueueBarcode(const char *digits)
+{
+    s_barcode = 0;
+    for (; *digits; ++digits)
+        s_barcode = s_barcode * 10u + (*digits - '0');
+    s_barcodeQueued = true;
+}
+
+MainLoopSnesPeripheralModeE _MainLoopSnesInputMode()
+{
+    return _MainLoop_eSnesInputMode;
+}
 
 void _MainLoopSnesInputAutoSelect(const char *title)
 {
-    ResetAim();
+    ResetSpecialInput();
     switch(SNPeripheral::Detect(title)){
         case SNPeripheral::Mouse:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_MOUSE;break;
         case SNPeripheral::Scope:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_SUPERSCOPE;break;
         case SNPeripheral::Justifier:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_JUSTIFIER;break;
         case SNPeripheral::NTT:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_NTT;break;
         case SNPeripheral::TwinTap:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_TWINTAP;break;
+        case SNPeripheral::Pachinko:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_PACHINKO;break;
+        case SNPeripheral::Miracle:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_MIRACLE;break;
+        case SNPeripheral::MACS:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_MACS;break;
+        case SNPeripheral::Barcode:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_BARCODE;break;
         default:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_STANDARD;break;
     }
+    _MainLoopSnesInputEntryRefresh();
 }
 void _MainLoopSnesInputCycleMode()
 {
-    ResetAim();
+    ResetSpecialInput();
 	_MainLoop_eSnesInputMode = (MainLoopSnesPeripheralModeE)
 		(((Int32)_MainLoop_eSnesInputMode + 1) % MAINLOOP_SNES_INPUT_NUM);
 }
@@ -70,6 +105,10 @@ const char *_MainLoopSnesInputModeName()
 	case MAINLOOP_SNES_INPUT_JUSTIFIER: return "Konami Justifier (port 2)";
 	case MAINLOOP_SNES_INPUT_NTT: return "NTT Data Keypad (port 1)";
     case MAINLOOP_SNES_INPUT_TWINTAP: return "Twin Tap (experimental)";
+    case MAINLOOP_SNES_INPUT_PACHINKO: return "Sunsoft Pachinko (port 2)";
+    case MAINLOOP_SNES_INPUT_MIRACLE: return "Miracle Piano (port 1)";
+    case MAINLOOP_SNES_INPUT_MACS: return "M.A.C.S. (port 2)";
+    case MAINLOOP_SNES_INPUT_BARCODE: return "Barcode Battler II (port 2)";
     default: return "Standard Pad";
 	}
 }
@@ -112,7 +151,99 @@ void _MainLoopSnesInputApply(Emu::SysInputT *pInput)
 	Uint32 uButtons = InputGetPadData(0);
     if((uButtons&(PAD_L2|PAD_R2))||_MainLoop_bSuppressGameInputUntilRelease)uButtons=0;
 
-	if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_NTT)
+    if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_PACHINKO)
+    {
+        const bool secondPad = InputIsPadConnected(1);
+        const Uint32 buttons = secondPad ? InputGetPadData(1) : uButtons;
+        const Uint32 analog = secondPad ? InputGetPadAnalog(1) : uAnalog;
+        const bool blocked = _MainLoop_bSuppressGameInputUntilRelease ||
+                             (InputGetPadData(secondPad ? 1 : 0) & (PAD_L2 | PAD_R2));
+        if (!blocked)
+        {
+            const int delta = -_MainLoopSnesMouseAxis((Uint8)(analog >> 8)) / 2;
+            const int dial = (int)s_pachinkoDial + delta;
+            s_pachinkoDial = (Uint16)(dial < 0 ? 0 : dial > 127 ? 127 : dial);
+        }
+        pInput->uPad[2] = s_pachinkoDial | ((!blocked && (buttons & PAD_R3)) ? 0x80 : 0);
+        pInput->uPad[4] = EMUSYS_SNES_SPECIAL_PACHINKO;
+    }
+    else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MIRACLE)
+    {
+        const bool secondPad = InputIsPadConnected(1);
+        const bool usePad = !secondPad && (uButtons & PAD_R3);
+        if (!secondPad)
+            pInput->uPad[1] = usePad ? pInput->uPad[0] : 0;
+
+        Uint16 keys = 0;
+        if (!usePad)
+        {
+            const Uint32 shoulders = uButtons & (PAD_L1 | PAD_R1);
+            const Uint32 pressed = shoulders & ~s_pianoShoulders;
+            const Uint8 previousBank = s_pianoBank;
+            if (pressed == PAD_L1 && s_pianoBank > 0) --s_pianoBank;
+            if (pressed == PAD_R1 && s_pianoBank < 4) ++s_pianoBank;
+            if (s_pianoBank != previousBank)
+                MainLoopStatusPrintf(60, "Piano octave: %u", (unsigned)s_pianoBank + 2);
+            s_pianoShoulders = shoulders;
+
+            const Uint32 buttons[] = {PAD_LEFT, PAD_UP, PAD_RIGHT, PAD_DOWN,
+                                      PAD_SQUARE, PAD_CROSS, PAD_TRIANGLE};
+            const Uint8 white[] = {0, 2, 4, 5, 7, 9, 11};
+            const Uint8 black[] = {1, 3, 6, 8, 10};
+            const bool sharps = (uButtons & PAD_L3) != 0;
+            const Uint8 *notes = sharps ? black : white;
+            for (unsigned i = 0; i < (sharps ? 5u : 7u); ++i)
+                if (uButtons & buttons[i])
+                    keys |= (Uint16)(1u << notes[i]);
+        }
+        pInput->uPad[2] = keys | ((Uint16)s_pianoBank << 12);
+        pInput->uPad[3] = !usePad && (uButtons & PAD_CIRCLE) ? 1 : 0;
+        pInput->uPad[4] = EMUSYS_SNES_SPECIAL_MIRACLE;
+    }
+    else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MACS)
+    {
+        const bool secondPad = InputIsPadConnected(1);
+        const unsigned port = secondPad ? 1 : 0;
+        if (secondPad)
+        {
+            uAnalog = InputGetPadAnalog(1);
+            uButtons = InputGetPadData(1);
+            uLX = (Uint8)(uAnalog >> 16);
+            uLY = (Uint8)(uAnalog >> 24);
+        }
+        if (_MainLoop_bSuppressGameInputUntilRelease ||
+            (InputGetPadData(port) & (PAD_L2 | PAD_R2)))
+        {
+            uButtons = 0;
+            uLX = uLY = 128;
+        }
+        // With one pad, hold R3 to use the port-1 buttons.
+        const bool usePad = !secondPad && (uButtons & PAD_R3);
+        if (!usePad)
+        {
+            Aim(0, uLX, uLY, uButtons);
+            if (s_gunY[0] > 183) s_gunY[0] = 183;
+            if (!secondPad && pInput->uPad[0] != EMUSYS_DEVICE_DISCONNECTED)
+                pInput->uPad[0] &= SNESIO_JOY_START | SNESIO_JOY_SELECT;
+        }
+
+        pInput->uPad[2] = (Uint16)(s_gunX[0] | (s_gunY[0] << 8));
+        pInput->uPad[3] = !usePad && (uButtons & PAD_CROSS) ? EMUSYS_SNES_MACS_TRIGGER : 0;
+        if (!usePad && (uButtons & PAD_L1))
+            pInput->uPad[3] |= EMUSYS_SNES_MACS_OFFSCREEN;
+        pInput->uPad[4] = EMUSYS_SNES_SPECIAL_MACS;
+    }
+    else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_BARCODE)
+    {
+        pInput->uPad[1] = (Uint16)s_barcode;
+        pInput->uPad[2] = (Uint16)(s_barcode >> 16);
+        pInput->uPad[3] = (Uint16)(s_barcode >> 32);
+        if (s_barcodeQueued)
+            pInput->uPad[3] |= EMUSYS_SNES_BARCODE_SCAN;
+        s_barcodeQueued = false;
+        pInput->uPad[4] = EMUSYS_SNES_SPECIAL_BARCODE;
+    }
+    else if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_NTT)
     {
         // L3 switches the ordinary pad to the numeric bank; R3 selects end.
         Uint16 keys=0;
@@ -410,6 +541,9 @@ void _MainLoopInputProcess(Uint32 buttons)
 			return;
 		}
 	}
+
+	if (_bMenu && _MainLoopBarcodeEditorInput(trigger))
+		return;
 
 	/* The one-time destination prompt is intentionally isolated from the
 	   regular L1/R1 menu ring and from the L2+R2 SRAM shortcut. */

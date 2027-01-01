@@ -679,7 +679,8 @@ void GSK_ResetFrame(int opaqueScreen)
 }
 
 void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
-                    Uint32 firstLine, Uint32 lines, Uint32 rgba, int scanlines)
+                    Uint32 firstLine, Uint32 lines, Uint32 rgba, int scanlines,
+                    int aimX, int aimY)
 {
     GSGLOBAL *gs = _pGsGlobal;
     u64 *p;
@@ -735,6 +736,19 @@ void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
                                   10, 0x3f80000029000000ULL);
         }
         gs->PrimAlphaEnable = previous_alpha;
+    }
+
+    if (aimX >= 0 && aimX < 256 && aimY >= 0 && (Uint32)aimY < lines)
+    {
+        const int x = r.x + aimX * r.width / 256;
+        const int y = r.y + aimY * r.height / (int)lines;
+        const int left = x - 6 < r.x ? r.x : x - 6;
+        const int top = y - 6 < r.y ? r.y : y - 6;
+        const int right = x + 7 > r.x + r.width ? r.x + r.width : x + 7;
+        const int bottom = y + 7 > r.y + r.height ? r.y + r.height : y + 7;
+        const u64 color = 0x3f80000080ffffffULL;
+        gsKit_prim_sprite(gs, left, y, right, y + 1, 11, color);
+        gsKit_prim_sprite(gs, x, top, x + 1, bottom, 11, color);
     }
 }
 

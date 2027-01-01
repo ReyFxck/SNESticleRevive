@@ -498,10 +498,13 @@ void MainLoopRender()
         /* The carrier dimensions and visible rows belong to the game,
            not the UI. The backend computes an independent destination. */
         Uint32 shade = (Uint32)(fColor * 128.0f);
+        Uint16 aimX = 0, aimY = 0;
+        const bool showAim = !_bMenu && snesCarrier && _pSnes->GetMACSAim(&aimX, &aimY);
         GSK_DrawScreen(_OutTex.uVramAddr, _OutTex.uWidth, _OutTex.eFormat,
                        _OutTex.eFilter, firstLine, lines,
                        shade | (shade << 8) | (shade << 16) | (0x80u << 24),
-                       g_GskScanlines && !_bMenu);
+                       g_GskScanlines && !_bMenu,
+                       showAim ? aimX : -1, showAim ? aimY : -1);
 
         PolyBlend(TRUE);
     }

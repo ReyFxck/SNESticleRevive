@@ -644,7 +644,7 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
         }
     }
 	pSystem->Reset();
-    if(pSystem==_pSnes) _MainLoopSnesInputAutoSelect(_pSnesRom->GetRomTitle());
+    if(pSystem==_pSnes) _MainLoopSnesInputAutoSelect(_pSnesRom->GetRawRomTitle());
     if (pSystem == _pNes && !_pNes->IsRomReady())
     {
         _MainLoopSetLoadError("NES core could not reset this cartridge");

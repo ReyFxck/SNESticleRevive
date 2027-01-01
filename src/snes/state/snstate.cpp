@@ -135,6 +135,9 @@ void SnesSystem::SaveState(SnesStateT *pState)
         memcpy(pState->SRam+SNStateMSU1Offset,&msu,sizeof(msu));
     }
 
+    if (m_IO.HasAccessoryState() && m_uSramSize <= SNStateAccessoryOffset)
+        m_IO.SaveAccessoryState(pState->SRam + SNStateAccessoryOffset);
+
     // copy spc ram
     pState->SPC.bRomEnable = m_Spc.bRomEnable;
 
@@ -239,6 +242,8 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 		m_pRom && m_pRom->m_eVideoType == SNROM_VIDEO_PAL ? TRUE : FALSE);
 	m_DMAC.RestoreState(&pState->DMAC);
 	m_IO.RestoreState(&pState->IO);
+	if (m_IO.HasAccessoryState() && m_uSramSize <= SNStateAccessoryOffset)
+		m_IO.RestoreAccessoryState(pState->SRam + SNStateAccessoryOffset);
 	/* The legacy state payload does not contain the DSP write queue,
 	   echo history or noise generator.  Reset those transient pieces
 	   before applying the serialized registers/channels so a load does
@@ -279,7 +284,13 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
            m_bSPC7110 ? SNES_SRAMSIZE-4096 :
            m_ST011.Ready() ? SNST011::RamBytes :
            m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam);
-    memcpy(m_SRam,pState->SRam,m_MSU1.Enabled() && restoredRamBytes>SNStateMSU1Offset?SNStateMSU1Offset:restoredRamBytes);
+    size_t copyRamBytes = restoredRamBytes;
+    if (m_MSU1.Enabled() && copyRamBytes > SNStateMSU1Offset)
+        copyRamBytes = SNStateMSU1Offset;
+    if (m_IO.HasAccessoryState() && m_uSramSize <= SNStateAccessoryOffset &&
+        copyRamBytes > SNStateAccessoryOffset)
+        copyRamBytes = SNStateAccessoryOffset;
+    memcpy(m_SRam, pState->SRam, copyRamBytes);
 	if (m_bSA1)
 	{
 		m_SA1.SetMemory(m_pRom ? m_pRom->GetData() : NULL,
@@ -357,6 +368,24 @@ void SnesIO::RestoreState(struct SNStateIOT *pState)
 	m_uMouseSensitivity = 0;
 	m_uJustifierActive = 0;
 	m_uPeripheralPad = 0;
+	m_Accessory = {};
+}
+
+void SnesIO::SaveAccessoryState(Uint8 *pStorage) const
+{
+	static_assert(sizeof(AccessoryState) + 4 <= SNStateAccessoryBytes, "accessory state fits");
+	memcpy(pStorage, "ACC1", 4);
+	memcpy(pStorage + 4, &m_Accessory, sizeof(m_Accessory));
+}
+
+void SnesIO::RestoreAccessoryState(const Uint8 *pStorage)
+{
+	if (memcmp(pStorage, "ACC1", 4))
+		return;
+	AccessoryState state;
+	memcpy(&state, pStorage + 4, sizeof(state));
+	if (state.barcodeBit <= 80 && state.piano.Validate())
+		m_Accessory = state;
 }
 
 void SNSpcIO::SaveState(struct SNStateSPCIOT *pState)

@@ -1386,7 +1386,7 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read4000(SNCpuT *pCpu, Uint32 uAddr)
     // 40XX
     case 0x4016:	// serial joystick port
         SNCPUConsumeCycles(&pSnes->m_Cpu, 2);       //access from 4000>41FF is 1.78mhz
-        return pIO->ReadSerial0();
+        return pIO->ReadSerial0(pIO->IsMiracleMode() ? pSnes->GetSCPUMasterClock() : 0);
     case 0x4017:
         SNCPUConsumeCycles(&pSnes->m_Cpu, 2);       //access from 4000>41FF is 1.78mhz
         return pIO->ReadSerial1();
@@ -1544,7 +1544,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		{
         case 0x4016:	// reset serial joystick port?
             SNCPUConsumeCycles(&pSnes->m_Cpu, 2);       //access from 4000>41FF is 1.78mhz
-            pIO->WriteSerial(uData);
+            pIO->WriteSerial(uData, pIO->IsMiracleMode() ? pSnes->GetSCPUMasterClock() : 0);
             break;
 
         case 0x4200:	// nmitimen
@@ -4674,8 +4674,7 @@ void SnesSystem::ExecuteTimedSlice(
 			   records the aimed dot/line; timing of the transition is what games
 			   use to synchronize the gun with the raster. */
 			if(m_IO.m_Regs.wrio&0x80)
-                m_PPU.LatchCounters(m_uLightGunLatchX +
-                    SNES_SUPERSCOPE_SENSOR_OFFSET_DOTS, m_uLightGunLatchY);
+                m_PPU.LatchCounters(m_uLightGunLatchX, m_uLightGunLatchY);
 			m_bLightGunLatchPending = FALSE;
 			if (nCycles == 0) return;
 		}
@@ -5038,12 +5037,16 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 		    uGunX < 256u &&
 		    uGunY < m_PPU.GetFrameVisibleLines())
 		{
-			m_uLightGunLatchX = uGunX;
-			m_uLightGunLatchY = uGunY;
-			m_uLightGunLatchLine = uGunY;
-			m_nLightGunLatchCycle =
-				(Int32)SNES_SUPERSCOPE_LATCH_CYCLES(uGunX);
-			m_bLightGunLatchPending = TRUE;
+			const bool macs = m_IO.IsMACSMode();
+			const Uint16 latchY = uGunY + (macs ? 41 : 0);
+			if (latchY < m_PPU.GetFrameVisibleLines() + (macs ? 1u : 0u))
+			{
+				m_uLightGunLatchX = uGunX + (macs ? 76 : SNES_SUPERSCOPE_SENSOR_OFFSET_DOTS);
+				m_uLightGunLatchY = latchY;
+				m_uLightGunLatchLine = latchY;
+				m_nLightGunLatchCycle = m_uLightGunLatchX * 4;
+				m_bLightGunLatchPending = TRUE;
+			}
 		}
 	}
 
@@ -5127,27 +5130,57 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	Uint32 _tMix = ProfCtrGetCycle();
 #endif
 	SNTARGET_BEGIN(_targetMix);
-	if(m_MSU1.Enabled()){
-        class MSUMix : public CMixBuffer {
-            CMixBuffer *out;SNMSU1 &chip;Uint32 rate=32000;
-        public:
-            MSUMix(CMixBuffer *o,SNMSU1 &c):out(o),chip(c){}
-            void GetFormat(Uint32 *r,Uint32 *b,Uint32 *c) override {out->GetFormat(r,b,c);rate=*r;}
-            Int32 GetOutputSamples() override{return out->GetOutputSamples();}
-            void OutputSamplesStereo(Int16 *l,Int16 *r,Int32 n) override{
-                chip.Mix(l,r,n,rate);out->OutputSamplesStereo(l,r,n);
-            }
-            void OutputSamplesMono(Int16 *l,Int32 n) override{
-                chip.Mix(l,nullptr,n,rate);out->OutputSamplesMono(l,n);
-            }
-        };
-        if(pSound){MSUMix mixed(pSound,m_MSU1);m_SpcDspMixer.Mix(&mixed);}
-        else {
-            const unsigned hz=bPALFrame?50:60;
-            const unsigned phase=m_uFrame%hz;
-            m_MSU1.Mix(nullptr,nullptr,(phase+1)*32000/hz-phase*32000/hz,32000);
-        }
-    }else m_SpcDspMixer.Mix(pSound);
+	if (m_MSU1.Enabled() || m_IO.IsMiracleMode())
+	{
+		class ExpansionMix : public CMixBuffer
+		{
+			CMixBuffer &out;
+			SNMSU1 &msu;
+			SnesIO &io;
+			Uint32 rate = 32000;
+
+			void MixExtras(Int16 *left, Int16 *right, Int32 samples)
+			{
+				if (msu.Enabled()) msu.Mix(left, right, samples, rate);
+				if (io.IsMiracleMode()) io.MixMiracle(left, right, samples, rate);
+			}
+
+		public:
+			ExpansionMix(CMixBuffer &output, SNMSU1 &msu1, SnesIO &ports)
+				: out(output), msu(msu1), io(ports) {}
+			void GetFormat(Uint32 *r, Uint32 *b, Uint32 *c) override
+			{
+				out.GetFormat(r, b, c);
+				rate = *r;
+			}
+			Int32 GetOutputSamples() override { return out.GetOutputSamples(); }
+			void OutputSamplesStereo(Int16 *left, Int16 *right, Int32 samples) override
+			{
+				MixExtras(left, right, samples);
+				out.OutputSamplesStereo(left, right, samples);
+			}
+			void OutputSamplesMono(Int16 *left, Int32 samples) override
+			{
+				MixExtras(left, nullptr, samples);
+				out.OutputSamplesMono(left, samples);
+			}
+		};
+		if (pSound)
+		{
+			ExpansionMix mixed(*pSound, m_MSU1, m_IO);
+			m_SpcDspMixer.Mix(&mixed);
+		}
+		else
+		{
+			const unsigned hz = bPALFrame ? 50 : 60;
+			const unsigned phase = m_uFrame % hz;
+			const unsigned samples = (phase + 1) * 32000 / hz - phase * 32000 / hz;
+			if (m_MSU1.Enabled()) m_MSU1.Mix(nullptr, nullptr, samples, 32000);
+			if (m_IO.IsMiracleMode()) m_IO.MixMiracle(nullptr, nullptr, samples, 32000);
+		}
+	}
+	else
+		m_SpcDspMixer.Mix(pSound);
 	SNTARGET_END(Mix, _targetMix);
 #if SNDBG_LOG
 	g_TmgCycMix += ProfCtrGetCycle() - _tMix;

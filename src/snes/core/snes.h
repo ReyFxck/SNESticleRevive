@@ -55,6 +55,10 @@ public:
     SNCpuT *GetCpu() {return &m_Cpu;}
     SNSpcT *GetSpc() {return &m_Spc;}
     SnesPPU *GetPPU() {return &m_PPU;}
+    Bool GetMACSAim(Uint16 *x, Uint16 *y) const
+    {
+        return m_IO.IsMACSMode() && m_IO.GetLightGunPosition(x, y);
+    }
 
     Uint32	GetFrame() {return m_uFrame;}
     Uint8	*GetSRAM() {return m_SRam;}

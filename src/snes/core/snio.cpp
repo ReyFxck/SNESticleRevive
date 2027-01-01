@@ -163,6 +163,14 @@ Bool SnesIO::GetJustifierPosition(Uint16 *pX, Uint16 *pY) const
 
 Bool SnesIO::GetLightGunPosition(Uint16 *pX, Uint16 *pY) const
 {
+	if (IsMACSMode())
+	{
+		if (m_Input.uPad[3] & EMUSYS_SNES_MACS_OFFSCREEN)
+			return FALSE;
+		if (pX) *pX = m_Input.uPad[2] & 0xff;
+		if (pY) *pY = m_Input.uPad[2] >> 8;
+		return TRUE;
+	}
 	if (GetSuperScopePosition(pX, pY))
 		return TRUE;
 	return GetJustifierPosition(pX, pY);
@@ -187,10 +195,55 @@ void SnesIO::ShiftSerialPad(Uint32 uPad)
 	}
 }
 
-Uint8 SnesIO::ReadSerial0()
+/* The BBII interface presents E.00, a status nibble, then thirteen BCD
+   digits. Polling its ID alone must not consume a submitted scan. */
+Uint8 SnesIO::ReadBarcodeSerial()
+{
+	const unsigned bit = m_Accessory.barcodeBit;
+	if (m_Regs.joydata & 1)
+		return 0;
+
+	if (bit >= 80)
+		return 1;
+	++m_Accessory.barcodeBit;
+	if (bit < 24)
+		return (0x000e00u >> (23 - bit)) & 1u;
+	if (bit < 28)
+		return bit == 24 && m_Accessory.barcodeReading;
+	if (!m_Accessory.barcodeReading)
+		return 0;
+
+	const unsigned digitBit = bit - 28;
+	const Uint8 value = (m_Accessory.barcodeDigits[digitBit / 4] >> (3 - digitBit % 4)) & 1;
+	if (bit == 79)
+	{
+		m_Accessory.barcodePending = false;
+		m_Accessory.barcodeReading = false;
+	}
+	return value;
+}
+
+void SnesIO::QueueBarcode()
+{
+	Uint64 value = m_Input.uPad[1] | ((Uint64)m_Input.uPad[2] << 16) |
+	               ((Uint64)(m_Input.uPad[3] & 0x0fff) << 32);
+	if (value >= 10000000000000ULL)
+		return;
+	for (int i = 12; i >= 0; --i)
+	{
+		m_Accessory.barcodeDigits[i] = value % 10u;
+		value /= 10u;
+	}
+	m_Accessory.barcodePending = true;
+	m_Accessory.barcodeReading = false;
+}
+
+Uint8 SnesIO::ReadSerial0(Uint32 uClock)
 {
 	Uint32 uData;
 
+	if (IsMiracleMode())
+		return m_Accessory.piano.ReadBit((m_Regs.joydata & 1) != 0, uClock);
 	if (IsMouseMode())
         return ReadMouseSerial();
     if(IsNTTMode()){
@@ -216,6 +269,17 @@ Uint8 SnesIO::ReadSerial1()
 {
 	Uint32 uData;
 
+	if (IsPachinkoMode())
+	{
+		const Uint8 bit = m_Accessory.pachinkoSerial >> 31;
+		if (!(m_Regs.joydata & 1))
+			m_Accessory.pachinkoSerial = (m_Accessory.pachinkoSerial << 1) | 1u;
+		return bit | 0x1c;
+	}
+	if (IsMACSMode())
+		return 0x1c | ((m_Input.uPad[3] & EMUSYS_SNES_MACS_TRIGGER) != 0);
+	if (IsBarcodeMode())
+		return 0x1c | ReadBarcodeSerial();
 	if (IsMouse2Mode())
 		return (Uint8)(ReadMouseSerial() | 0x1C);
 	if (IsJustifierMode())
@@ -226,7 +290,7 @@ Uint8 SnesIO::ReadSerial1()
 	// Special peripherals and multitap cannot coexist on real hardware.
 	// Mouse mode therefore keeps port 2 as a direct standard controller even
 	// though uPad[2]/uPad[3] carry the mouse payload.
-	if (IsMouseMode() || IsNTTMode())
+	if (IsMouseMode() || IsNTTMode() || IsMiracleMode())
 	{
 		uData = ReadSerialPad(1);
 		if (!(m_Regs.joydata & 1))
@@ -292,10 +356,12 @@ Uint8 SnesIO::ReadSerial1()
 	return uData | 0x1C;
 }
 
-void SnesIO::WriteSerial(Uint8 uData)
+void SnesIO::WriteSerial(Uint8 uData, Uint32 uClock)
 {
 	Uint8 uOldStrobe = m_Regs.joydata & 1;
 	Uint8 uNewStrobe = uData & 1;
+	if (IsMiracleMode())
+		m_Accessory.piano.WriteStrobe(uNewStrobe != 0, uOldStrobe != 0, uClock);
 
 	// strobe?
 	if (uNewStrobe && !uOldStrobe)
@@ -322,6 +388,18 @@ void SnesIO::WriteSerial(Uint8 uData)
             m_uMouseSerial=(Uint32((m_Input.uPad[0]&0xfff0u)|4u)<<16)|(m_Input.uPad[2]&0xfffdu);
 		if (IsSuperScopeMode())
 			LatchScopeSerial();
+		if (IsPachinkoMode())
+		{
+			const Uint16 dial = m_Input.uPad[2];
+			m_Accessory.pachinkoSerial = 0x000e7700u | (~dial & 0x7fu);
+			if (dial & 0x80)
+				m_Accessory.pachinkoSerial |= 0x00800000u;
+		}
+		if (IsBarcodeMode())
+		{
+			m_Accessory.barcodeBit = 0;
+			m_Accessory.barcodeReading = m_Accessory.barcodePending;
+		}
 	}
 
 	/* Justifier resets its 32-bit stream on either strobe edge and toggles
@@ -346,7 +424,8 @@ void SnesIO::UpdateJoyPads()
 	WriteSerial(1);
 	WriteSerial(0);
 
-	if (IsMouseMode() || IsMouse2Mode() || IsNTTMode() || IsSuperScopeMode() || IsJustifierMode())
+	if (IsMouseMode() || IsMouse2Mode() || IsNTTMode() || IsSuperScopeMode() ||
+	    IsJustifierMode() || IsMACSMode() || HasAccessoryState())
 	{
 		m_Regs.joy1.w = 0;
 		m_Regs.joy2.w = 0;
@@ -451,7 +530,7 @@ void SnesIO::ProcessAutoJoypad(Uint32 uMasterClock)
 
 	if (m_bAutoReadDisabled)
 	{
-		if ((Uint32)(uMasterClock - m_uAutoReadClockStart) >= 256u)
+		if (!IsMiracleMode() && (Uint32)(uMasterClock - m_uAutoReadClockStart) >= 256u)
 			WriteSerial(0);
 		return;
 	}
@@ -465,7 +544,7 @@ void SnesIO::ProcessAutoJoypad(Uint32 uMasterClock)
 		switch (iStep)
 		{
 		case 0:
-			WriteSerial((m_Regs.nmitimen & 0x01) ? 1 : 0);
+			WriteSerial((m_Regs.nmitimen & 0x01) ? 1 : 0, uClock);
 			break;
 
 		case 1:
@@ -485,7 +564,7 @@ void SnesIO::ProcessAutoJoypad(Uint32 uMasterClock)
 			break;
 
 		case 2:
-			WriteSerial(0);
+			WriteSerial(0, uClock);
 			break;
 
 		default:
@@ -498,7 +577,7 @@ void SnesIO::ProcessAutoJoypad(Uint32 uMasterClock)
 				/* The serial helpers advance the controller shift registers at
 				   the read phase; the next 128-clock phase commits those bits to
 				   $4218-$421F. */
-				m_uAutoReadPort1Value = ReadSerial0();
+				m_uAutoReadPort1Value = ReadSerial0(uClock);
 				m_uAutoReadPort2Value = ReadSerial1();
 			}
 			else
@@ -519,7 +598,7 @@ void SnesIO::ProcessAutoJoypad(Uint32 uMasterClock)
 		{
 			m_bAutoReadDisabled = TRUE;
 			m_bAutoReadActive = FALSE;
-			WriteSerial(0);
+			WriteSerial(0, uClock);
 			return;
 		}
 	}
@@ -529,7 +608,7 @@ void SnesIO::ProcessAutoJoypad(Uint32 uMasterClock)
 	{
 		m_bAutoReadDisabled = TRUE;
 		m_bAutoReadActive = FALSE;
-		WriteSerial(0);
+		WriteSerial(0, uMasterClock);
 	}
 }
 
@@ -545,7 +624,7 @@ void SnesIO::PrepareAutoJoypadEnableChange(Uint32 uMasterClock, Bool bEnable)
 	if ((Int32)(uMasterClock - m_uAutoReadClockStart) >= 0 &&
 		(Uint32)(uMasterClock - m_uAutoReadClockStart) < 256u)
 	{
-		WriteSerial(bEnable ? 1 : 0);
+		WriteSerial(bEnable ? 1 : 0, uMasterClock);
 	}
 }
 
@@ -663,9 +742,24 @@ void SnesIO::WriteALU(SNCpuT *pCpu, Uint32 uAddr, Uint8 uData)
 
 void SnesIO::LatchInput(Emu::SysInputT  *pInput)
 {
+	const Uint16 previousMode = m_Input.uPad[4];
+	const Uint16 nextMode = pInput ? pInput->uPad[4] : EMUSYS_DEVICE_DISCONNECTED;
+	if (previousMode != nextMode &&
+	    ((previousMode >= EMUSYS_SNES_SPECIAL_PACHINKO && previousMode <= EMUSYS_SNES_SPECIAL_BARCODE) ||
+	     (nextMode >= EMUSYS_SNES_SPECIAL_PACHINKO && nextMode <= EMUSYS_SNES_SPECIAL_BARCODE)))
+		m_Accessory = {};
+
 	if (pInput)
 	{
 		m_Input = *pInput;
+		if (IsBarcodeMode() && (m_Input.uPad[3] & EMUSYS_SNES_BARCODE_SCAN))
+			QueueBarcode();
+		if (IsMiracleMode())
+		{
+			const unsigned bank = (m_Input.uPad[2] >> 12) & 7;
+			const Uint8 base = (Uint8)(36 + 12 * (bank > 4 ? 4 : bank));
+			m_Accessory.piano.SetKeys(m_Input.uPad[2] & 0xfff, base, m_Input.uPad[3] & 1);
+		}
         if(IsSuperScopeMode())
             m_uPeripheralPad &= Uint8(0x80|(m_Input.uPad[3]&0x1f));
         else m_uPeripheralPad=0;

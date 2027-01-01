@@ -134,7 +134,8 @@ void GSK_ResetFrame(int opaqueScreen);
 /* Final game/background texture: explicit fixed-point UV and independent
    game geometry. Default 480i duplicates each source row exactly twice. */
 void GSK_DrawScreen(Uint32 tbp, Uint32 width, Uint32 psm, int linear,
-                    Uint32 firstLine, Uint32 lines, Uint32 rgba, int scanlines);
+                    Uint32 firstLine, Uint32 lines, Uint32 rgba, int scanlines,
+                    int aimX, int aimY);
 
 /* Force a TEXFLUSH next time we draw a textured prim. Used by the
    SNES blender after it overwrites texture VRAM via raw DMA. */

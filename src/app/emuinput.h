@@ -16,13 +16,22 @@ namespace Emu {
 
 /* Keep SysInputT binary-compatible with existing movies/save states.
    Standard SNES pads never use the low four bits, so uPad[4] values 1/2 are
-   reserved as a special-peripheral tag. uPad[2]/uPad[3] carry the payload. */
+   reserved as a special-peripheral tag. The remaining words carry the device-specific payload. */
 #define EMUSYS_SNES_SPECIAL_MOUSE       0x0001
 #define EMUSYS_SNES_SPECIAL_SUPERSCOPE  0x0002
 #define EMUSYS_SNES_SPECIAL_JUSTIFIER   0x0003
 #define EMUSYS_SNES_SPECIAL_JUSTIFIERS  0x0004
 #define EMUSYS_SNES_SPECIAL_NTT         0x0005 // uPad[2] carries keypad bits 16-31
 #define EMUSYS_SNES_SPECIAL_MOUSE2      0x0006 // mouse on port 2, pad stays on port 1
+
+#define EMUSYS_SNES_SPECIAL_PACHINKO   0x0007 // uPad[2]: dial, then Stop in bit 7
+#define EMUSYS_SNES_SPECIAL_MIRACLE    0x0008 // uPad[2]: keys + octave, uPad[3]: sustain
+#define EMUSYS_SNES_SPECIAL_MACS       0x0009 // uPad[2]: XY, uPad[3]: trigger/offscreen
+#define EMUSYS_SNES_SPECIAL_BARCODE    0x000A // uPad[1..3]: 13-digit value plus scan flag
+
+#define EMUSYS_SNES_MACS_TRIGGER       0x0001
+#define EMUSYS_SNES_MACS_OFFSCREEN     0x0002
+#define EMUSYS_SNES_BARCODE_SCAN       0x8000 // flag in uPad[3]
 
 #define EMUSYS_SNES_MOUSE_LEFT          0x0001
 #define EMUSYS_SNES_MOUSE_RIGHT         0x0002

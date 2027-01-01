@@ -22,10 +22,16 @@ enum MainLoopSnesPeripheralModeE
 	MAINLOOP_SNES_INPUT_NTT,
     MAINLOOP_SNES_INPUT_TWINTAP,
     MAINLOOP_SNES_INPUT_MOUSE2,
+    MAINLOOP_SNES_INPUT_PACHINKO,
+    MAINLOOP_SNES_INPUT_MIRACLE,
+    MAINLOOP_SNES_INPUT_MACS,
+    MAINLOOP_SNES_INPUT_BARCODE,
     MAINLOOP_SNES_INPUT_NUM
 };
 
 void _MainLoopSnesInputCycleMode();
+MainLoopSnesPeripheralModeE _MainLoopSnesInputMode();
+void _MainLoopSnesQueueBarcode(const char *digits);
 void _MainLoopSnesInputAutoSelect(const char *title);
 const char *_MainLoopSnesInputModeName();
 void _MainLoopSnesInputApply(Emu::SysInputT *pInput);

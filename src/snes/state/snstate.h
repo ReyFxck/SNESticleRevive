@@ -103,6 +103,10 @@ static constexpr size_t SNStateGSUOffset = SNES_SRAMSIZE - SNGSU::StateBytes;
 static constexpr size_t SNStateCX4Offset = SNES_SRAMSIZE - SNCX4::StateBytes;
 
 static constexpr size_t SNStateMSU1Offset = SNES_SRAMSIZE - 65536;
+// Optional controller state in unused snapshot SRAM, below the chip slots.
+static constexpr size_t SNStateAccessoryBytes = 1024;
+static constexpr size_t SNStateAccessoryOffset = SNStateMSU1Offset - SNStateAccessoryBytes;
+
 static_assert(sizeof(SNMSU1::State) <= SNStateGSUOffset-SNStateMSU1Offset, "independent MSU1 and GSU state slots");
 
 static_assert(sizeof(SNMSU1::State) <= SNStateCX4Offset-SNStateMSU1Offset, "independent MSU1 and CX4 state slots");

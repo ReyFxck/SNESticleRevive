@@ -15,6 +15,8 @@ enum MainLoopMemCardFormatActionE
 	MAINLOOP_MEMCARDFORMAT_BROWSE
 };
 
+void _MainLoopSnesInputEntryRefresh();
+Bool _MainLoopBarcodeEditorInput(Uint32 trigger);
 int _MainLoopMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2);
 int _MainLoopStateMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2);
 int _MainLoopStateBrowserEvent(Uint32 Type, Uint32 Parm1, void *Parm2);

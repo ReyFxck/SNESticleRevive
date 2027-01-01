@@ -158,6 +158,10 @@ public:
 	virtual Char   *GetRomRegionName(Uint32 uRegion);
 	virtual Uint32 	GetRomRegionSize(Uint32 uRegion);
 	virtual Char   *GetRomTitle();
+	const char *GetRawRomTitle() const
+	{
+		return m_pCartInfo ? (const char *)m_pCartInfo->Title : nullptr;
+	}
 	virtual Char   *GetMapperName();
 };
 

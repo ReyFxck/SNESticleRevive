@@ -6,11 +6,11 @@
 #define SNPERIPHERAL_H
 #include <string.h>
 namespace SNPeripheral {
-enum Mode { Pad, Mouse, Scope, Justifier, NTT, TwinTap };
+enum Mode { Pad, Mouse, Scope, Justifier, NTT, TwinTap, Pachinko, Miracle, MACS, Barcode };
 inline Mode Detect(const char *title) {
     if(!title)return Pad;
     char t[64]={};unsigned j=0;
-    for(unsigned i=0;title[i]&&j<sizeof(t)-1;++i) {
+    for(unsigned i=0;i<21&&title[i];++i) {
         unsigned char c=title[i];
         if(c>='a'&&c<='z')c-=32;
         if(c==' '||c=='\''||c=='-'||c=='.'||c=='!')continue;
@@ -24,6 +24,14 @@ inline Mode Detect(const char *title) {
        !strncmp(t,"MARIOANDWARIO",13))return Mouse;
     if(!strcmp(t,"NTTJRAPAT"))return NTT;
     if(!strcmp(t,"QUIZOHSUPER"))return TwinTap;
+    if(!strncmp(t,"MAC:BASICRIFLE",14)||!strncmp(t,"MAC:MOVINGTARGET",16))
+        return MACS;
+    if(!strcmp(t,"MIRACLE"))return Miracle;
+    const char pachinko[]="\xcb\xaf\xbb\xc2\xca\xdf\xc1\xdd";
+    if(!strncmp(t,pachinko,8)||!strncmp(t,"HISSATSUPACHINKO",16)||
+       !strncmp(t,"GANSOPACHINKO",13))return Pachinko;
+    if(!strncmp(t,"BARCODEBATTLER",14)||!strncmp(t,"CONVENIWARS",11))
+        return Barcode;
     return Pad;
 }
 }

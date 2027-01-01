@@ -24,7 +24,11 @@ static inline Bool NetPlayIsSnesSpecial(Uint16 uTag)
            uTag == EMUSYS_SNES_SPECIAL_SUPERSCOPE ||
            uTag == EMUSYS_SNES_SPECIAL_JUSTIFIER ||
            uTag == EMUSYS_SNES_SPECIAL_JUSTIFIERS ||
-           uTag == EMUSYS_SNES_SPECIAL_NTT;
+           uTag == EMUSYS_SNES_SPECIAL_NTT ||
+           uTag == EMUSYS_SNES_SPECIAL_PACHINKO ||
+           uTag == EMUSYS_SNES_SPECIAL_MIRACLE ||
+           uTag == EMUSYS_SNES_SPECIAL_MACS ||
+           uTag == EMUSYS_SNES_SPECIAL_BARCODE;
 }
 
 static inline void NetPlayMergeInputs(Emu::SysInputT *pOut,

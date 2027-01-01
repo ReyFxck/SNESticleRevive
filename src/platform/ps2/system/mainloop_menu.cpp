@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <libpad.h>
 
 #include "types.h"
 #include "mainloop_install.h"
@@ -28,7 +29,7 @@ extern "C" int list_title_db(char *pPath);
 
 static char _MainLoopSnesInputEntry[64] = "SNES Input: Standard Pad";
 
-static void _MainLoopSnesInputEntryRefresh()
+void _MainLoopSnesInputEntryRefresh()
 {
 	snprintf(
 		_MainLoopSnesInputEntry,
@@ -48,6 +49,94 @@ static void _MainLoopSnesRomFormatEntryRefresh()
 		"SNES ROM Format: %s",
 		SnesRom::GetForceType2() ? "Type-2" : "Auto"
 	);
+}
+
+static CMenuScreen *s_barcodeScreen = NULL;
+static unsigned s_barcodeCursor = 0;
+static unsigned s_barcodeLength = 13;
+static char s_barcodeDigits[14] = "0000000000000";
+
+static void ShowBarcodeEditor()
+{
+        char line[64];
+        snprintf(line, sizeof(line), "%.*s[%c]%.*s", (int)s_barcodeCursor, s_barcodeDigits,
+                 s_barcodeDigits[s_barcodeCursor], (int)(s_barcodeLength - s_barcodeCursor - 1),
+                 s_barcodeDigits + s_barcodeCursor + 1);
+        s_barcodeScreen->SetTitle("Scan Barcode");
+        s_barcodeScreen->SetText(0, line);
+        s_barcodeScreen->SetText(1, "D-pad: choose digit / change value");
+        s_barcodeScreen->SetText(2, "Sq: length | Start: scan | O: cancel");
+}
+
+Bool _MainLoopBarcodeEditorInput(Uint32 trigger)
+{
+        if (!s_barcodeScreen || _MainLoop_pScreen != s_barcodeScreen)
+                return FALSE;
+
+        if (trigger & (PAD_CIRCLE | PAD_TRIANGLE | PAD_START))
+        {
+                _MainLoopSetScreen((CScreen *)_MainLoop_pMenuScreen);
+                if (trigger & PAD_START)
+                {
+                        char digits[14];
+                        memcpy(digits, s_barcodeDigits, s_barcodeLength);
+                        digits[s_barcodeLength] = 0;
+                        _MainLoopSnesQueueBarcode(digits);
+                        _MainLoopInputSuppressUntilRelease();
+                        _MenuEnable(FALSE);
+                        MainLoopStatusPrintf(90, "Barcode queued: %s", digits);
+                }
+                return TRUE;
+        }
+
+        if (trigger & PAD_SQUARE)
+        {
+                s_barcodeLength = s_barcodeLength == 13 ? 8 : s_barcodeLength == 8 ? 12 : 13;
+                if (s_barcodeCursor >= s_barcodeLength) s_barcodeCursor = s_barcodeLength - 1;
+        }
+        if ((trigger & PAD_LEFT) && s_barcodeCursor)
+                --s_barcodeCursor;
+        if ((trigger & PAD_RIGHT) && s_barcodeCursor + 1 < s_barcodeLength)
+                ++s_barcodeCursor;
+        if (trigger & PAD_UP)
+                s_barcodeDigits[s_barcodeCursor] = s_barcodeDigits[s_barcodeCursor] == '9'
+                        ? '0' : s_barcodeDigits[s_barcodeCursor] + 1;
+        if (trigger & PAD_DOWN)
+                s_barcodeDigits[s_barcodeCursor] = s_barcodeDigits[s_barcodeCursor] == '0'
+                        ? '9' : s_barcodeDigits[s_barcodeCursor] - 1;
+        if (trigger)
+                ShowBarcodeEditor();
+        return TRUE;
+}
+
+static void ShowSnesInputHelp()
+{
+        const char *line1 = "Aim: stick/D-pad | Mouse: stick + X/O";
+        const char *line2 = "Scope: X/Sq/R1/Tri/L1 | Gun: X+Start";
+        switch (_MainLoopSnesInputMode())
+        {
+        case MAINLOOP_SNES_INPUT_PACHINKO:
+                line1 = "Right stick up/down: dial";
+                line2 = "R3: stop";
+                break;
+        case MAINLOOP_SNES_INPUT_MIRACLE:
+                line1 = "D-pad/Sq/X/Tri: keys | L3: sharps";
+                line2 = "L1/R1: octave | O: sustain | R3: pad";
+                break;
+        case MAINLOOP_SNES_INPUT_MACS:
+                line1 = "Stick/D-pad: aim | X: trigger";
+                line2 = "L1: offscreen | R3: pad";
+                break;
+        case MAINLOOP_SNES_INPUT_BARCODE:
+                line1 = "Open Scan Barcode to enter a code";
+                line2 = "Port 1 stays connected as a pad";
+                break;
+        default:
+                break;
+        }
+        _MainLoop_pMenuScreen->SetText(0, _MainLoopSnesInputModeName());
+        _MainLoop_pMenuScreen->SetText(1, line1);
+        _MainLoop_pMenuScreen->SetText(2, line2);
 }
 
 int _MainLoopMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
@@ -119,18 +208,7 @@ int _MainLoopMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
                                         case 11:
                                                 _MainLoopSnesInputCycleMode();
                                                 _MainLoopSnesInputEntryRefresh();
-                                                _MainLoop_pMenuScreen->SetText(
-                                                        0,
-                                                        _MainLoopSnesInputModeName()
-                                                );
-                                                _MainLoop_pMenuScreen->SetText(
-                                                        1,
-                                                        "Aim: stick/D-pad | Mouse: stick + X/O"
-                                                );
-                                                _MainLoop_pMenuScreen->SetText(
-                                                        2,
-                                                        "Scope: X/Sq/R1/Tri/L1 | Gun: X+Start"
-                                                );
+                                                ShowSnesInputHelp();
                                                 return 1;
                                         case 12:
                                                 SnesRom::SetForceType2(
@@ -151,6 +229,20 @@ int _MainLoopMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
                                                         2,
                                                         "Use Type-2 only for odd legacy dumps"
                                                 );
+                                                return 1;
+                                        case 13:
+                                                if (_pSystem != _pSnes || !_pSnes ||
+                                                    _MainLoopSnesInputMode() != MAINLOOP_SNES_INPUT_BARCODE)
+                                                {
+                                                        _MainLoop_pMenuScreen->SetText(0, "Select Barcode Battler II in SNES Input");
+                                                        _MainLoop_pMenuScreen->SetText(1, "");
+                                                        _MainLoop_pMenuScreen->SetText(2, "");
+                                                        return 1;
+                                                }
+                                                if (!s_barcodeScreen)
+                                                        s_barcodeScreen = new CMenuScreen();
+                                                ShowBarcodeEditor();
+                                                _MainLoopSetScreen(s_barcodeScreen);
                                                 return 1;
                                         default:
                                                 return 0;
@@ -1018,6 +1110,7 @@ const char *_MainLoopMenuEntries[]=
         (char *)"Power Off PS2",
         _MainLoopSnesInputEntry,
         _MainLoopSnesRomFormatEntry,
+        "Scan Barcode",
         NULL
 };
 

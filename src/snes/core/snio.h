@@ -11,6 +11,7 @@
 #include "snesreg.h"
 #include "snspctimer.h"
 #include "sncpu.h"
+#include "snmiracle.h"
 
 #define SNESIO_JOY_R		0x0010
 #define SNESIO_JOY_L		0x0020
@@ -87,7 +88,22 @@ class SnesIO
 	Uint8			m_uJustifierActive;
 	Uint8			m_uPeripheralPad;
 
-	Bool			IsMouseMode() const;
+	struct AccessoryState
+	{
+		Uint32 pachinkoSerial;
+		Uint8 barcodeDigits[13];
+		Uint8 barcodeBit;
+		bool barcodePending;
+		bool barcodeReading;
+		SNMiracle piano;
+	};
+	AccessoryState m_Accessory;
+
+	Bool IsPachinkoMode() const { return m_Input.uPad[4] == EMUSYS_SNES_SPECIAL_PACHINKO; }
+	Bool IsBarcodeMode() const { return m_Input.uPad[4] == EMUSYS_SNES_SPECIAL_BARCODE; }
+	Uint8 ReadBarcodeSerial();
+	void QueueBarcode();
+	Bool IsMouseMode() const;
     Bool IsMouse2Mode() const {return m_Input.uPad[4]==EMUSYS_SNES_SPECIAL_MOUSE2;}
     Bool IsNTTMode() const {return m_Input.uPad[4]==EMUSYS_SNES_SPECIAL_NTT;}
 	Bool			IsSuperScopeMode() const;
@@ -111,8 +127,8 @@ public:
 	void	RestoreState(struct SNStateIOT *pState);
 
 	void	LatchInput(Emu::SysInputT *pInput);
-	void	WriteSerial(Uint8 uData);
-	Uint8	ReadSerial0();
+	void	WriteSerial(Uint8 uData, Uint32 uClock = 0);
+	Uint8	ReadSerial0(Uint32 uClock = 0);
 	Uint8	ReadSerial1();
 	void	UpdateJoyPads();
 
@@ -123,6 +139,15 @@ public:
 	Bool	IsAutoJoypadSettled() const { return m_bAutoReadDisabled && !m_bAutoReadActive; }
 	Bool	GetSuperScopePosition(Uint16 *pX, Uint16 *pY) const;
 	Bool	GetJustifierPosition(Uint16 *pX, Uint16 *pY) const;
+	Bool IsMiracleMode() const { return m_Input.uPad[4] == EMUSYS_SNES_SPECIAL_MIRACLE; }
+	Bool IsMACSMode() const { return m_Input.uPad[4] == EMUSYS_SNES_SPECIAL_MACS; }
+	Bool HasAccessoryState() const { return IsPachinkoMode() || IsBarcodeMode() || IsMiracleMode(); }
+	void SaveAccessoryState(Uint8 *pStorage) const;
+	void RestoreAccessoryState(const Uint8 *pStorage);
+	void MixMiracle(Int16 *pLeft, Int16 *pRight, Int32 nSamples, Uint32 uRate)
+	{
+		m_Accessory.piano.Mix(pLeft, pRight, nSamples, uRate);
+	}
 	Bool	GetLightGunPosition(Uint16 *pX, Uint16 *pY) const;
 
 	Uint8	ReadALU(SNCpuT *pCpu, Uint32 uAddr);

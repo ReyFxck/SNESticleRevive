@@ -180,8 +180,16 @@ frames later and reports completion without the old fixed one-second pause.
 SNES Mouse supports either port. In port 2 mode a connected second PS2 pad
 controls the mouse while the first pad remains a standard SNES controller.
 With one PS2 pad it controls the mouse alone. Motion uses the left stick
-and Cross/Circle are mouse buttons. Existing peripheral modes are unchanged;
-port 2 requires manual selection. Both netplay peers should use the updated build.
+and Cross/Circle are mouse buttons. Select port 2 manually.
+
+| Controller | DualShock controls |
+| --- | --- |
+| Sunsoft Pachinko | Right stick up/down adjusts the dial. Press R3 to stop. With two PS2 pads, use the second pad for the dial. |
+| Miracle Piano | Left, Up, Right, Down, Square, Cross and Triangle play C through B. Hold L3 for sharps. L1/R1 change octaves and Circle sustains. Hold R3 to use the normal SNES pad with one PS2 pad, or use a second pad for the menus. Audio uses a basic built-in synth. |
+| M.A.C.S. | Aim with the left stick or D-pad, press Cross for the trigger and hold L1 to move offscreen. Use pad 2 for aiming when connected, or hold R3 for the standard SNES pad with one controller. |
+| Barcode Battler II | Choose **Scan Barcode** in **System / Tools**. Use the D-pad to edit, Square to select 8, 12 or 13 digits, and Start to scan and resume. Shorter codes are sent as 13 digits with leading zeroes. |
+
+Both netplay peers should use the updated build.
 
 </details>
 

@@ -729,6 +729,7 @@ SRCS := \
 	src/snes/core/snsrtc.cpp \
 	src/snes/core/snesreg.cpp \
 	src/snes/core/snio.cpp \
+	src/snes/core/snmiracle.cpp \
 	src/snes/core/snmask128.cpp \
 	src/snes/core/snmemmap.cpp \
 	src/snes/ppu/snppubg.cpp \
