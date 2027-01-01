@@ -37,6 +37,7 @@
 #include "i18n.h"
 #include "embedded_irx.h"   /* HddMapPath (hdd0:/PART -> pfs0:) */
 #include "sndbglog.h"
+#include "audio_log.h"
 
 extern "C" {
 #include "gskit_backend.h"
@@ -241,6 +242,9 @@ void _MainLoopUnloadRom()
     _bStateSaved = FALSE;
     _pSystem = NULL;
     _RomPath[0] = 0;
+#if SNDBG_LOG
+    DLogSetRomInfo(NULL, NULL, NULL, 0, 0);
+#endif
     MainLoopStateOnRomChanged();
 
 	_fbTexture[0]->Clear();
@@ -678,10 +682,8 @@ Bool _MainLoopExecuteFile(const char *pFileName, Bool bLoadSRAM)
 		}
 
 #if SNDBG_LOG
-		DLog("[rom] file='%s' bytes=%d crc32=%08X title='%s' mapper='%s'",
-			_RomName, (int)nRomBytes, (unsigned)uRomCRC,
-			pRomTitle ? pRomTitle : "<none>",
-			pRomMapper ? pRomMapper : "<none>");
+		DLogSetRomInfo(_RomName, pRomTitle, pRomMapper,
+		               (unsigned)nRomBytes, (unsigned)uRomCRC);
 #endif
 
 		// print info about rom regions

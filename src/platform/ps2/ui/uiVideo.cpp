@@ -1007,7 +1007,7 @@ void CVideoScreen::Input(Uint32 buttons, Uint32 trigger)
                 else
                     MainLoopModalPrintf(60 * 4,
                                         "Diagnostic close failed (%d)\n%s",
-                                        result, logPath[0] ? logPath : "emulog.txt");
+                                        result, logPath[0] ? logPath : "(capture path unavailable)");
             }
 #elif SNES_TARGET_PROFILE
             MainLoopFPSSetMode(MainLoopFPSGetMode() == MAINLOOP_FPS_PROFILER ? MAINLOOP_FPS_OFF : MAINLOOP_FPS_PROFILER);

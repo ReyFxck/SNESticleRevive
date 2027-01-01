@@ -659,7 +659,7 @@ other HostFS entries the browser probes actual file I/O first and only treats
 the entry as a directory when a real directory open succeeds. With
 `SNES_DIAGNOSTICS=1`, `[hostfs]` open/scan summaries are written through
 `DLog()`; level 2 adds per-entry `[hostfs-entry]` decisions to the emulator
-TXT log / `emulog.txt`.
+TXT log / `emulog-device.txt`.
 
 SMB remains a separate read-only network source. SNESticle embeds PS2SDK's
 `smbman` and exposes one configured share as `smb:`. Network modules, DHCP

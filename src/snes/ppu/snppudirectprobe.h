@@ -1039,6 +1039,73 @@ struct SnesPPUProbePaletteTables
     }
 };
 
+/* With backdrop-only unhalved addition and an unclipped main screen,
+   every enabled lane has the same main operand (CGRAM[0]). Reuse its
+   saturated sum with each possible subscreen entry across scanlines. */
+template<bool Carrier16>
+struct SnesPPUProbeBackdropLut
+{
+    Uint32 direct[256];
+    Uint32 added[256];
+    Uint32 fixed = 0;
+    bool ready = false;
+
+    void Invalidate() { ready = false; }
+
+    void PaletteEntry(const SnesPPUProbePaletteTables &palette, unsigned index)
+    {
+        if (index == 0)
+            Invalidate();
+        else if (ready)
+            Set(palette, index);
+    }
+
+    void Compose(Uint32 *out, const Uint8 *main, const Uint8 *sub,
+        const Uint8 *subMask, const SnesPPUProbePaletteTables &palette,
+        Uint32 fixedColor)
+    {
+        if (!ready)
+        {
+            fixed = fixedColor;
+            for (unsigned index = 0; index < 256; ++index)
+                Set(palette, index);
+            ready = true;
+        }
+        else if (fixed != fixedColor)
+        {
+            fixed = fixedColor;
+            Set(palette, 0);
+        }
+
+        for (unsigned x = 0; x < 256; x += 8)
+        {
+            const unsigned mask = subMask[x >> 3];
+            if (mask == 0 || mask == 255)
+            {
+                const Uint8 *indices = (mask ? sub : main) + x;
+                const Uint32 *table = mask ? added : direct;
+                if (SnesPPUProbeFlat8(indices))
+                    SnesPPUProbeFill8(out + x, table[indices[0]]);
+                else
+                    SnesPPUProbeLookup8(out + x, indices, table);
+                continue;
+            }
+            for (unsigned dot = 0; dot < 8; ++dot)
+                out[x + dot] = (mask & (1u << dot)) ?
+                    added[sub[x + dot]] : direct[main[x + dot]];
+        }
+    }
+
+private:
+    void Set(const SnesPPUProbePaletteTables &palette, unsigned index)
+    {
+        direct[index] = palette.lut[index] | (Carrier16 ? 0x80008000u : 0x80000000u);
+        const Uint32 operand = index ? palette.packed[index] : SnesPPUProbePack(fixed);
+        added[index] = SnesPPUProbeFinishPacked<true, Carrier16>(
+            SnesPPUProbePackedMath<false>(palette.packed[0], operand, false), 128);
+    }
+};
+
 template<bool Subtract, bool FullIntensity, bool Carrier16, bool Bound = false>
 static inline Uint32 SnesPPUProbeFixedPixel(SnesPPUProbeFixedCache *cache,
     unsigned index, const Uint32 *packed, Uint32 fixedColor, bool half,

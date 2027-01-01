@@ -253,7 +253,7 @@ void SNPPUBlendC::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint3
 
 void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
 	Uint32 uFixedColor16, SNMaskT *pColorMask, Bool bAddSub,
-	Uint32 uIntensity, Bool bFixedSub)
+	Uint32 uIntensity, Bool bFixedSub, Bool /* bBackdropAdd */)
 {
     (void)bFixedSub;
     Uint32 uSaveColor;

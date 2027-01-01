@@ -6,17 +6,18 @@ visible but disabled and does not allocate the staging buffer.
 
 ## Destination policy
 
-There is exactly one possible destination: `emulog.txt` in the directory that
-launched the current ELF.
+Capture goes to the directory that launched the current ELF. Storage
+device boots use `emulog-device.txt` and HostFS boots use `emulog-hostfs.txt`.
+The PCSX2 lab still saves emulator output as `emulog.txt` on the host.
 
 Examples:
 
 - `mass0:/APPS/SNESticle/SNESticle-diag2.elf`
-  -> `mass0:/APPS/SNESticle/emulog.txt`
+  -> `mass0:/APPS/SNESticle/emulog-device.txt`
 - `mmce0:/APPS/SNESticle/SNESticle-diag2.elf`
-  -> `mmce0:/APPS/SNESticle/emulog.txt`
+  -> `mmce0:/APPS/SNESticle/emulog-device.txt`
 - `host:SNESticle-diag2.elf`
-  -> `host:emulog.txt` when HostFS is writable.
+  -> `host:emulog-hostfs.txt` when HostFS is writable.
 
 The logger never scans for another storage device and never falls back to a
 different path. `mc:/`, `mc0:/`, `mc1:/`, `cdfs:/`, `cdrom*:` and BIOS ROM
@@ -86,10 +87,10 @@ leaving gameplay on a normal menu return.
 1. Build/use an ELF with `SNES_DIAGNOSTICS=1` or `SNES_DIAGNOSTICS=2`.
 2. Open **Settings -> Performance -> Diagnostic File Logging**.
 3. Change **Off** to **On**.
-4. The UI shows the exact path that will receive `emulog.txt`.
+4. The UI shows the exact capture path.
 5. Play/reproduce the problem.
 6. Return to the option and change it back to **Off**.
-7. Copy `emulog.txt` from the same directory as the ELF.
+7. Copy the named capture file from the same directory as the ELF.
 
 EE-SIO diagnostics remain unchanged when capture is Off or the file
 destination is HostFS. With a physical file destination, turn capture
@@ -101,7 +102,9 @@ A [snes-log-identity] line is written with the file header,
 even before the first gameplay window. It includes version, full source
 commit, CI variant/run/attempt, diagnostic level, target, boot namespace,
 BIOS ROMVER version (not a unique console ID), and read-only EE PRId.
-The packed download's SHA-256 is separately recorded in the release.
+The header also includes the title, size and CRC32 of the ROM currently
+loaded, even when logging starts during gameplay. The packed download's
+SHA-256 is separately recorded in the release.
 
 A one-time four-trial isolated cache-line probe runs when starting capture
 in the menu. It compares an uncached view before/after a cached store and

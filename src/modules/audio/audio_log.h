@@ -20,6 +20,10 @@ void DLog(const char *fmt, ...);
  */
 void DLogCaptureSetBootPath(const char *bootPath, const char *bootDir);
 
+/* Diagnostic builds retain the loaded ROM record for late-started captures. */
+void DLogSetRomInfo(const char *file, const char *title, const char *mapper,
+                   unsigned int bytes, unsigned int crc);
+
 /* Runtime file logging exists only in diagnostic builds. A destination is
  * accepted only when it is the ELF directory and is not mc:/cdfs:/rom:.
  * There is deliberately no device/path fallback.
@@ -33,7 +37,7 @@ unsigned int DLogCaptureBytes(void);
 unsigned int DLogCaptureDroppedBytes(void);
 unsigned int DLogCaptureFlushCount(void);
 
-/* Start creates <ELF-dir>/emulog.txt and commits its header. Pump performs
+/* Start writes the capture header beside the ELF. Pump performs
  * at most one block write; physical storage requires menuActive and closes
  * each write including a short tail. Stop drains and writes the footer.
  */

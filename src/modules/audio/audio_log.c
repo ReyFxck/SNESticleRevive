@@ -63,7 +63,38 @@ static unsigned long _capture_physical_size = 0;
 static FILE         *_capture_fp = NULL;
 static char          _capture_boot_path[256] = "";
 static char          _capture_boot_dir[256] = "";
-static char          _capture_log_path[320] = "host:emulog.txt";
+static char          _capture_log_path[320] = "host:emulog-hostfs.txt";
+static char          _capture_rom_record[320];
+
+static void _DLogCopyRomField(char *out, size_t capacity, const char *value)
+{
+    size_t i = 0;
+    for (; i + 1 < capacity && value[i]; ++i)
+    {
+        const unsigned char c = value[i];
+        out[i] = (c < 0x20 || c == 0x7f || c == 0x27) ? '_' : c;
+    }
+    out[i] = 0;
+}
+
+void DLogSetRomInfo(const char *file, const char *title, const char *mapper,
+                    unsigned int bytes, unsigned int crc)
+{
+    if (!file)
+    {
+        _capture_rom_record[0] = 0;
+        return;
+    }
+
+    char safeFile[120], safeTitle[64], safeMapper[40];
+    _DLogCopyRomField(safeFile, sizeof(safeFile), file);
+    _DLogCopyRomField(safeTitle, sizeof(safeTitle), title ? title : "<none>");
+    _DLogCopyRomField(safeMapper, sizeof(safeMapper), mapper ? mapper : "<none>");
+    snprintf(_capture_rom_record, sizeof(_capture_rom_record),
+             "[rom] file='%s' bytes=%u crc32=%08X title='%s' mapper='%s'",
+             safeFile, bytes, crc, safeTitle, safeMapper);
+    DLog("%s", _capture_rom_record);
+}
 
 static int _DLogStartsWith(const char *p, const char *prefix)
 {
@@ -104,18 +135,19 @@ static int _DLogBuildLogPath(void)
         return 0;
 
     n = snprintf(_capture_log_path, sizeof(_capture_log_path),
-                 "%s%semulog.txt",
+                 "%s%semulog-%s.txt",
                  _capture_boot_dir,
                  (_capture_boot_dir[len - 1] == ':' ||
                   _capture_boot_dir[len - 1] == '/' ||
-                  _capture_boot_dir[len - 1] == '\\') ? "" : "/");
+                  _capture_boot_dir[len - 1] == '\\') ? "" : "/",
+                 _DLogStartsWith(_capture_boot_dir, "host:") ? "hostfs" : "device");
     return n > 0 && n < (int)sizeof(_capture_log_path);
 }
 
 /* Bring up only the filesystem class named by argv[0]. This never chooses a
    different output path. For mass: both configured BDM providers may be made
    resident because USB and MX4SIO share the massN: namespace; the exact
-   argv[0] path is verified below before emulog.txt is created. */
+   argv[0] path is verified below before the capture file is created. */
 static void _DLogPrepareOriginDevice(void)
 {
     if (_DLogStartsWith(_capture_boot_dir, "mass"))
@@ -513,7 +545,7 @@ int DLogCaptureStart(void)
         return -3; /* exact launching ELF is not reachable */
 
     /* Never create directories and never try another device. The requested
-       file is exactly <ELF directory>/emulog.txt. */
+       file is in exactly the ELF directory. */
     _capture_menu_only = !_DLogStartsWith(_capture_boot_dir, "host:");
     _capture_size = 0;
     _capture_dropped = 0;
@@ -538,7 +570,7 @@ int DLogCaptureStart(void)
     /* Publish the header before returning success. On real storage the
        close, not the libc flush alone, makes the TXT length visible. */
     int failed = setvbuf(fp, NULL, _IONBF, 0) != 0;
-    int headerBytes = 0, identityBytes = 0;
+    int headerBytes = 0, identityBytes = 0, romBytes = 0;
     if (!failed)
     {
         headerBytes = fprintf(fp,
@@ -549,7 +581,10 @@ int DLogCaptureStart(void)
                     _capture_log_path);
         if (headerBytes > 0)
             identityBytes = _DLogWriteIdentity(fp);
-        failed = headerBytes <= 0 || identityBytes <= 0 || fflush(fp) != 0;
+        if (identityBytes > 0)
+            romBytes = fprintf(fp, "%s\n", _capture_rom_record[0] ?
+                               _capture_rom_record : "[snes-log-rom] state=idle");
+        failed = headerBytes <= 0 || identityBytes <= 0 || romBytes <= 0 || fflush(fp) != 0;
     }
     if (_capture_menu_only || failed)
     {
@@ -561,7 +596,7 @@ int DLogCaptureStart(void)
     if (_capture_menu_only && !failed)
     {
         struct stat st;
-        _capture_physical_size = (unsigned long)(headerBytes + identityBytes);
+        _capture_physical_size = (unsigned long)(headerBytes + identityBytes + romBytes);
         if (stat(_capture_log_path, &st) != 0 ||
             st.st_size != (off_t)_capture_physical_size)
             failed = 1;

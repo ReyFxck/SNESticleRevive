@@ -39,6 +39,7 @@ class SNPPUBlendGS : public ISNPPUBlend
     SnesPPUProbeFixedCache m_ProbeFixedCache;
     SnesPPUProbePairCache m_ProbePairCache;
     SnesPPUProbeDimLut m_DimLut;
+    SnesPPUProbeBackdropLut<SNES_CARRIER_NATIVE_HIRES> m_BackdropLut;
     void FlushRawLines();
     Uint32 *BeginRawLine(Int32 iLine);
     void EndRawLine();
@@ -49,7 +50,7 @@ public:
     virtual void Begin(class CRenderSurface *pTarget);
     virtual void Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
         Uint32 uFixedColor32, SNMaskT *pColorMask, Bool bAddSub,
-        Uint32 uIntensity, Bool bFixedSub=FALSE);
+        Uint32 uIntensity, Bool bFixedSub=FALSE, Bool bBackdropAdd=FALSE);
     virtual void ExecHires512(const Uint16 *pLine512, Int32 iLine);
     virtual void ExecHiresCached(const Uint32 *pRow, Int32 iLine);
     virtual Bool ExecHiresIndexed(const Uint8 *pMain, const Uint8 *pSub,

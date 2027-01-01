@@ -172,7 +172,10 @@ void SNPPUBlendGS::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint
             unsigned i = (uAddr & ~0x18u) | ((uAddr & 0x10u) >> 1) | ((uAddr & 8u) << 1);
             ProbeTables().Set(i, uData, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache);
             m_DimLut.Set(i, ProbeTables().packed[i]);
+            m_BackdropLut.PaletteEntry(ProbeTables(), i);
         }
+        else
+            m_BackdropLut.Invalidate();
 	}
 }
 
@@ -185,6 +188,7 @@ void SNPPUBlendGS::UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 
 
 	m_bProbeLutReady = FALSE;
     m_DimLut.Reset();
+    m_BackdropLut.Invalidate();
     m_ProbePairCache.Invalidate();
 	pPal->Color32[0] = SNPPUColorConvert15to32(pCGRam[0]);
 	for (iEntry=1; iEntry < 256; iEntry++)
@@ -430,7 +434,7 @@ SNPPUBlendGS::SNPPUBlendGS(Uint32 uOutAddr)
 
 void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
     Uint32 uFixedColor32, SNMaskT *pColorMask, Bool bAddSub,
-    Uint32 uIntensity, Bool bFixedSub)
+    Uint32 uIntensity, Bool bFixedSub, Bool bBackdropAdd)
 {
     if (!m_pTarget || iLine < 0 || iLine >= 256) return;
     const Bool bApplyIntensity = uIntensity < 15;
@@ -452,6 +456,7 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
     if (tables.RepairBackdrop(backdrop, SNES_CARRIER_NATIVE_HIRES, m_ProbeFixedCache))
     {
         m_DimLut.Set(0, tables.packed[0]);
+        m_BackdropLut.Invalidate();
         m_ProbePairCache.Invalidate();
 #if SNDBG_LOG
         ++_SNPPUGSDiag.BackdropLutRepairs;
@@ -462,6 +467,9 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
     const Uint32 *directLut = bDirectMain ? (bApplyIntensity ? dimLut : tables.lut) : NULL;
     if (directLut)
         SnesPPUProbeFastDirect(pStage, pInfo->uMain8, directLut);
+    else if (bBackdropAdd)
+        m_BackdropLut.Compose(pStage, pInfo->uMain8, pInfo->uSub8,
+            pColorMask[1].uMask8, tables, SNPPUColorConvert15to32(uFixedColor32));
     else
         SnesPPUProbeComposeFast<SNES_CARRIER_NATIVE_HIRES,true>(
             pStage, pInfo->uMain8, pInfo->uSub8, tables.lut,

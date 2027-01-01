@@ -44,7 +44,7 @@ public:
     virtual void Begin(class CRenderSurface *pTarget)=0;
     virtual void Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
         Uint32 uFixedColor32, SNMaskT *pColorMask, Bool bAddSub,
-        Uint32 uIntensity, Bool bFixedSub=FALSE)=0;
+        Uint32 uIntensity, Bool bFixedSub=FALSE, Bool bBackdropAdd=FALSE)=0;
     /* PS2 native-hires fast path. The default keeps non-PS2 backends source
        compatible; only the GS backend consumes the 512-pixel BGR555 line. */
     virtual void ExecHires512(const Uint16 *pLine512, Int32 iLine)
