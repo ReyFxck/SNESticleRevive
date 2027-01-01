@@ -86,6 +86,10 @@ void _MainLoopSnesInputAutoSelect(const char *title)
         case SNPeripheral::Barcode:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_BARCODE;break;
         default:_MainLoop_eSnesInputMode=MAINLOOP_SNES_INPUT_STANDARD;break;
     }
+    // A held launch button must not become a MIDI note ahead of the
+    // teaching software's initial keyboard detection.
+    if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MIRACLE)
+        _MainLoopInputSuppressUntilRelease();
     _MainLoopSnesInputEntryRefresh();
 }
 void _MainLoopSnesInputCycleMode()
@@ -93,6 +97,8 @@ void _MainLoopSnesInputCycleMode()
     ResetSpecialInput();
 	_MainLoop_eSnesInputMode = (MainLoopSnesPeripheralModeE)
 		(((Int32)_MainLoop_eSnesInputMode + 1) % MAINLOOP_SNES_INPUT_NUM);
+	if (_MainLoop_eSnesInputMode == MAINLOOP_SNES_INPUT_MIRACLE)
+		_MainLoopInputSuppressUntilRelease();
 }
 
 const char *_MainLoopSnesInputModeName()
