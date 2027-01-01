@@ -19,6 +19,11 @@ struct SNPPUBlendInfoT
 	Uint8	    uMain8[256] _ALIGN(64);
 	Uint8	    uSub8[256] _ALIGN(16);
 	Uint8	    uAttrib8[256] _ALIGN(64);
+
+    // A single background can feed backdrop math before subscreen composition.
+    const Uint8 *pBackdropSub;
+    const Uint8 *pBackdropOpacity;
+    Bool bBackdropAdd;
 };
 #else
 struct SNPPUBlendInfoT

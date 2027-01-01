@@ -465,11 +465,14 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
     const Uint32 *dimLut = bApplyIntensity ?
         m_DimLut.TryGet(tables.packed, uIntensity, SNES_CARRIER_NATIVE_HIRES) : NULL;
     const Uint32 *directLut = bDirectMain ? (bApplyIntensity ? dimLut : tables.lut) : NULL;
+    const Uint8 *subRow = bBackdropAdd && pInfo->pBackdropSub ?
+        pInfo->pBackdropSub : pInfo->uSub8;
+    const Uint8 *subOpacity = bBackdropAdd ? pInfo->pBackdropOpacity : NULL;
     if (directLut)
         SnesPPUProbeFastDirect(pStage, pInfo->uMain8, directLut);
     else if (bBackdropAdd)
-        m_BackdropLut.Compose(pStage, pInfo->uMain8, pInfo->uSub8,
-            pColorMask[1].uMask8, tables, SNPPUColorConvert15to32(uFixedColor32));
+        m_BackdropLut.Compose(pStage, pInfo->uMain8, subRow,
+            pColorMask[1].uMask8, tables, SNPPUColorConvert15to32(uFixedColor32), subOpacity);
     else
         SnesPPUProbeComposeFast<SNES_CARRIER_NATIVE_HIRES,true>(
             pStage, pInfo->uMain8, pInfo->uSub8, tables.lut,
@@ -504,7 +507,8 @@ void SNPPUBlendGS::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine,
             const bool mainOn = !pColorMask || (pColorMask[0].uMask8[group] & bit);
             const bool subOn = pColorMask && (pColorMask[1].uMask8[group] & bit);
             const bool half = pColorMask && (pColorMask[2].uMask8[group] & bit);
-            const unsigned si = subOn && !bFixedSub ? pInfo->uSub8[x] : 0;
+            const unsigned si = subOn && !bFixedSub &&
+                (!subOpacity || (subOpacity[group] & bit)) ? subRow[x] : 0;
             const Uint32 rgb = SnesPPUProbePalette(pal,mi);
             const Uint32 operand = si ? SnesPPUProbePalette(pal,si) : fixed;
             const Uint32 expected = SnesPPUProbeCarrier(

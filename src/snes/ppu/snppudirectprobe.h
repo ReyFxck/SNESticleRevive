@@ -1062,7 +1062,7 @@ struct SnesPPUProbeBackdropLut
 
     void Compose(Uint32 *out, const Uint8 *main, const Uint8 *sub,
         const Uint8 *subMask, const SnesPPUProbePaletteTables &palette,
-        Uint32 fixedColor)
+        Uint32 fixedColor, const Uint8 *subOpacity = NULL)
     {
         if (!ready)
         {
@@ -1077,26 +1077,55 @@ struct SnesPPUProbeBackdropLut
             Set(palette, 0);
         }
 
-        for (unsigned x = 0; x < 256; x += 8)
-        {
-            const unsigned mask = subMask[x >> 3];
-            if (mask == 0 || mask == 255)
-            {
-                const Uint8 *indices = (mask ? sub : main) + x;
-                const Uint32 *table = mask ? added : direct;
-                if (SnesPPUProbeFlat8(indices))
-                    SnesPPUProbeFill8(out + x, table[indices[0]]);
-                else
-                    SnesPPUProbeLookup8(out + x, indices, table);
-                continue;
-            }
-            for (unsigned dot = 0; dot < 8; ++dot)
-                out[x + dot] = (mask & (1u << dot)) ?
-                    added[sub[x + dot]] : direct[main[x + dot]];
-        }
+        if (subOpacity)
+            ComposeRow<true>(out, main, sub, subMask, subOpacity);
+        else
+            ComposeRow<false>(out, main, sub, subMask, NULL);
     }
 
 private:
+    template<bool Borrowed>
+    void ComposeRow(Uint32 *out, const Uint8 *main, const Uint8 *sub,
+        const Uint8 *subMask, const Uint8 *subOpacity) const
+    {
+        // Borrowed rows can start in the middle of a decoded tile.
+        const bool subAligned = !Borrowed || ((unsigned long)sub & 7u) == 0;
+        for (unsigned x = 0; x < 256; x += 8)
+        {
+            const unsigned mask = subMask[x >> 3];
+            if (!mask)
+            {
+                if (SnesPPUProbeFlat8(main + x))
+                    SnesPPUProbeFill8(out + x, direct[main[x]]);
+                else
+                    SnesPPUProbeLookup8(out + x, main + x, direct);
+                continue;
+            }
+
+            const unsigned opaque = Borrowed ? subOpacity[x >> 3] : 255u;
+            if (mask == 255 && opaque == 255)
+            {
+                if (subAligned && SnesPPUProbeFlat8(sub + x))
+                    SnesPPUProbeFill8(out + x, added[sub[x]]);
+                else
+                    SnesPPUProbeLookup8(out + x, sub + x, added);
+                continue;
+            }
+            if (mask == 255 && !opaque)
+            {
+                SnesPPUProbeFill8(out + x, added[0]);
+                continue;
+            }
+
+            for (unsigned dot = 0; dot < 8; ++dot)
+            {
+                const unsigned bit = 1u << dot;
+                out[x + dot] = (mask & bit) ?
+                    added[(opaque & bit) ? sub[x + dot] : 0] : direct[main[x + dot]];
+            }
+        }
+    }
+
     void Set(const SnesPPUProbePaletteTables &palette, unsigned index)
     {
         direct[index] = palette.lut[index] | (Carrier16 ? 0x80008000u : 0x80000000u);

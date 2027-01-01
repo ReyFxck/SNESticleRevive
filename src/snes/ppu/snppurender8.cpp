@@ -2539,22 +2539,22 @@ static void _ClearLinePlanar(SNMaskT *pPlanes, Int32 nPlanes)
 	}
 }
 
-#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && (((SNPPU_BG_CACHE_MODE0 || SNPPU_BG_CACHE_MODE3) && SNPPU_BG_CACHE_EARLY_MODE03) || (SNPPU_BG_CACHE_MODE1 && SNPPU_BG_CACHE_EARLY_MODE1)) && SNPPU_BG_CACHE_ROWMEMO
+#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && SNPPU_BG_CACHE_ROWMEMO && \
+    (SNPPU_BG_CACHE_MODE1 || ((SNPPU_BG_CACHE_MODE0 || SNPPU_BG_CACHE_MODE3) && SNPPU_BG_CACHE_EARLY_MODE03))
 /* On an exact dependency-memo + decoded-line hit the tile descriptors
    are not needed. This also covers fine-Y changes inside a resident tile
    row. Retain valid descriptors only when the coarse state is identical;
    otherwise a later miss must refetch every tile. */
 static __attribute__((noinline)) Bool _SnesPPUTryEarlyNormalLine(
     SnesRender8pInfoT *render, Uint32 bg, const SnesBGInfoT *info,
-    Int32 line, Uint32 config, Uint32 mode, const Uint8 **composePixels)
+    Uint32 state, Uint32 config, Uint32 mode, const Uint8 **composePixels)
 {
-    const Uint32 state = SnesPPUBGNormalFetchState(info, line);
-    const Uint32 oldState = render->uBGVramAddr[bg];
-    if (state == oldState) return FALSE;
-    const Bool sameDescriptors = ((state ^ oldState) & 0xffffu) == 0;
+    const Uint32 delta = state ^ render->uBGVramAddr[bg];
+    const Bool borrowed = (render->BGBorrowedMask & (1u << bg)) != 0;
+    if (!delta && !borrowed) return FALSE;
+    const Bool sameDescriptors = (delta & 0xffffu) == 0;
     // Fine-X-only changes reuse the same resident pixels, as FetchBG does.
-    const Bool copyPixels = (render->BGBorrowedMask & (1u << bg)) ||
-        !sameDescriptors || ((state ^ oldState) & (7u << 24));
+    const Bool copyPixels = borrowed || !sameDescriptors || (delta & (7u << 24));
     Uint32 generation;
 #if SNDBG_LOG
     const Uint32 start = ProfCtrGetCycle();
@@ -2661,20 +2661,41 @@ void SnesPPURender::FetchLineBackgrounds(Int32 iLine, SnesRender8pInfoT *pRender
 			}
 
             const Bool offsetActive = (uOffsetOR & (0x2000 << iBG)) != 0;
-#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && (((SNPPU_BG_CACHE_MODE0 || SNPPU_BG_CACHE_MODE3) && SNPPU_BG_CACHE_EARLY_MODE03) || (SNPPU_BG_CACHE_MODE1 && SNPPU_BG_CACHE_EARLY_MODE1)) && SNPPU_BG_CACHE_ROWMEMO
+#if SNPPU_BG_CACHE && SNPPURENDER_CHR64 && SNPPU_BG_CACHE_ROWMEMO && \
+    (SNPPU_BG_CACHE_MODE1 || ((SNPPU_BG_CACHE_MODE0 || SNPPU_BG_CACHE_MODE3) && SNPPU_BG_CACHE_EARLY_MODE03))
             if (
 #if defined(SNESTICLE_ROMLAB) && SNESTICLE_ROMLAB
                 g_RomLabEarlyBGCache &&
 #endif
                 ((uBGMode == 0 && SNPPU_BG_CACHE_MODE0 && SNPPU_BG_CACHE_EARLY_MODE03) ||
-                 (uBGMode == 1 && SNPPU_BG_CACHE_MODE1 && SNPPU_BG_CACHE_EARLY_MODE1) ||
+                 (uBGMode == 1 && SNPPU_BG_CACHE_MODE1) ||
                  (uBGMode == 3 && SNPPU_BG_CACHE_MODE3 && SNPPU_BG_CACHE_EARLY_MODE03)) &&
                 iLine >= 0 && !offsetActive && !BGInfo[iBG].uMosaic &&
-                BGInfo[iBG].uBitDepth &&
-                _SnesPPUTryEarlyNormalLine(pRenderInfo, iBG, &BGInfo[iBG], iLine, uBGDepConfig[iBG], uBGMode, composePixels))
+                BGInfo[iBG].uBitDepth)
             {
-                uBGFlags[iBG] = 0;
-                continue;
+                const Uint32 state = SnesPPUBGNormalFetchState(&BGInfo[iBG], iLine);
+                const Uint32 delta = state ^ pRenderInfo->uBGVramAddr[iBG];
+                const Bool sameDescriptors = (delta & 0xffffu) == 0;
+                // The ordinary Mode 1 path keeps every valid map descriptor.
+                // Crossing into a different tile row uses the normal fetch;
+                // skipping it speculatively can force another fetch on a later miss.
+                if ((sameDescriptors || uBGMode != 1 || SNPPU_BG_CACHE_EARLY_MODE1) &&
+                    _SnesPPUTryEarlyNormalLine(pRenderInfo, iBG, &BGInfo[iBG], state,
+                        uBGDepConfig[iBG], uBGMode, composePixels))
+                {
+                    uBGFlags[iBG] = 0;
+                    continue;
+                }
+                if (uBGMode == 1 && sameDescriptors)
+                {
+                    uBGFlags[iBG] = 0;
+                    if (delta & (7u << 16))
+                        uBGFlags[iBG] |= SNPPU_BGFLAGS_FETCHPAL;
+                    if ((delta & (7u << 24)) || (pRenderInfo->BGBorrowedMask & (1u << iBG)))
+                        uBGFlags[iBG] |= SNPPU_BGFLAGS_FETCHCHR | SNPPU_BGFLAGS_FETCHPAL;
+                    pRenderInfo->uBGVramAddr[iBG] = state;
+                    continue;
+                }
             }
 #endif
 #if SNPPU_BG_CACHE && SNPPU_BG_CACHE_OPT && SNPPURENDER_CHR64
@@ -3214,8 +3235,9 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	SNMaskT *pBGWindow = pRenderInfo->BGWindow;
     SNMaskT *pMainAddSubMask = &pRenderInfo->MainAddSubMask;
 	SNMaskT *pSubAddSubMask = &pRenderInfo->SubAddSubMask;
-    Uint8  *pMain8 = pRenderInfo->BlendInfo.uMain8;
-    Uint8  *pSub8 = pRenderInfo->BlendInfo.uSub8;
+    SNPPUBlendInfoT &blend = pRenderInfo->BlendInfo;
+    Uint8 *pMain8 = blend.uMain8;
+    Uint8 *pSub8 = blend.uSub8;
 
 	/* $2133.3 pseudo-hires displays alternating main/sub dots even when
 	   ordinary color math is disabled, so TS remains a real picture source. */
@@ -3223,6 +3245,13 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 		((pRegs->setini & SNESPPU_SETINI_PSEUDOHIR) != 0) &&
 		(uBGMode != 5 && uBGMode != 6);
 	const Bool bNativeHires = (uBGMode == 5 || uBGMode == 6);
+#if CODE_PLATFORM == CODE_PS2
+    blend.pBackdropSub = NULL;
+    blend.pBackdropOpacity = NULL;
+    blend.bBackdropAdd = uBGMode < 5 && !bPseudoHires &&
+        (pRegs->cgwsel & 0xc2) == 0x02 && pRegs->cgadsub == 0x20 &&
+        m_pPPU->GetIntensity() == 15;
+#endif
 	/* In modes 5/6 the sub screen is the even physical dot, not merely a
 	   color-math operand. Dropping TS here throws away half of the 512-dot
 	   picture and is exactly why hires text loses vertical strokes. */
@@ -3432,6 +3461,30 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	Uint32 _tBGSub = ProfCtrGetCycle();
 #endif
 	SNTARGET_BEGIN(_targetBGSub);
+#if CODE_PLATFORM == CODE_PS2
+    // A lone BG cannot overlap another subscreen source. Backdrop addition
+    // needs its indices and opacity, but never its priority or a second row.
+    if (blend.bBackdropAdd && ts && !(ts & (ts - 1)) && (ts & 0x0f))
+    {
+        const unsigned bg = (unsigned)__builtin_ctz((unsigned)ts);
+        if (BGInfo[bg].uBitDepth)
+        {
+            const SNMaskT &opaque = composePlanes[bg][SNPPU_BGPLANE_OPAQUE];
+            if (tsw & ts)
+                SNMaskANDN(pSubAddSubMask, &opaque, &pBGWindow[bg]);
+            else
+                SNMaskCopy(pSubAddSubMask, &opaque);
+            blend.pBackdropSub = composePixels[bg] + (BGInfo[bg].uScrollX & 7);
+            blend.pBackdropOpacity = pSubAddSubMask->uMask8;
+#if SNDBG_LOG
+            g_TmgCycBGSub += ProfCtrGetCycle() - _tBGSub;
+#endif
+            SNTARGET_END(BGDraw, _targetBGSub);
+            PROF_LEAVE("RenderBG");
+            return;
+        }
+    }
+#endif
 	if (pRegs->cgwsel & 0x02)
 	{
 		// coloradd/sub subscreen

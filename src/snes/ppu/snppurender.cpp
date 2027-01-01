@@ -760,13 +760,10 @@ static Bool bPrint = TRUE;
 		}
 		else
 		{
-			/* When CGADSUB selects only the backdrop, a set math bit
-			   always refers to CGRAM[0] on main. The color window may
-			   still disable individual additions on sub. */
-			const Bool bBackdropAdd = !bDirectMain && !bFixedSub && uBGMode < 5 &&
-			    !(pRegs->setini & SNESPPU_SETINI_PSEUDOHIR) &&
-			    (pRegs->cgwsel & 0xc2) == 0x02 &&
-			    pRegs->cgadsub == 0x20 && m_pPPU->GetIntensity() == 15;
+			Bool bBackdropAdd = FALSE;
+#if CODE_PLATFORM == CODE_PS2
+			bBackdropAdd = !bDirectMain && pBlendInfo->bBackdropAdd;
+#endif
 			m_pBlend->Exec(
 				pBlendInfo,
 				iLine,
