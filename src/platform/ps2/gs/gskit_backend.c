@@ -46,6 +46,9 @@ static GSGLOBAL *_pGsGlobal = NULL;
 static int       _gsk_initialised = 0;
 static int       _gsk_invalidate_pending = 0;
 static Uint32    _gsk_last_flip_vblank = 0;
+static u64       _gsk_last_flip_field = 0;
+static Uint32    _gsk_flip_edge_cycle = 0;
+static int       _gsk_flip_edge_known = 0;
 
 /* Output mode is independent of the game viewport settings. */
 int g_GskVideoMode  = GSK_VIDMODE_480I;
@@ -471,43 +474,80 @@ void GSK_SyncFlip(void)
     }
 
     GSGLOBAL *gs = _pGsGlobal;
-    const Uint32 vblank = (Uint32)TestVRstart();
-
-    /* gsKit normally discards a pending GS VSINT before waiting. If this
-       field is still in its early blank, use it instead of repeating the
-       previous field. Use the EE interrupt timestamp to reject stale
-       VSINTs, and keep this limited to the standard NTSC interlaced mode.
-       A 1 ms window from EE VBlank-S leaves about six NTSC scanlines
-       before nominal active scanout. Every swap consumes one field. */
-    int reuse = 0;
+    const u64 vsint = 1u << 3;
+    const u64 field = 1u << 13;
+    const Uint32 earlyBlank = PROFCTR_COUNT_HZ / 1000u;
+    // 480i NTSC uses 60000/1001 fields per second.
+    const Uint32 ntscField = (Uint32)((Uint64)PROFCTR_COUNT_HZ * 1001u / 60000u);
+    u64 csr;
     if (_gsk_gameplay_view && _gsk_active_mode == GSK_VIDMODE_480I &&
         gs->Mode == GS_MODE_NTSC && !gs->FirstFrame &&
-        gs->DoubleBuffering == GS_SETTING_ON &&
-        vblank && vblank != _gsk_last_flip_vblank && (*GS_CSR & 8))
+        gs->DoubleBuffering == GS_SETTING_ON)
     {
+        /* gsKit clears VSINT before it waits, even when a fresh edge
+           arrives between our probe and that clear. Own the flag from
+           the first read through the swap so an unobserved edge survives. */
+        const Uint32 vblank = (Uint32)TestVRstart();
+        csr = *GS_CSR;
         const Uint32 started = GetVRstartCycle();
         Uint32 now;
         __asm__ __volatile__("mfc0 %0, $9" : "=r"(now));
-        reuse = vblank == (Uint32)TestVRstart() &&
-                now - started <= PROFCTR_COUNT_HZ / 1000u;
-    }
-    if (reuse)
-    {
+        const int eeFresh = vblank && vblank != _gsk_last_flip_vblank &&
+            vblank == (Uint32)TestVRstart() &&
+            now - started <= earlyBlank;
+        const int nextField = (csr & field) != _gsk_last_flip_field;
+        const Uint32 fromEdge = now - _gsk_flip_edge_cycle;
+        // GS can expose the new field before the EE handler runs. Use the
+        // direct GS edge measured by the previous wait to bound its age.
+        const int gsFresh = _gsk_flip_edge_known && nextField &&
+            fromEdge >= ntscField - earlyBlank / 8u &&
+            fromEdge <= ntscField + earlyBlank;
+        const int fieldAdvanced = nextField || ((csr & vsint) &&
+            (!_gsk_flip_edge_known || fromEdge >= 2u * ntscField - earlyBlank / 8u));
+        int reuse = (eeFresh && fieldAdvanced) || gsFresh;
+        Uint32 edge = eeFresh ? started : _gsk_flip_edge_cycle + ntscField;
+        if (!reuse)
+        {
+            if (csr & vsint)
+            {
+                *GS_CSR = vsint;
+                // If the next field arrived during the acknowledgement,
+                // its GS parity and the EE timestamp still identify it.
+                csr = *GS_CSR;
+                const Uint32 fresh = (Uint32)TestVRstart();
+                const Uint32 freshStarted = GetVRstartCycle();
+                __asm__ __volatile__("mfc0 %0, $9" : "=r"(now));
+                reuse = fresh && fresh != vblank &&
+                    fresh == (Uint32)TestVRstart() &&
+                    now - freshStarted <= earlyBlank &&
+                    (csr & field) != _gsk_last_flip_field;
+                if (reuse) edge = freshStarted;
+            }
+            if (!reuse)
+            {
+                do { csr = *GS_CSR; } while (!(csr & vsint));
+                __asm__ __volatile__("mfc0 %0, $9" : "=r"(edge));
+            }
+        }
+        _gsk_flip_edge_cycle = edge;
+        _gsk_flip_edge_known = 1;
         gsKit_display_buffer(gs);
-        gsKit_vsync_nowait();
+        *GS_CSR = vsint;
         gs->ActiveBuffer ^= 1;
         gsKit_setactive(gs);
-        _gsk_last_flip_vblank = vblank;
 #if SNDBG_LOG
-        ++_rasterReusedVblank;
+        if (reuse) ++_rasterReusedVblank;
 #endif
     }
     else
     {
         gsKit_sync_flip(gs);
+        csr = *GS_CSR;
         gsKit_vsync_nowait();
-        _gsk_last_flip_vblank = (Uint32)TestVRstart();
+        _gsk_flip_edge_known = 0;
     }
+    _gsk_last_flip_vblank = (Uint32)TestVRstart();
+    _gsk_last_flip_field = csr & field;
 #if SNDBG_LOG
     if (_gsk_gameplay_view && _pGsGlobal->Interlace == GS_INTERLACED)
     {

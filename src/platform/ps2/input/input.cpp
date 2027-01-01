@@ -30,6 +30,7 @@ static char _Input_PadBuf[INPUT_MAXPADS][256]
    0x80808080 is centred. */
 static Uint32 _Input_PadData[INPUT_MAXPADS];
 static Uint32 _Input_PadAnalog[INPUT_MAXPADS];
+static Uint32 _Input_AnalogDirections[INPUT_MAXPADS];
 static int    _Input_bPadConnected[INPUT_MAXPADS];
 static Bool   _Input_bInitialized = FALSE;
 static Bool   _Input_bXPad = FALSE;
@@ -44,6 +45,7 @@ static Int32  _Input_nPads = 0;
    menus and feels comfortable on real DualShock pads, while still being
    loose enough that worn analog sticks register a deflection reliably. */
 #define INPUT_ANALOG_DEADZONE (0x30)
+#define INPUT_ANALOG_RELEASE  (0x24)
 
 static Uint8 _Input_PadPort[INPUT_MAXPADS][2] =
 {
@@ -279,31 +281,29 @@ Uint32 InputGetPadAnalog(Uint32 uPad)
 
 Uint32 InputGetPadDpadFromAnalog(Uint32 uPad)
 {
-    Uint32 packed;
-    int    ljoy_h;
-    int    ljoy_v;
-    Uint32 dpad = 0;
-
     if (!InputIsPadConnected(uPad))
         return 0;
 
-    packed = _Input_PadAnalog[uPad];
-    ljoy_h = (int)((packed >> 16) & 0xff);
-    ljoy_v = (int)((packed >> 24) & 0xff);
+    // A held D-pad direction owns its axis. The stick can still supply
+    // the perpendicular direction, without sending an impossible L+R or U+D.
+    const Uint32 digital = _Input_PadData[uPad];
+    Uint32 analog = _Input_AnalogDirections[uPad];
+    if (digital & (PAD_LEFT | PAD_RIGHT)) analog &= ~(PAD_LEFT | PAD_RIGHT);
+    if (digital & (PAD_UP | PAD_DOWN)) analog &= ~(PAD_UP | PAD_DOWN);
+    return analog;
+}
 
-    /* If the pad is reporting both axes exactly at centre, treat it as a
-       digital-only pad and skip the synthesis entirely. This avoids the
-       dead-zone test from accidentally emitting d-pad bits when the pad
-       has not negotiated DualShock mode. */
-    if (ljoy_h == INPUT_ANALOG_CENTER && ljoy_v == INPUT_ANALOG_CENTER)
-        return 0;
-
-    if (ljoy_h < (INPUT_ANALOG_CENTER - INPUT_ANALOG_DEADZONE)) dpad |= PAD_LEFT;
-    if (ljoy_h > (INPUT_ANALOG_CENTER + INPUT_ANALOG_DEADZONE)) dpad |= PAD_RIGHT;
-    if (ljoy_v < (INPUT_ANALOG_CENTER - INPUT_ANALOG_DEADZONE)) dpad |= PAD_UP;
-    if (ljoy_v > (INPUT_ANALOG_CENTER + INPUT_ANALOG_DEADZONE)) dpad |= PAD_DOWN;
-
-    return dpad;
+static Uint32 _Input_AnalogAxis(int position, Uint32 previous,
+                               Uint32 negative, Uint32 positive)
+{
+    const int delta = position - INPUT_ANALOG_CENTER;
+    const int negativeThreshold = (previous & negative) ?
+        INPUT_ANALOG_RELEASE : INPUT_ANALOG_DEADZONE;
+    const int positiveThreshold = (previous & positive) ?
+        INPUT_ANALOG_RELEASE : INPUT_ANALOG_DEADZONE;
+    if (delta < -negativeThreshold) return negative;
+    if (delta > positiveThreshold) return positive;
+    return 0;
 }
 
 void InputInit(Bool bXLib)
@@ -314,6 +314,7 @@ void InputInit(Bool bXLib)
     _Input_nPads = bXLib ? INPUT_MAXPADS : 2;
 
     memset(_Input_PadData, 0, sizeof(_Input_PadData));
+    memset(_Input_AnalogDirections, 0, sizeof(_Input_AnalogDirections));
     memset(_Input_bPadConnected, 0, sizeof(_Input_bPadConnected));
     memset(_Input_PadBuf, 0, sizeof(_Input_PadBuf));
     for (iPad = 0; iPad < INPUT_MAXPADS; iPad++)
@@ -347,6 +348,7 @@ void InputShutdown(void)
     }
 
     memset(_Input_PadData, 0, sizeof(_Input_PadData));
+    memset(_Input_AnalogDirections, 0, sizeof(_Input_AnalogDirections));
     memset(_Input_bPadConnected, 0, sizeof(_Input_bPadConnected));
     for (iPad = 0; iPad < INPUT_MAXPADS; iPad++)
     {
@@ -404,6 +406,7 @@ void InputPoll(void)
             _Input_bPadConnected[iPad] = 0;
             _Input_PadData[iPad] = 0;
             _Input_PadAnalog[iPad] = 0x80808080U;
+            _Input_AnalogDirections[iPad] = 0;
             continue;
         }
 
@@ -414,14 +417,9 @@ void InputPoll(void)
         else
             rd = padRead(_Input_PadPort[iPad][0], _Input_PadPort[iPad][1], &padStatus);
 
-        /* padRead returns 0 when the pad is connected but has no fresh
-           data this frame (still negotiating, transient bus glitch,
-           rumble busy, ...). Hold the previous frame's button state
-           and skip the redraw rather than zeroing it out, so a pad
-           that briefly drops out of STABLE does not lose a button
-           press that the game already observed. Same approach
-           picodrive uses. */
-        if (rd == 0)
+        /* An empty or truncated header cannot describe a button change.
+           Retain the last report across a temporary link or mode change. */
+        if (rd < 4)
         {
             _Input_bPadConnected[iPad] = 1;
             continue;
@@ -481,10 +479,8 @@ void InputPoll(void)
         uData = 0;
 #endif
 
-        /* Keep _Input_PadData strictly digital so SNES/NES emulation
-           never sees synthesised d-pad bits from the analog stick. The
-           analog deflection is exposed separately via
-           InputGetPadDpadFromAnalog so the menu/UI layer can opt in. */
+        /* Preserve the raw digital report for callers that only use physical
+           buttons. The analog directions are merged separately by axis. */
         _Input_PadData[iPad] = uData;
 
         /* Only trust the analog axes when the pad is actually in an
@@ -501,15 +497,23 @@ void InputPoll(void)
            synthesiser stays neutral. */
         if ((padStatus.mode >> 4) == 0x7)
         {
+            // A short analog report contains buttons but no complete
+            // stick sample. Keep the last sample until all axes arrive.
+            if (rd < 8) continue;
             _Input_PadAnalog[iPad] =
                   ((Uint32)padStatus.ljoy_v << 24)
                 | ((Uint32)padStatus.ljoy_h << 16)
                 | ((Uint32)padStatus.rjoy_v << 8)
                 | ((Uint32)padStatus.rjoy_h);
+            const Uint32 previous = _Input_AnalogDirections[iPad];
+            _Input_AnalogDirections[iPad] =
+                _Input_AnalogAxis(padStatus.ljoy_h, previous, PAD_LEFT, PAD_RIGHT) |
+                _Input_AnalogAxis(padStatus.ljoy_v, previous, PAD_UP, PAD_DOWN);
         }
         else
         {
             _Input_PadAnalog[iPad] = 0x80808080U; /* centred -> no phantom dpad */
+            _Input_AnalogDirections[iPad] = 0;
         }
     }
 }
