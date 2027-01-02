@@ -643,9 +643,9 @@ static inline void SA1PairedMark(Uint32 info, Uint32 *romEnd, Uint32 *iramEnd)
 #define SA1_TRACE_SLOTS 256u
 #define SA1_TRACE_STEPS 64u
 typedef struct {
-    Uint32 timing[4];
-    Uint32 phase[4];
-    Uint32 host[8];
+    Uint32 timing[3];
+    Uint32 phase;
+    Uint16 host[2];
 } SA1TraceKey;
 typedef struct {
     Uint16 clock;
@@ -655,14 +655,21 @@ typedef struct {
     Uint8 hi, si, tickRemainder;
 } SA1TraceStep;
 typedef struct {
-    SA1TraceKey key;
-    Uint32 hash;
     Uint16 steps, recordedSpan;
     Bool retained;
+    Uint16 lastSpan, lastPrefix;
     SA1TraceStep step[SA1_TRACE_STEPS];
     Uint32 events[SNCPU_SA1_BUS_EVENT_MAX];
 } SA1ScheduleTrace;
-static SA1ScheduleTrace *g_SA1ScheduleTrace;
+typedef struct {
+    SA1TraceKey key;
+    Uint32 hash;
+} SA1TraceTag;
+typedef struct {
+    SA1TraceTag tags[SA1_TRACE_SLOTS];
+    SA1ScheduleTrace traces[SA1_TRACE_SLOTS];
+} SA1TraceCache;
+static SA1TraceCache *g_SA1ScheduleTrace;
 static Bool g_SA1TraceUnavailable;
 static Uint32 g_SA1TraceHits, g_SA1TraceAttempts, g_SA1TraceBuilt, g_SA1TraceReads;
 
@@ -707,17 +714,28 @@ void SNCPUSA1TraceStats(Uint32 *attempts,Uint32 *hits,Uint32 *built,Uint32 *read
     g_SA1TraceAttempts=g_SA1TraceHits=g_SA1TraceBuilt=g_SA1TraceReads=0;
 }
 
-static inline Uint32 SA1TracePhase(const SA1PairedPhase *q)
+static inline Uint32 SA1TraceEdge(const SA1PairedPhase *branch)
 {
-    return (Uint32)q->ticks|((Uint32)q->next<<8);
+    /* Branches take two or three ticks and go to load 0, load 2,
+       or the exit (0xff). Load edges are fixed. */
+    return ((branch->next>>1)&3u)|((Uint32)(branch->ticks==3)<<2);
+}
+
+static inline Uint16 SA1TraceHostShape(const SNCPUSA1HostPollPair *pair)
+{
+    /* Admission verifies that the bus prefixes agree with these speeds.
+       Replay reads the current values and flags from the phase plan. */
+    return (Uint16)(pair->loadBytes|((Uint32)pair->dataBytes<<3)|
+        ((Uint32)(pair->fetchSpeed==6)<<5)|((Uint32)(pair->dataSpeed==6)<<6)|
+        ((Uint32)(pair->romPrefix!=0)<<7)|((Uint32)(pair->bitTest!=0)<<8));
 }
 static Uint32 SA1TraceHash(const SA1TraceKey *key)
 {
     Uint32 hash=0x9e3779b9u;
     /* Mix the timing first; nearby horizons should not share a slot. */
-    for (unsigned i=0;i<4;++i) hash=((hash<<5)|(hash>>27))^key->timing[i];
-    for (unsigned i=0;i<4;++i) hash=((hash<<5)|(hash>>27))^key->phase[i];
-    for (unsigned i=0;i<8;++i) hash=((hash<<5)|(hash>>27))^key->host[i];
+    for (unsigned i=0;i<3;++i) hash=((hash<<5)|(hash>>27))^key->timing[i];
+    hash=((hash<<5)|(hash>>27))^key->phase;
+    hash=((hash<<5)|(hash>>27))^(key->host[0]|((Uint32)key->host[1]<<16));
     hash^=hash>>16; hash*=0x7feb352du; hash^=hash>>15;
     return hash?hash:1;
 }
@@ -727,22 +745,33 @@ static SA1ScheduleTrace *SA1TraceLookup(const SA1TraceKey *key, Bool *matched)
     if (!g_SA1ScheduleTrace) {
         /* Avoid a large permanent allocation for ordinary cartridges. */
         if (g_SA1TraceUnavailable) return NULL;
-        g_SA1ScheduleTrace=(SA1ScheduleTrace *)calloc(SA1_TRACE_SLOTS,sizeof(SA1ScheduleTrace));
+        g_SA1ScheduleTrace=(SA1TraceCache *)calloc(1,sizeof(SA1TraceCache));
         if (!g_SA1ScheduleTrace) { g_SA1TraceUnavailable=TRUE; return NULL; }
     }
     const Uint32 hash=SA1TraceHash(key);
-    SA1ScheduleTrace *a=&g_SA1ScheduleTrace[hash&(SA1_TRACE_SLOTS-1u)];
-    SA1ScheduleTrace *b=&g_SA1ScheduleTrace[(hash^(SA1_TRACE_SLOTS/2u))&(SA1_TRACE_SLOTS-1u)];
-    if (a->hash==hash && !memcmp(&a->key,key,sizeof(*key))) { *matched=TRUE; return a; }
-    if (b->hash==hash && !memcmp(&b->key,key,sizeof(*key))) { *matched=TRUE; return b; }
-    /* Keep a populated trace preferentially, with two ways per set. The
-       first encounter records a key only; replay data is built on reuse. */
-    SA1ScheduleTrace *slot=!a->steps?a:(!b->steps?b:((hash>>8)&1u?a:b));
-    if (slot->retained) {
-        slot=slot==a?b:a;
-        if (slot->retained) return NULL;
+    const Uint32 first=hash&(SA1_TRACE_SLOTS-1u);
+    const Uint32 second=first^(SA1_TRACE_SLOTS/2u);
+    SA1TraceTag *tags=g_SA1ScheduleTrace->tags;
+    SA1ScheduleTrace *traces=g_SA1ScheduleTrace->traces;
+    if (tags[first].hash==hash && !memcmp(&tags[first].key,key,sizeof(*key))) {
+        *matched=TRUE;
+        return &traces[first];
     }
-    slot->key=*key; slot->hash=hash; slot->steps=0; slot->recordedSpan=0;
+    if (tags[second].hash==hash && !memcmp(&tags[second].key,key,sizeof(*key))) {
+        *matched=TRUE;
+        return &traces[second];
+    }
+    /* A replacement must not invalidate a journal span in this line. */
+    Uint32 index=!traces[first].steps?first:
+        (!traces[second].steps?second:((hash>>8)&1u?first:second));
+    if (traces[index].retained) {
+        index^=SA1_TRACE_SLOTS/2u;
+        if (traces[index].retained) return NULL;
+    }
+    tags[index].key=*key;
+    tags[index].hash=hash;
+    SA1ScheduleTrace *slot=&traces[index];
+    slot->steps=slot->recordedSpan=slot->lastSpan=slot->lastPrefix=0;
     return slot;
 }
 
@@ -752,15 +781,24 @@ typedef struct {
 
 /* Both the host clock and event count increase along the timeline.
    Select the last whole instruction that fits both live budgets. */
-static const SA1TraceStep *SA1TracePrefix(const SA1ScheduleTrace *trace,
+static const SA1TraceStep *SA1TracePrefix(SA1ScheduleTrace *trace,
     Uint32 span, Uint32 capacity)
 {
+    const Uint32 cached=trace->lastPrefix;
+    if (trace->lastSpan==span && cached && trace->step[cached-1u].events<=capacity)
+        return &trace->step[cached-1u];
+
     Uint32 first=0, end=trace->steps;
     while (first<end) {
         const Uint32 middle=first+(end-first)/2u;
         const SA1TraceStep *step=&trace->step[middle];
         if (step->clock<=span && step->events<=capacity) first=middle+1u;
         else end=middle;
+    }
+    /* Memoize a span only when the event limit did not shorten it. */
+    if (first && (first==trace->steps || trace->step[first].clock>span)) {
+        trace->lastSpan=(Uint16)span;
+        trace->lastPrefix=(Uint16)first;
     }
     return first?&trace->step[first-1u]:NULL;
 }
@@ -1018,7 +1056,7 @@ static __attribute__((noinline)) void SA1PairedRunRecord(SA1PairedState *st,
     const SNCPUSA1HostPollPair *pairs,Uint32 limit,Uint32 lineLimit,
     SA1ScheduleTrace *record)
 {
-    record->steps=0;
+    record->steps=record->lastPrefix=0;
     SA1PairedRunImpl(st,hostPhase,saPhase,pairs,limit,lineLimit,FALSE,record);
 }
 
@@ -1203,7 +1241,7 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     SNCPUSA1PairedResult *result)
 {
     SA1PairedPhase hostPhase[4]={0}, saPhase[4]={0};
-    Uint32 hcount=count*2u, scount=cache->count*2u;
+    const Uint32 hcount=count*2u;
     Uint32 hpc=host->Regs.rPC, spc=sa1->Regs.rPC;
     Uint32 hp=host->Regs.rP, sp=sa1->Regs.rP, ha=host->Regs.rA.w;
     Uint32 hb=host->uOpenBus, sb=sa1->uOpenBus;
@@ -1232,9 +1270,11 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
     for (Uint32 i=0; i<count; ++i) {
         const SNCPUSA1HostPollPair *p=&pairs[i];
         SA1PairedPhase *load=&hostPhase[i*2], *br=load+1;
-        if (!p->iramPrefix || p->loadBytes<2 || p->loadBytes>4 ||
-            (p->romPrefix && (p->loadBytes>3 || ((p->romPrefix>>19)&3u)!=SNCPU_SA1_BUS_ROM)) ||
-            ((p->iramPrefix>>19)&3u)!=SNCPU_SA1_BUS_IRAM ||
+        const Uint32 romPrefix=(SNCPU_SA1_BUS_ROM<<19)|((Uint32)(p->fetchSpeed==6)<<16);
+        const Uint32 iramPrefix=(SNCPU_SA1_BUS_IRAM<<19)|(1u<<17)|((Uint32)(p->dataSpeed==6)<<16);
+        if (p->loadBytes<2 || p->loadBytes>4 ||
+            (p->romPrefix && (p->loadBytes>3 || p->romPrefix!=romPrefix)) ||
+            p->iramPrefix!=iramPrefix ||
             (p->dataBytes!=1 && p->dataBytes!=2) ||
             (p->fetchSpeed!=6 && p->fetchSpeed!=8) ||
             (p->dataSpeed!=6 && p->dataSpeed!=8) ||
@@ -1312,16 +1352,13 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
             key.timing[0]=st.endClock-clock;
             key.timing[1]=st.deadline-origin;
             key.timing[2]=st.saClock-origin;
-            key.timing[3]=st.tickRemainder|(st.hi<<4)|(st.si<<8)|(hcount<<12)|(scount<<16);
-            for (Uint32 i=0;i<4;++i)
-                key.phase[i]=SA1TracePhase(&hostPhase[i])|(SA1TracePhase(&saPhase[i])<<16);
-            for (Uint32 i=0;i<count;++i) {
-                const SNCPUSA1HostPollPair *p=&pairs[i];
-                key.host[i*4]=p->romPrefix;key.host[i*4+1]=p->iramPrefix;
-                key.host[i*4+2]=p->loadBytes|((Uint32)p->dataBytes<<8)|
-                    ((Uint32)p->fetchSpeed<<16)|((Uint32)p->dataSpeed<<24);
-                key.host[i*4+3]=p->bitTest;
-            }
+            key.phase=st.tickRemainder|(st.hi<<1)|(st.si<<3)|((count-1u)<<5)|
+                ((cache->count-1u)<<6)|(SA1TraceEdge(&hostPhase[1])<<8)|
+                (SA1TraceEdge(&saPhase[1])<<11);
+            if (count==2) key.phase|=SA1TraceEdge(&hostPhase[3])<<14;
+            if (cache->count==2) key.phase|=SA1TraceEdge(&saPhase[3])<<17;
+            key.host[0]=SA1TraceHostShape(&pairs[0]);
+            if (count==2) key.host[1]=SA1TraceHostShape(&pairs[1]);
             Bool matched;
             ++g_SA1TraceAttempts;
             SA1ScheduleTrace *trace=SA1TraceLookup(&key,&matched);
@@ -1338,7 +1375,8 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
         }
     }
     /* Consume any part of the live budget the cached prefix did not cover. */
-    if (st.clock<limit) SA1PairedRunNormal(&st,hostPhase,saPhase,pairs,limit,lineLimit);
+    if (st.clock<limit && hostPhase[st.hi].cost<=limit-st.clock)
+        SA1PairedRunNormal(&st,hostPhase,saPhase,pairs,limit,lineLimit);
     if (!st.hmachine) return FALSE;
     hp=st.hp;sp=st.sp;ha=st.ha;hb=st.hb;sb=st.sb;hi=(Int32)st.hi;si=(Int32)st.si;
     const Uint32 clock=st.clock;
