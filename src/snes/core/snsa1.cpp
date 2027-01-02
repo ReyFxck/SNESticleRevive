@@ -43,12 +43,7 @@ static Uint32 _SA1TraceCount = 0;
 #if defined(__mips__)
 #include "snsa1math_ee.h"
 #include "snsa1burst_ee.h"
-static_assert(offsetof(SA1State,MasterCycles)==SA1_EE_MASTER &&
-              offsetof(SA1State,ScheduledCycles)==SA1_EE_SCHEDULED &&
-              offsetof(SA1State,ExecutedCycles)==SA1_EE_EXECUTED &&
-              offsetof(SA1State,LastSliceCycles)==SA1_EE_LAST_TICKS &&
-              offsetof(SA1State,ExecutionSlices)==SA1_EE_SLICES &&
-              offsetof(SA1State,HCounter)==SA1_EE_HCOUNTER &&
+static_assert(offsetof(SA1State,HCounter)==SA1_EE_HCOUNTER &&
               offsetof(SA1State,TimerMatch)==SA1_EE_TIMER_MATCH &&
               offsetof(SA1State,NMIPending)==SA1_EE_NMI_PENDING &&
               offsetof(SA1State,DMARunning)==SA1_EE_DMA_RUNNING &&
@@ -2116,6 +2111,23 @@ Uint32 SNSA1::RunNativeStatusBurst(const SNCPUSA1HostPollPair &pair, Uint32 now,
         SNCPUExecute_ASM_SA1NoROMBurst(&m_Cpu,&burst);
     else SNCPUExecute_ASM_SA1SpecialBurst(&m_Cpu,&burst);
     m_Cpu.bRunning=FALSE;
+
+    /* The first low read was credited above. The resident interpreter
+       kept the H counter and the arithmetic/bus clocks live. Publish
+       the remaining accounting once, before any scheduler fallback. */
+    const Uint32 granted=burst.granted;
+    if (granted>1u) {
+        const Uint32 elapsed=(granted/2u)*burst.highDelta+((granted-1u)/2u)*burst.lowDelta;
+        const Uint32 ticks=elapsed/2u;
+        const Int32 units=(Int32)(ticks*SNCPU_CYCLE_FAST);
+        m_State.MasterCycles+=elapsed;
+        m_State.ScheduledCycles+=ticks;
+        m_State.ExecutedCycles+=ticks;
+        m_State.ExecutionSlices+=granted-1u;
+        m_State.LastSliceCycles=((granted&1u)?burst.lowDelta:burst.highDelta)/2u;
+        m_Cpu.Counter[SNCPU_COUNTER_TOTAL]+=units;
+        m_Cpu.Counter[SNCPU_COUNTER_USER0]+=units;
+    }
     if (m_Cpu.nAbortCycles) {
         m_Cpu.Cycles+=m_Cpu.nAbortCycles;
         m_Cpu.nAbortCycles=0;

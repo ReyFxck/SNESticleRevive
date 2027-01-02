@@ -383,6 +383,9 @@ static void SNCPUSA1BusMark(Uint8 uType, Uint32 uFirst, Uint32 uLast, Bool bFast
 #if defined(__mips__)
 #include "snsa1jit.h"
 static void SA1TraceRelease(void);
+static void SA1TraceClearDeferred(void);
+static void SA1TraceRestoreDeferred(void);
+static Uint32 g_SA1DeferredCount;
 #endif
 void SNCPUSA1BusSetHost(SNCpuT *pCpu)
 {
@@ -462,6 +465,9 @@ void SNCPUSA1BusTagCpu(SNCpuT *pCpu)
 void SNCPUSA1BusBeginLine(void)
 {
 	Uint32 uType;
+#if defined(__mips__)
+    if (g_SA1DeferredCount) SA1TraceClearDeferred();
+#endif
 	g_SNCPU_SA1BusEventCount=0; g_SNCPU_SA1BusFinalized=0; g_SNCPU_SA1BusLazyHistory=FALSE;
     /* This bitset is written only when a BWRAM event raises its penalty
        row's high-water mark. Many ROM/I-RAM-only scanlines have no BWRAM
@@ -563,6 +569,9 @@ void SNCPUSA1BusFinalize(Uint32 uMasterClock)
 void SNCPUSA1BusRebuildHistory(void)
 {
     if (!g_SNCPU_SA1BusLazyHistory) return;
+#if defined(__mips__)
+    if (g_SA1DeferredCount) SA1TraceRestoreDeferred();
+#endif
     const Uint32 count=g_SNCPU_SA1BusEventCount;
     const Uint32 done=g_SNCPU_SA1BusFinalized;
     g_SNCPU_SA1BusEventCount=done;g_SNCPU_SA1BusFinalized=0;
@@ -649,6 +658,7 @@ typedef struct {
     SA1TraceKey key;
     Uint32 hash;
     Uint16 steps, recordedSpan;
+    Bool retained;
     SA1TraceStep step[SA1_TRACE_STEPS];
     Uint32 events[SNCPU_SA1_BUS_EVENT_MAX];
 } SA1ScheduleTrace;
@@ -656,8 +666,36 @@ static SA1ScheduleTrace *g_SA1ScheduleTrace;
 static Bool g_SA1TraceUnavailable;
 static Uint32 g_SA1TraceHits, g_SA1TraceAttempts, g_SA1TraceBuilt, g_SA1TraceReads;
 
+/* Finalized events that end before the SA-1 cursor can stay in the trace
+   until the scanline ends. Their reserved journal indices still count
+   toward capacity. Keep the trace immutable until all references expire. */
+typedef struct {
+    SA1ScheduleTrace *trace;
+    Uint32 index, count, clock;
+} SA1DeferredEvents;
+static SA1DeferredEvents g_SA1DeferredEvents[16];
+
+static void SA1TraceClearDeferred(void)
+{
+    for (Uint32 i=0; i<g_SA1DeferredCount; ++i)
+        g_SA1DeferredEvents[i].trace->retained=FALSE;
+    g_SA1DeferredCount=0;
+}
+
+static void SA1TraceRestoreDeferred(void)
+{
+    for (Uint32 i=0; i<g_SA1DeferredCount; ++i) {
+        const SA1DeferredEvents *span=&g_SA1DeferredEvents[i];
+        Uint32 *out=g_SNCPU_SA1BusEventInfo+span->index;
+        for (Uint32 j=0; j<span->count; ++j)
+            out[j]=span->trace->events[j]+span->clock;
+    }
+    SA1TraceClearDeferred();
+}
+
 static void SA1TraceRelease(void)
 {
+    g_SA1DeferredCount=0;
     free(g_SA1ScheduleTrace);g_SA1ScheduleTrace=NULL;g_SA1TraceUnavailable=FALSE;
     g_SA1TraceHits=g_SA1TraceAttempts=g_SA1TraceBuilt=g_SA1TraceReads=0;
 }
@@ -700,6 +738,10 @@ static SA1ScheduleTrace *SA1TraceLookup(const SA1TraceKey *key, Bool *matched)
     /* Keep a populated trace preferentially, with two ways per set. The
        first encounter records a key only; replay data is built on reuse. */
     SA1ScheduleTrace *slot=!a->steps?a:(!b->steps?b:((hash>>8)&1u?a:b));
+    if (slot->retained) {
+        slot=slot==a?b:a;
+        if (slot->retained) return NULL;
+    }
     slot->key=*key; slot->hash=hash; slot->steps=0; slot->recordedSpan=0;
     return slot;
 }
@@ -723,13 +765,12 @@ static const SA1TraceStep *SA1TracePrefix(const SA1ScheduleTrace *trace,
     return first?&trace->step[first-1u]:NULL;
 }
 
-static void SA1TraceReplay(SA1PairedState *st, const SA1ScheduleTrace *trace,
+static void SA1TraceReplay(SA1PairedState *st, SA1ScheduleTrace *trace,
     const SA1TraceStep *step, const SA1PairedPhase *hostPhase,
     const SA1PairedPhase *saPhase, const SNCPUSA1HostPollPair *pairs)
 {
     const Uint32 clock=st->clock, origin=clock*3u;
     Uint32 *out=g_SNCPU_SA1BusEventInfo+st->events;
-    for (Uint32 i=0; i<step->events; ++i) out[i]=trace->events[i]+clock;
 
     st->clock=clock+step->clock;
     st->endClock=(Uint32)((Int32)clock+step->endClock);
@@ -737,10 +778,19 @@ static void SA1TraceReplay(SA1PairedState *st, const SA1ScheduleTrace *trace,
     st->saClock=(Uint32)((Int32)origin+step->saClock);
     st->tickRemainder=step->tickRemainder;
     /* Only events intersecting the SA-1 cursor can affect future
-       execution. Keep all event words for a save-state restore or reset. */
+       execution. A clock reset can still recover every older event. */
     const Uint32 cutoff=(st->saClock/SNCPU_CYCLE_FAST)*2u;
     Uint32 tail=step->finalized;
-    while (tail && (out[tail-1u]&0xffffu)>cutoff) --tail;
+    while (tail && (trace->events[tail-1u]&0xffffu)+clock>cutoff) --tail;
+    Uint32 copyStart=0;
+    if (tail>=8u && g_SA1DeferredCount<sizeof(g_SA1DeferredEvents)/sizeof(g_SA1DeferredEvents[0])) {
+        /* Keep the last finalized event available if the next burst
+           inspects the journal's most recent timestamp. */
+        copyStart=tail-1u;
+        g_SA1DeferredEvents[g_SA1DeferredCount++]=(SA1DeferredEvents){trace,st->events,copyStart,clock};
+        trace->retained=TRUE;
+    }
+    for (Uint32 i=copyStart; i<step->events; ++i) out[i]=trace->events[i]+clock;
     for (Uint32 i=tail; i<step->finalized; ++i)
         SA1PairedMark(out[i],&st->romEnd,&st->iramEnd);
     if (tail) g_SNCPU_SA1BusLazyHistory=TRUE;
@@ -1277,7 +1327,7 @@ Bool SNCPUSA1ExecutePairedPoll(SNCpuT *host, SNCpuT *sa1,
             SA1ScheduleTrace *trace=SA1TraceLookup(&key,&matched);
             if (trace && matched) {
                 const SA1TraceStep *step=SA1TracePrefix(trace,span,capacity);
-                const Bool canGrow=trace->steps<SA1_TRACE_STEPS &&
+                const Bool canGrow=!trace->retained && trace->steps<SA1_TRACE_STEPS &&
                     span>=trace->recordedSpan+96u &&
                     (!step || capacity>=step->events+8u);
                 if (step && !canGrow)

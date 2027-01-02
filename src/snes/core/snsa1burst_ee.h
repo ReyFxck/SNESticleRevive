@@ -2,11 +2,6 @@
 #define SNES_SA1_BURST_EE_H
 
 /* Scheduler state used by the R5900 status-wait driver. */
-#define SA1_EE_MASTER             512
-#define SA1_EE_SCHEDULED          520
-#define SA1_EE_EXECUTED           528
-#define SA1_EE_LAST_TICKS         544
-#define SA1_EE_SLICES             548
 #define SA1_EE_HCOUNTER           564
 #define SA1_EE_TIMER_MATCH        615
 #define SA1_EE_NMI_PENDING        616

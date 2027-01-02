@@ -101,48 +101,21 @@ _SNCPU_SA1BurstCredit:
     sw t1,SA1_EE_HCOUNTER(R_t0)
     addu R_Addr,R_Addr,R_t1
     sw R_Addr,SA1_BURST_GRANTED(t0)
-    lw t1,SA1_EE_SLICES(R_t0)
-    addu t1,t1,R_t1
-    sw t1,SA1_EE_SLICES(R_t0)
 
-    /* Even host deltas leave both independent half-tick remainders intact. */
-    ld t1,SA1_EE_MASTER(R_t0)
-    daddu t1,t1,R_Data
-    sd t1,SA1_EE_MASTER(R_t0)
-    srl t2,R_Data,1
-    addiu R_t1,R_t1,-1
-    beq R_t1,zr,1f
-    move t1,t2
-    lw t1,SA1_BURST_LOW_DELTA(t0)
-    srl t1,t1,1
-1:
-    sw t1,SA1_EE_LAST_TICKS(R_t0)
-    ld t1,SA1_EE_SCHEDULED(R_t0)
-    ld R_t1,SA1_EE_EXECUTED(R_t0)
-    daddu t1,t1,t2
-    daddu R_t1,R_t1,t2
-    sd t1,SA1_EE_SCHEDULED(R_t0)
-    sd R_t1,SA1_EE_EXECUTED(R_t0)
-
-    /* Three interpreter units per host clock. Keep the resident line
-       origin and the C-visible counters consistent at every horizon. */
+    /* Keep the live grant, timer, arithmetic and bus clocks current.
+       Even deltas preserve both half-tick remainders. The host publishes
+       the remaining counters from the grant count when the burst exits. */
     sll t2,R_Data,1
     addu t2,t2,R_Data
     addu R_Cycles,R_Cycles,t2
     addu gp,gp,t2
-    lw t1,SNCPU_Counter0
-    lw R_t1,SNCPU_Counter1
+    lw t1,SNCPU_Counter1
+    lw R_t1,SNCPU_Counter2
     addu t1,t1,t2
     addu R_t1,R_t1,t2
-    sw t1,SNCPU_Counter0
-    sw R_t1,SNCPU_Counter1
-    lw t1,SNCPU_Counter2
-    lw R_t1,SNCPU_Counter3
-    addu t1,t1,t2
-    addu R_t1,R_t1,t2
-    sw t1,SNCPU_Counter2
+    sw t1,SNCPU_Counter1
     blez R_Cycles,_SNCPU_SA1BurstCheck
-    sw R_t1,SNCPU_Counter3
+    sw R_t1,SNCPU_Counter2
 
     /* Arithmetic completes at the same active entry clock as in C. */
     move t0,R_t0
