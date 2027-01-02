@@ -92,6 +92,7 @@
 #include "../core/snsa1math_ee.h"
 #include "../core/snsa1burst_ee.h"
 #define SP_SA1Burst 0x98(sp)
+#define SP_SA1BWEnd 0x9C(sp)
 #define SNCPU_STACK_SIZE 0xC0
 #define SP_HostGP 0x90(sp)
 #define SP_SA1Math0 0xA0(sp)
@@ -432,6 +433,80 @@
 		addu		t0,t0,t1				;\
 		sw		t0,%lo(g_SNCPU_SA1BusConflictTicks)(t2)	;\
 86:
+
+#if defined(SNCPU_ASM_VARIANT_SA1)
+/* Direct BW-RAM transfers already know their bus. Its penalty row also
+   covers the preceding tick of each two-tick access. The high byte of a
+   word must query the clock after both the low byte and its penalty. */
+#define SNCPU_SA1_BW_CYCLES(_bytes) \
+        lw t1,SP_SA1BWEnd ;\
+        subu t0,gp,R_Cycles ;\
+        sltu t1,t0,t1 ;\
+        beq t1,zr,84f ;\
+        addiu R_Cycles,R_Cycles,-(2*SNCPU_CYCLE_FAST*_bytes) ;\
+        la t1,g_SNCPU_SA1BusPenaltyUnits+(SNCPU_SA1_BUS_BWRAM*SNCPU_SA1_BUS_UNIT_MAX) ;\
+        addu t1,t1,t0 ;\
+        lbu t2,0(t1) ;\
+        .if _bytes == 2 ;\
+        addu t0,t0,t2 ;\
+        lw t1,SP_SA1BWEnd ;\
+        addiu t0,t0,(2*SNCPU_CYCLE_FAST) ;\
+        sltu t1,t0,t1 ;\
+        beq t1,zr,83f ;\
+        nop ;\
+        la t1,g_SNCPU_SA1BusPenaltyUnits+(SNCPU_SA1_BUS_BWRAM*SNCPU_SA1_BUS_UNIT_MAX) ;\
+        addu t1,t1,t0 ;\
+        lbu t0,0(t1) ;\
+        addu t2,t2,t0 ;\
+        .endif ;\
+83:     beq t2,zr,84f ;\
+        subu R_Cycles,R_Cycles,t2 ;\
+        srl t0,t2,4 ;\
+        sll t0,t0,1 ;\
+        lui t1,%hi(g_SNCPU_SA1BusConflictTicks) ;\
+        lw t2,%lo(g_SNCPU_SA1BusConflictTicks)(t1) ;\
+        addiu t0,t0,2 ;\
+        addu t2,t2,t0 ;\
+        sw t2,%lo(g_SNCPU_SA1BusConflictTicks)(t1) ;\
+84:
+
+/* Resolve an ordinary BW-RAM word once. Preserve its logical offset
+   for write protection. Bitmap mode, mapping edges and mirrored wraps
+   need the individual byte handlers. */
+#define SNCPU_SA1_BW_WORD_ADDR(_slow,_other) \
+        srl t0,R_Addr,16 ;\
+        addiu t1,t0,-0x40 ;\
+        sltiu t1,t1,0x20 ;\
+        beq t1,zr,81f ;\
+        andi t2,R_Addr,0xffff ;\
+        xori t2,t2,0xffff ;\
+        beq t2,zr,_slow ;\
+        sll t0,R_Addr,14 ;\
+        b 82f ;\
+        srl t0,t0,14 ;\
+81:     andi t0,t0,0xff7f ;\
+        sltiu t1,t0,0x40 ;\
+        beq t1,zr,_slow ;\
+        addiu t0,t2,-0x6000 ;\
+        sltiu t1,t0,0x1fff ;\
+        beq t1,zr,_other ;\
+        lui t2,%hi(g_SNCPU_SA1BWRAMMap) ;\
+        lw t2,%lo(g_SNCPU_SA1BWRAMMap)(t2) ;\
+        andi t1,t2,0x80 ;\
+        bne t1,zr,_slow ;\
+        andi t2,t2,0x1f ;\
+        sll t2,t2,13 ;\
+        or t0,t0,t2 ;\
+82:     lui t2,%hi(g_SNCPU_SA1BWRAMMask) ;\
+        lw t2,%lo(g_SNCPU_SA1BWRAMMask)(t2) ;\
+        bltz t2,_slow ;\
+        and t1,t0,t2 ;\
+        beq t1,t2,_slow ;\
+        lui t2,%hi(g_SNCPU_SA1BWRAM) ;\
+        lw t2,%lo(g_SNCPU_SA1BWRAM)(t2) ;\
+        beq t2,zr,_slow ;\
+        addu t1,t1,t2
+#endif
 
 #define SNCPU_SA1_JUMP_PENALTY() \
 		SNCPU_SA1_EXEC_GUARD(88f)			\
@@ -1221,9 +1296,13 @@ _SNCPU_Write8SA1BWRAMWindowStore:
 		sb		R_Data,0(t1)
 
 _SNCPU_Write8SA1BWRAMWindowTimed:
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        SNCPU_SA1_BW_CYCLES(1)
+#else
 		addiu		t2,zr,(SNCPU_CYCLE_FAST*2)
 		subu		R_Cycles,R_Cycles,t2
 		SNCPU_SA1_PENALTY(R_Addr,t2)
+#endif
 		jr		ra
 		sb		R_Data,SNCPU_uOpenBus
 
@@ -1259,9 +1338,13 @@ _SNCPU_Write8SA1BWRAMStore:
 		sb		R_Data,0(t1)
 
 _SNCPU_Write8SA1BWRAMTimed:
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        SNCPU_SA1_BW_CYCLES(1)
+#else
 		addiu		t2,zr,(SNCPU_CYCLE_FAST*2)
 		subu		R_Cycles,R_Cycles,t2
 		SNCPU_SA1_PENALTY(R_Addr,t2)
+#endif
 		jr		ra
 		sb		R_Data,SNCPU_uOpenBus
 
@@ -1367,11 +1450,17 @@ _SNCPU_Write8Trap:
 #if !defined(SNCPU_ASM_VARIANT_PLAIN) && !defined(SNCPU_ASM_VARIANT_HOST)
 _SNCPU_Write16SA1IRAM:
 		sltiu t0,R_Addr,0x07FF
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        beq t0,zr,_SNCPU_Write16SA1BW
+#else
 		beq t0,zr,_SNCPU_Write16_Slow
-		andi t0,R_Addr,0xFF
+#endif
+        move t2,R_Addr
+_SNCPU_Write16SA1IRAMMapped:
+        andi t0,t2,0xFF
 		addiu t1,zr,0xFF
 		beq t0,t1,_SNCPU_Write16_Slow
-		srl t0,R_Addr,8
+		srl t0,t2,8
 		addiu t1,zr,1
 		sllv t0,t1,t0
 		lui t1,%hi(g_SNCPU_SA1CIWP)
@@ -1383,7 +1472,7 @@ _SNCPU_Write16SA1IRAM:
 		lw t1,%lo(g_SNCPU_SA1IRAM)(t1)
 		beq t1,zr,_SNCPU_Write16_Slow
 		nop
-		addu t1,t1,R_Addr
+		addu t1,t1,t2
 		sb R_Data,0(t1)
 		srl t0,R_Data,8
 		sb t0,1(t1)
@@ -1396,6 +1485,37 @@ _SNCPU_Write16SA1IRAM:
 		srl R_Data,R_Data,8
 		jr ra
 		sb R_Data,SNCPU_uOpenBus
+#if defined(SNCPU_ASM_VARIANT_SA1)
+_SNCPU_Write16SA1BW:
+        SNCPU_SA1_BW_WORD_ADDR(_SNCPU_Write16_Slow,_SNCPU_Write16SA1System)
+        lui t2,%hi(g_SNCPU_SA1BWRAMWriteEnabled)
+        lw t2,%lo(g_SNCPU_SA1BWRAMWriteEnabled)(t2)
+        bne t2,zr,_SNCPU_Write16SA1BWStore
+        lui t2,%hi(g_SNCPU_SA1BWRAMProtectedBytes)
+        lw t2,%lo(g_SNCPU_SA1BWRAMProtectedBytes)(t2)
+        sltu t2,t0,t2
+        bne t2,zr,_SNCPU_Write16_Slow
+        nop
+_SNCPU_Write16SA1BWStore:
+        sb R_Data,0(t1)
+        srl R_Data,R_Data,8
+        sb R_Data,1(t1)
+        addiu R_CpuCycle,R_CpuCycle,2
+        SNCPU_SA1_BW_CYCLES(2)
+        jr ra
+        sb R_Data,SNCPU_uOpenBus
+
+_SNCPU_Write16SA1System:
+        andi t2,R_Addr,0xffff
+        sltiu t0,t2,0x07ff
+        bne t0,zr,_SNCPU_Write16SA1IRAMMapped
+        addiu t0,t2,-0x3000
+        sltiu t1,t0,0x07ff
+        bne t1,zr,_SNCPU_Write16SA1IRAMMapped
+        movn t2,t0,t1
+        b _SNCPU_SA1MathWriteWord
+        nop
+#endif
 #endif
 
 _SNCPU_Write16_Slow:
@@ -1621,9 +1741,13 @@ _SNCPU_Read8SA1BWRAMWindow:
 		nop
 		addu		t1,t1,t0
 		lbu		R_Data,0(t1)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        SNCPU_SA1_BW_CYCLES(1)
+#else
 		addiu		t2,zr,(SNCPU_CYCLE_FAST*2)
 		subu		R_Cycles,R_Cycles,t2
 		SNCPU_SA1_PENALTY(R_Addr,t2)
+#endif
 		jr		ra
 		sb		R_Data,SNCPU_uOpenBus
 
@@ -1641,9 +1765,13 @@ _SNCPU_Read8SA1BWRAM:
 		and		t0,t0,t2
 		addu		t1,t1,t0
 		lbu		R_Data,0(t1)
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        SNCPU_SA1_BW_CYCLES(1)
+#else
 		addiu		t2,zr,(SNCPU_CYCLE_FAST*2)
 		subu		R_Cycles,R_Cycles,t2
 		SNCPU_SA1_PENALTY(R_Addr,t2)
+#endif
 		jr		ra
 		sb		R_Data,SNCPU_uOpenBus
 
@@ -1788,12 +1916,13 @@ _SNCPU_Read8Trap:
 _SNCPU_Read16SA1IRAM:
 		sltiu t0,R_Addr,0x07FF
 		beq t0,zr,_SNCPU_Read16SA1ROM
-		nop
+        move t2,R_Addr
+_SNCPU_Read16SA1IRAMMapped:
 		lui t1,%hi(g_SNCPU_SA1IRAM)
 		lw t1,%lo(g_SNCPU_SA1IRAM)(t1)
 		beq t1,zr,_SNCPU_Read16_Slow
 		nop
-		addu t1,t1,R_Addr
+		addu t1,t1,t2
 		lbu R_Data,0(t1)
 		lbu t0,1(t1)
 		sll t0,t0,8
@@ -1811,7 +1940,11 @@ _SNCPU_Read16SA1IRAM:
 _SNCPU_Read16SA1ROM:
         srl     t0,R_Addr,16
         sltiu   t0,t0,0xC0
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        bne     t0,zr,_SNCPU_Read16SA1BW
+#else
         bne     t0,zr,_SNCPU_Read16_Slow
+#endif
         andi    t0,R_Addr,SNCPU_BANK_MASK
         xori    t0,t0,SNCPU_BANK_MASK
         beq     t0,zr,_SNCPU_Read16_Slow
@@ -1834,6 +1967,30 @@ _SNCPU_Read16SA1ROM:
         srl     t0,R_Data,8
         jr      ra
         sb      t0,SNCPU_uOpenBus
+#if defined(SNCPU_ASM_VARIANT_SA1)
+_SNCPU_Read16SA1BW:
+        SNCPU_SA1_BW_WORD_ADDR(_SNCPU_Read16_Slow,_SNCPU_Read16SA1System)
+        lbu R_Data,0(t1)
+        lbu t0,1(t1)
+        sll t0,t0,8
+        or R_Data,R_Data,t0
+        addiu R_CpuCycle,R_CpuCycle,2
+        SNCPU_SA1_BW_CYCLES(2)
+        srl t0,R_Data,8
+        jr ra
+        sb t0,SNCPU_uOpenBus
+
+_SNCPU_Read16SA1System:
+        andi t2,R_Addr,0xffff
+        sltiu t0,t2,0x07ff
+        bne t0,zr,_SNCPU_Read16SA1IRAMMapped
+        addiu t0,t2,-0x3000
+        sltiu t1,t0,0x07ff
+        bne t1,zr,_SNCPU_Read16SA1IRAMMapped
+        movn t2,t0,t1
+        b _SNCPU_SA1MathReadWord
+        nop
+#endif
 #endif
 
 _SNCPU_Read16_Slow:
@@ -2777,6 +2934,10 @@ SNCPU_ASM_EXECUTE:
 		lw t2,12(t0)
 		sw t1,SP_SA1RomEnd
 		sw t2,SP_SA1IramEnd
+#if defined(SNCPU_ASM_VARIANT_SA1)
+        lw t1,8(t0)
+        sw t1,SP_SA1BWEnd
+#endif
 1:
 #endif
 

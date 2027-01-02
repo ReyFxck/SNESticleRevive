@@ -159,5 +159,107 @@ _SNCPU_SA1MathReturn:
     jr ra
     sb R_Data,SNCPU_uOpenBus
 
+/* A result word can be read directly once the low-byte access has
+   completed any earlier operation. If the result is still pending,
+   the two ordinary accesses can observe different results. */
+_SNCPU_SA1MathReadWord:
+    addiu t1,t2,-0x2306
+    sltiu t1,t1,4
+    beq t1,zr,_SNCPU_Read16_Slow
+    lw t0,SNCPU_pUserData
+    beq t0,zr,_SNCPU_Read16_Slow
+    nop
+    lbu t1,SA1_EE_MATH_PENDING(t0)
+    beq t1,zr,_SNCPU_SA1MathReadWordReady
+    addiu R_Cycles,R_Cycles,-SNCPU_CYCLE_FAST
+    SA1_MATH_SAVE(_SNCPU_SA1MathReadWordAdvanced)
+
+_SNCPU_SA1MathReadWordAdvanced:
+    ld R_t0,SP_SA1Math0
+    ld R_t1,SP_SA1Math1
+    ld R_t2,SP_SA1Math2
+    lbu t1,SA1_EE_MATH_PENDING(t0)
+    beq t1,zr,_SNCPU_SA1MathReadWordReady
+    nop
+    b _SNCPU_Read16_Slow
+    addiu R_Cycles,R_Cycles,SNCPU_CYCLE_FAST
+
+_SNCPU_SA1MathReadWordReady:
+    andi t1,R_Addr,0xffff
+    addiu t1,t1,-0x2306
+    addu t1,t1,t0
+    lbu R_Data,SA1_EE_MATH_RESULT(t1)
+    lbu t2,SA1_EE_MATH_RESULT+1(t1)
+    sb t2,SNCPU_uOpenBus
+    sll t2,t2,8
+    addiu R_CpuCycle,R_CpuCycle,2
+    addiu R_Cycles,R_Cycles,-SNCPU_CYCLE_FAST
+    jr ra
+    or R_Data,R_Data,t2
+
+/* Mode plus the low byte of operand one, or a complete operand word.
+   Only use combined stores after handling completion at the original
+   low-byte clock. The high byte of operand two starts the operation. */
+_SNCPU_SA1MathWriteWord:
+    addiu t1,t2,-0x2250
+    sltiu t2,t1,4
+    beq t2,zr,_SNCPU_Write16_Slow
+    xori t2,t1,2
+    beq t2,zr,_SNCPU_Write16_Slow
+    lw t0,SNCPU_pUserData
+    beq t0,zr,_SNCPU_Write16_Slow
+    nop
+    lbu t1,SA1_EE_MATH_PENDING(t0)
+    beq t1,zr,_SNCPU_SA1MathWriteWordReady
+    addiu R_Cycles,R_Cycles,-SNCPU_CYCLE_FAST
+    SA1_MATH_SAVE(_SNCPU_SA1MathWriteWordAdvanced)
+
+_SNCPU_SA1MathWriteWordAdvanced:
+    ld R_t0,SP_SA1Math0
+    ld R_t1,SP_SA1Math1
+    ld R_t2,SP_SA1Math2
+    lbu t1,SA1_EE_MATH_PENDING(t0)
+    beq t1,zr,_SNCPU_SA1MathWriteWordReady
+    nop
+    b _SNCPU_Write16_Slow
+    addiu R_Cycles,R_Cycles,SNCPU_CYCLE_FAST
+
+_SNCPU_SA1MathWriteWordReady:
+    addiu R_CpuCycle,R_CpuCycle,2
+    addiu R_Cycles,R_Cycles,-SNCPU_CYCLE_FAST
+    andi t1,R_Addr,3
+    addu t2,t0,t1
+    sb R_Data,SA1_EE_REGS+0x50(t2)
+    srl t1,R_Data,8
+    sb t1,SA1_EE_REGS+0x51(t2)
+    andi t2,R_Addr,3
+    beq t2,zr,_SNCPU_SA1MathWriteModeWord
+    xori t2,t2,1
+    beq t2,zr,_SNCPU_SA1MathWriteOperandOneWord
+    nop
+    sh R_Data,SA1_EE_MATH_OP2(t0)
+    SA1_MATH_CLOCK(t2,t1)
+    sw t2,SA1_EE_MATH_START(t0)
+    addiu t1,zr,1
+    b _SNCPU_SA1MathWriteWordDone
+    sb t1,SA1_EE_MATH_PENDING(t0)
+
+_SNCPU_SA1MathWriteModeWord:
+    sb t1,SA1_EE_MATH_OP1(t0)
+    andi t2,R_Data,2
+    beq t2,zr,_SNCPU_SA1MathWriteWordDone
+    nop
+    sd zr,SA1_EE_MATH_RESULT(t0)
+    b _SNCPU_SA1MathWriteWordDone
+    sb zr,SA1_EE_MATH_OVERFLOW(t0)
+
+_SNCPU_SA1MathWriteOperandOneWord:
+    sh R_Data,SA1_EE_MATH_OP1(t0)
+
+_SNCPU_SA1MathWriteWordDone:
+    srl R_Data,R_Data,8
+    jr ra
+    sb R_Data,SNCPU_uOpenBus
+
 #undef SA1_MATH_CLOCK
 #undef SA1_MATH_SAVE
