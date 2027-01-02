@@ -3,6 +3,7 @@
 # step which may remove an expired rolling nightly even if a build fails.
 set -euo pipefail
 preview_tag=1.1.2-pre1
+stable_tag=${preview_tag%-pre*}
 nightly_tag=nightly
 marker='<!-- snesticle-auto-nightly-v1 -->'
 notes=docs/releases/1.1.2-pre1.md
@@ -21,7 +22,8 @@ emit() { printf 'publish=%s\n' "$1" >> "${GITHUB_OUTPUT:?}"; }
 
 case "${1:-}" in
 plan)
-    if ! current_main; then emit none; exit 0; fi
+    # The stable tag closes this preview cycle, even if old preview tags remain.
+    if tag_exists "$stable_tag" || ! current_main; then emit none; exit 0; fi
     # Do not overwrite or delete any fixed preview or stable release.
     if ! tag_exists "$preview_tag"; then
         [[ -s "$notes" ]] && emit preview || emit none
@@ -47,6 +49,10 @@ plan)
     ;;
 publish)
     mode=${2:?}
+    if tag_exists "$stable_tag"; then
+        echo "The stable tag $stable_tag closes this preview cycle."
+        exit 0
+    fi
     # A slow workflow must never publish an ELF for a stale main head.
     if ! current_main; then echo "Superseded main build; skipping publication."; exit 0; fi
     mkdir -p dist/publish
