@@ -1154,6 +1154,10 @@ Bool SNCPUSA1ExecutePairedBWMove(SNCpuT *sa1, const SNCPUSA1WordPollCache *cache
     Uint32 totalTicks=0, lastTicks=0, slices=0, active=0, retired=0;
     Uint32 p=sa1->Regs.rP, bus=sa1->uOpenBus, a=sa1->Regs.rA.w;
     const Uint32 originalMarked=marked;
+    Bool canRepeat=!(period&1u) && count>=8u;
+    Uint32 first=0, repeatLead=0, repeatRetired=0, repeatActive=0;
+    Uint32 repeatP=0, repeatA=0, repeatBus=0;
+    Int32 repeatPhase=-1;
     for (Uint32 i=0; i<count; ++i,clock+=period) {
         g_SNCPU_SA1BusEventInfo[events++]=romEvent|(clock-sourceClocks);
         g_SNCPU_SA1BusEventInfo[events++]=readEvent|clock;
@@ -1194,6 +1198,50 @@ Bool SNCPUSA1ExecutePairedBWMove(SNCpuT *sa1, const SNCPUSA1WordPollCache *cache
             bus=q->bus;
             si=q->next;
         } while (saClock<deadline);
+
+        if (canRepeat && romEnd<=saClock && iramEnd<=saClock && i+2u<count) {
+            /* No previous fetch can contend again. Once the same wait
+               state recurs, an even host period repeats the bus schedule
+               with both clocks shifted by the same amount. */
+            const Uint32 lead=saClock-deadline;
+            if (repeatPhase<0) {
+                repeatPhase=si;
+                repeatLead=lead;
+                repeatP=p;
+                repeatA=a;
+                repeatBus=bus;
+                repeatRetired=retired;
+                repeatActive=active;
+                first=i;
+            } else if (si==repeatPhase && lead==repeatLead && p==repeatP &&
+                       a==repeatA && bus==repeatBus) {
+                const Uint32 length=i-first;
+                const Uint32 repeats=(count-1u-i)/length;
+                const Uint32 skipped=repeats*length;
+                canRepeat=FALSE;
+                if (!skipped) continue;
+
+                /* Preserve the full history for a discontinuous clock
+                   change. All skipped ROM events finish behind the new
+                   cursor. The exit still materializes live BW-RAM rows. */
+                for (Uint32 j=0; j<skipped; ++j) {
+                    clock+=period;
+                    g_SNCPU_SA1BusEventInfo[events++]=romEvent|(clock-sourceClocks);
+                    g_SNCPU_SA1BusEventInfo[events++]=readEvent|clock;
+                }
+                marked=events;
+                g_SNCPU_SA1BusLazyHistory=TRUE;
+                i+=skipped;
+                last=clock;
+                lastTicks=period>>1;
+                totalTicks+=skipped*lastTicks;
+                deadline+=skipped*lastTicks*SNCPU_CYCLE_FAST;
+                saClock+=skipped*lastTicks*SNCPU_CYCLE_FAST;
+                slices+=skipped;
+                retired+=repeats*(retired-repeatRetired);
+                active+=repeats*(active-repeatActive);
+            }
+        }
     }
 
     /* No instruction in the paired wait uses BW-RAM. Materialize any
