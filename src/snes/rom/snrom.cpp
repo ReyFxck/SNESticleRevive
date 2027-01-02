@@ -776,9 +776,8 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 			}
 		}
 
-		// OBC1 (Metal Combat: Falcon's Revenge): o cartucho reporta
-		// RomType 0x13, que cairia no case de SuperFX. E' o unico jogo
-		// OBC1 -> detecta pelo titulo e corrige o flag.
+		// OBC1 uses type $25, map $30. Retain the title fallback for
+		// older dumps with a modified cartridge header.
 		{
 			char t[13];
 			int k;
@@ -789,7 +788,8 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 				t[k] = c;
 			}
 			t[12] = 0;
-			if (!strncmp(t, "METAL COMBAT", 12))
+			if ((pCartInfo->RomType == 0x25 && pCartInfo->RomMakeup == 0x30) ||
+			    !strncmp(t, "METAL COMBAT", 12))
 			{
 				m_Flags &= ~SNROM_FLAG_SUPERFX;
 				m_Flags |=  SNROM_FLAG_OBC1;

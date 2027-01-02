@@ -83,9 +83,12 @@ public:
     void    SaveState(void *pState, Int32 nStateBytes);
     void    RestoreState(void *pState, Int32 nStateBytes);
     Int32   GetStateSize();
+    const Char *GetStateUnavailableReason() const;
 
     Int32   GetSRAMBytes();
     Uint8   *GetSRAMData();
+    Uint32  GetCartridgeRAMBytes() const { return m_uSramSize; }
+    void    RestoreBatteryClock();
 
 	virtual const char *GetString(StringE eString);
     virtual Uint32 GetSampleRate() {return 32000;}
@@ -93,6 +96,7 @@ public:
     static const Char *GetRegName(Uint32 uAddr);
 
 private:
+	Uint32      GetCartridgeStateHardware() const;
 	SNCpuT		m_Cpu;
 	SnesPPU		m_PPU;
 	SnesDMAC	m_DMAC;
@@ -192,7 +196,7 @@ private:
 	Uint16		m_uLightGunLatchY;
 	Int32		m_nLightGunLatchCycle;
 	Uint8		m_Ram[SNES_RAMSIZE] _ALIGN(16);
-	Uint8		m_SRam[SNES_SRAMSIZE] _ALIGN(16);
+	Uint8		m_SRam[SNES_SRAMSIZE + SNSRTC::BatteryBytes] _ALIGN(16);
 
 private:
 	static Uint8 SNCPU_TRAPFUNC ReadMem(SNCpuT *pCpu, Uint32 uAddr);

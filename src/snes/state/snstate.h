@@ -60,6 +60,19 @@ struct SNStateSPCDSPT
 	SNSpcChannelT	m_Channels[SNSPCDSP_CHANNEL_NUM];
 };
 
+/* Cartridge devices and optional peripherals have their own payload. Large
+   battery-backed memories can use the entire legacy SRAM array. */
+struct SNCartridgeStateT
+{
+    static constexpr Uint32 Magic = 0x31545243; // CRT1
+    static constexpr size_t AccessoryBytes = 1024;
+    Uint32 magic;
+    Uint32 hardware;
+    Uint8 chip[SNCX4::StateBytes];
+    SNMSU1::State msu1;
+    Uint8 accessory[AccessoryBytes];
+};
+
 struct SnesStateT
 {
 	Uint8			Tag[4];
@@ -79,9 +92,21 @@ struct SnesStateT
 	Uint8			SpcRam[SNSPC_RAM_SIZE];
 	Uint8			SRam[SNES_SRAMSIZE];
     SNSpcPortStateT APUPorts;
+    alignas(SA1SaveState) SNCartridgeStateT Cartridge;
 };
 
 static constexpr size_t SNStateLegacyBytes = offsetof(SnesStateT, APUPorts);
+static constexpr size_t SNStatePreviousBytes = offsetof(SnesStateT, Cartridge);
+static_assert(SNStatePreviousBytes ==
+    ((offsetof(SnesStateT, APUPorts) + sizeof(SNSpcPortStateT) + alignof(SnesStateT) - 1) &
+     ~(alignof(SnesStateT) - 1)), "cartridge extension follows the previous payload");
+static_assert(sizeof(SNDSP1State) <= sizeof(SNCartridgeStateT::chip), "DSP-1 snapshot fits");
+static_assert(sizeof(SNDSP2State) <= sizeof(SNCartridgeStateT::chip), "DSP-2 snapshot fits");
+static_assert(SNOBC1::StateBytes <= sizeof(SNCartridgeStateT::chip), "OBC1 snapshot fits");
+static_assert(SNSDD1::StateBytes <= sizeof(SNCartridgeStateT::chip), "S-DD1 snapshot fits");
+static_assert(sizeof(SNSRTC::State) <= sizeof(SNCartridgeStateT::chip), "S-RTC snapshot fits");
+static_assert(SNGSU::StateBytes <= sizeof(SNCartridgeStateT::chip), "GSU snapshot fits");
+static_assert(sizeof(SNST018::State) <= sizeof(SNCartridgeStateT::chip), "ST018 snapshot fits");
 
 /* DSP-4 carts have at most a small battery SRAM. Reserve the last 8 KiB
    of the legacy 256 KiB SRAM snapshot for a versioned chip-only blob.
@@ -104,7 +129,7 @@ static constexpr size_t SNStateCX4Offset = SNES_SRAMSIZE - SNCX4::StateBytes;
 
 static constexpr size_t SNStateMSU1Offset = SNES_SRAMSIZE - 65536;
 // Optional controller state in unused snapshot SRAM, below the chip slots.
-static constexpr size_t SNStateAccessoryBytes = 1024;
+static constexpr size_t SNStateAccessoryBytes = SNCartridgeStateT::AccessoryBytes;
 static constexpr size_t SNStateAccessoryOffset = SNStateMSU1Offset - SNStateAccessoryBytes;
 
 static_assert(sizeof(SNMSU1::State) <= SNStateGSUOffset-SNStateMSU1Offset, "independent MSU1 and GSU state slots");

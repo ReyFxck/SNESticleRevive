@@ -11,6 +11,7 @@
 
 SNDSP2::SNDSP2()
 {
+    memset(static_cast<SNDSP2State *>(this), 0, sizeof(SNDSP2State));
     Reset();
 }
 
@@ -31,6 +32,20 @@ void SNDSP2::Reset()
 }
 
 //  Comandos
+
+bool SNDSP2::Restore(const SNDSP2State &state)
+{
+    if (state.m_nIn < 0 || state.m_nIn > 512 || state.m_iIn < 0 || state.m_iIn > 512 ||
+        state.m_nOut < 0 || state.m_nOut > 512 || state.m_iOut < 0 || state.m_iOut > 512 ||
+        (state.m_nOut && state.m_iOut >= state.m_nOut) ||
+        state.m_Op05Len < 0 || state.m_Op05Len > 255 ||
+        state.m_Op06Len < 0 || state.m_Op06Len > 255 ||
+        state.m_Op0DInLen < 0 || state.m_Op0DInLen > 255 ||
+        state.m_Op0DOutLen < 0 || state.m_Op0DOutLen > 255)
+        return false;
+    static_cast<SNDSP2State &>(*this) = state;
+    return true;
+}
 
 // op01: rearranjo de bitplane (32 bytes in -> 32 bytes out).  Cada bloco
 // de 4 bytes de entrada gera 2 bytes na metade baixa e 2 na metade alta

@@ -40,9 +40,12 @@
 class SNSDD1
 {
 public:
+    static constexpr unsigned StateBytes = 8;
     SNSDD1();
 
     void  Reset();
+    void  SaveState(Uint8 *data) const;
+    void  RestoreState(const Uint8 *data);
 
     // ---- registradores $4800-$4807 ----
     Uint8 ReadReg(Uint32 uAddr);
@@ -67,7 +70,7 @@ public:
     void  Decompress(Uint8 *pOut, const Uint8 *pIn, Int32 len);
 
 private:
-    Uint8 m_Reg[8];        // $4800-$4807
+    Uint8 m_Reg[StateBytes]; // $4800-$4807
     Bool  m_bMapDirty;
 
     // ---- estado do descompressor ----

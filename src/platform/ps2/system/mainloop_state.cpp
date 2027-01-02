@@ -187,18 +187,30 @@ static Bool _MainLoopSramEnsureSystemDirectory()
            MemCardEnsureSaveDirectory(Directory);
 }
 
-static Uint32 _CalcChecksum(Uint32 *pData, Uint32 nWords)
+static Uint32 _CalcChecksum(const Uint8 *data, Uint32 bytes)
 {
-    Uint32 uSum = 0;
+    return (Uint32)mz_crc32(MZ_CRC32_INIT, data, bytes);
+}
 
-    while (nWords > 0)
+static Bool _MainLoopReadSRAM(Char *path, Uint8 *data, Int32 bytes, Bool *migrate)
+{
+    if (!data || (s_SramHostFs && !HostFsSupportIsEnabled()))
+        return FALSE;
+    if (MemCardReadFile(path, data, bytes))
+        return TRUE;
+
+    // Older RTC cartridges and imported saves can have just the game RAM.
+    if (_pSystem == _pSnes)
     {
-        uSum += pData[0];
-        pData++;
-        nWords--;
+        const Uint32 legacyBytes = _pSnes->GetCartridgeRAMBytes();
+        if (legacyBytes && legacyBytes < (Uint32)bytes &&
+            MemCardReadFile(path, data, legacyBytes))
+        {
+            *migrate = TRUE;
+            return TRUE;
+        }
     }
-
-    return uSum;
+    return FALSE;
 }
 
 Bool _MainLoopHasSRAM()
@@ -297,8 +309,7 @@ void _MainLoopLoadSRAM()
         ML_TRACE("SRAM load begin: rom='%s' bytes=%d", _RomName, (int)nSramBytes);
         ML_TRACE("SRAM load path: %s", Path);
 
-        Bool bOk = pSRAM && (!s_SramHostFs || HostFsSupportIsEnabled())
-            ? MemCardReadFile(Path, pSRAM, nSramBytes) : FALSE;
+        Bool bOk = _MainLoopReadSRAM(Path, pSRAM, nSramBytes, &bLegacyLoaded);
         printf("[SRAM] MemCardReadFile -> %d\n", (int)bOk);
 
         /* v1.0.3 and early v1.0.4 builds stored SNES SRAM directly in
@@ -309,7 +320,7 @@ void _MainLoopLoadSRAM()
         {
             Char LegacyPath[1024];
             _MainLoopSramBuildPath(LegacyPath, sizeof(LegacyPath), TRUE);
-            bOk = MemCardReadFile(LegacyPath, pSRAM, nSramBytes);
+            bOk = _MainLoopReadSRAM(LegacyPath, pSRAM, nSramBytes, &bLegacyLoaded);
             if (bOk)
             {
                 bLegacyLoaded = TRUE;
@@ -320,7 +331,9 @@ void _MainLoopLoadSRAM()
 
         if (bOk)
         {
-            _MainLoop_SRAMChecksum = _CalcChecksum((Uint32 *)pSRAM, nSramBytes / 4);
+            if (_pSystem == _pSnes)
+                _pSnes->RestoreBatteryClock();
+            _MainLoop_SRAMChecksum = _CalcChecksum(pSRAM, nSramBytes);
             ConPrint("SRAM loaded: %s\n", Path);
             printf("[SRAM] load OK checksum=%08X\n",
                    (unsigned int)_MainLoop_SRAMChecksum);
@@ -337,10 +350,7 @@ void _MainLoopLoadSRAM()
            dirty detection. Legacy SNES data is copied on the next save. */
         if (pSRAM)
         {
-            _MainLoop_SRAMChecksum = _CalcChecksum(
-                (Uint32 *)pSRAM,
-                nSramBytes / 4
-            );
+            _MainLoop_SRAMChecksum = _CalcChecksum(pSRAM, nSramBytes);
         }
         _MainLoop_SRAMUpdated = bLegacyLoaded;
     }
@@ -367,7 +377,7 @@ Bool _MainLoopForceCheckSRAM()
         Uint8 *pSRAM = _pSystem->GetSRAMData();
         Uint32 uChecksum;
 
-        uChecksum = _CalcChecksum((Uint32 *)pSRAM, nSramBytes / 4);
+        uChecksum = _CalcChecksum(pSRAM, nSramBytes);
 
         if (_MainLoop_SRAMChecksum != uChecksum)
         {
@@ -414,8 +424,7 @@ Bool _MainLoopCheckSRAM()
            the save block at all. */
 
         /* The full-SRAM checksum used to run every frame (60Hz).
-           For larger carts (up to MAINLOOP_MAXSRAMSIZE = 64 KB,
-           i.e. 16k u32 adds) that's pure busywork: the only
+           For larger carts that's busywork: the only
            consumer is the _MainLoop_SRAMUpdated dirty bit that
            _MenuEnable polls when the user opens the menu, which
            never needs frame-accurate freshness. Run the check
@@ -434,7 +443,7 @@ Bool _MainLoopCheckSRAM()
 
         PROF_ENTER("_MainLoopCheckSRAM");
 
-        uChecksum = _CalcChecksum((Uint32 *)pSRAM, nSramBytes / 4);
+        uChecksum = _CalcChecksum(pSRAM, nSramBytes);
 
         if (_MainLoop_SRAMChecksum != uChecksum)
         {
@@ -1322,20 +1331,6 @@ static void _MainLoopStateDeleteSettings()
     _MainLoop_StateConfigPath[0] = 0;
 }
 
-static const Char *_MainLoopStateGetUnsupportedChip(Uint32 uFlags)
-{
-    /* SA-1, DSP-3/4 and SPC7110 are serialized in SnesStateT; the coprocessors below
-       still need dedicated snapshots before their state UI can be enabled. */
-    if (uFlags & SNROM_FLAG_GAMEBOY) return "Super Game Boy";
-    if (uFlags & SNROM_FLAG_DSP1)    return "DSP-1";
-    if (uFlags & SNROM_FLAG_DSP2)    return "DSP-2";
-    if (uFlags & SNROM_FLAG_OBC1)    return "OBC1";
-    if (uFlags & SNROM_FLAG_CX4)     return "CX4";
-    if (uFlags & SNROM_FLAG_SDD1)    return "S-DD1";
-    if (uFlags & SNROM_FLAG_SRTC)    return "S-RTC";
-    return NULL;
-}
-
 static Bool _MainLoopStateCheckAvailability(Char *pReason, Int32 nReasonBytes)
 {
     const Char *pChip;
@@ -1369,37 +1364,10 @@ static Bool _MainLoopStateCheckAvailability(Char *pReason, Int32 nReasonBytes)
         return FALSE;
     }
 
-    if (_pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP4) &&
-        (Uint32)_pSnes->GetSRAMBytes() > SNStateDSP4Offset)
-    {
-        snprintf(pReason, nReasonBytes, "DSP-4 state cannot fit beside cartridge SRAM.");
-        return FALSE;
-    }
-
-    if (_pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_DSP3) &&
-        (Uint32)_pSnes->GetSRAMBytes() > SNStateDSP3Offset)
-    {
-        snprintf(pReason, nReasonBytes, "DSP-3 state cannot fit beside cartridge SRAM.");
-        return FALSE;
-    }
-
-    if (_pSystem == _pSnes && (_pSnesRom->m_Flags & SNROM_FLAG_SUPERFX) &&
-        (Uint32)_pSnes->GetSRAMBytes() > SNStateGSUOffset)
-    {
-        snprintf(pReason, nReasonBytes, "SuperFX state cannot fit beside cartridge SRAM.");
-        return FALSE;
-    }
-    if(_pSystem==_pSnes && _pSnes->HasMSU1() &&
-       (Uint32)_pSnes->GetSRAMBytes()>SNStateMSU1Offset){
-        snprintf(pReason,nReasonBytes,"MSU-1 state cannot fit beside cartridge SRAM.");
-        return FALSE;
-    }
-    pChip = _pSystem == _pSnes
-        ? _MainLoopStateGetUnsupportedChip(_pSnesRom->m_Flags)
-        : NULL;
+    pChip = _pSystem == _pSnes ? _pSnes->GetStateUnavailableReason() : NULL;
     if (pChip)
     {
-        snprintf(pReason, nReasonBytes, "%s state is not serialized yet.", pChip);
+        snprintf(pReason, nReasonBytes, "%s", pChip);
         return FALSE;
     }
 
@@ -1426,7 +1394,7 @@ static Bool _MainLoopStateCheckAvailability(Char *pReason, Int32 nReasonBytes)
             ? "Ready: NES cartridge and mapper state."
             : ((_pSnesRom->m_Flags & SNROM_FLAG_SA1)
                 ? "Ready: SNES + SA-1 state."
-                : "Ready: base SNES hardware.")
+                : "Ready: SNES cartridge state.")
     );
     return TRUE;
 }
@@ -2122,6 +2090,12 @@ static void _MainLoopStateBuildBankPath(
 
 /* Header result: 1 = valid/current ROM, 0 = missing,
    -1 = incomplete/corrupt, -2 = valid format but another ROM. */
+static Bool _MainLoopStateIsSnesPayloadSize(Uint32 bytes)
+{
+    return bytes == SNStateLegacyBytes || bytes == SNStatePreviousBytes ||
+           bytes == sizeof(SnesStateT);
+}
+
 static Int32 _MainLoopStateReadHeader(
     const Char *pPath,
     Int32 iSlot,
@@ -2160,7 +2134,7 @@ static Int32 _MainLoopStateReadHeader(
     }
     else if (pHeader->Reserved[3] == 0)
         nExpectedPayloadBytes = (Uint32)SNStateLegacyBytes;
-    else if (pHeader->Reserved[3] != sizeof(SnesStateT))
+    else if (!_MainLoopStateIsSnesPayloadSize(pHeader->Reserved[3]))
         return -1;
     bPayloadLayoutValid =
         (pHeader->Reserved[0] == MAINLOOP_STATE_PAYLOAD_RAW &&
@@ -2227,10 +2201,10 @@ static Bool _MainLoopStateReadPayload(
     }
     else
     {
-        // Old SNES banks omit the appended APUIO queue. Verify the CRC of
-        // their original byte count and zero the new extension before load.
+        // Verify the CRC using the original byte count. Missing extensions
+        // are zeroed before restoring either historical SNES payload.
         nStateBytes = Header.Reserved[3] ? Header.Reserved[3] : (Uint32)SNStateLegacyBytes;
-        if (nStateBytes != SNStateLegacyBytes && nStateBytes != sizeof(SnesStateT)) {
+        if (!_MainLoopStateIsSnesPayloadSize(nStateBytes)) {
             fclose(pFile);
             return FALSE;
         }
@@ -2534,10 +2508,7 @@ Bool _MainLoopLoadState()
             _MainLoop_SaveCounter = 0;
             if (nSramBytes > 0)
             {
-                _MainLoop_SRAMChecksum = _CalcChecksum(
-                    (Uint32 *)_pSystem->GetSRAMData(),
-                    nSramBytes / 4
-                );
+                _MainLoop_SRAMChecksum = _CalcChecksum(_pSystem->GetSRAMData(), nSramBytes);
                 _MainLoop_SRAMUpdated = TRUE;
             }
 

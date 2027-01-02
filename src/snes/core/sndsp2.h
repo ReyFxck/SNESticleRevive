@@ -30,18 +30,8 @@
 #include "types.h"
 #include "sndsp.h"
 
-class SNDSP2 : public ISNDSP
+struct SNDSP2State
 {
-public:
-    SNDSP2();
-
-    // ISNDSP
-    void  Reset();
-    void  WriteData(Uint32 uAddr, Uint8 uData);
-    Uint8 ReadData (Uint32 uAddr);
-    Uint8 ReadStatus(Uint32 uAddr);
-
-private:
     // ---- estado do protocolo (byte-oriented) ----
     Uint8 m_uCommand;       // opcode atual
     Bool  m_bWaitCmd;       // esperando byte de comando
@@ -56,7 +46,23 @@ private:
     Bool  m_bOp05HasLen; Int32 m_Op05Len;
     Bool  m_bOp06HasLen; Int32 m_Op06Len;
     Bool  m_bOp0DHasLen; Int32 m_Op0DInLen, m_Op0DOutLen;
+};
 
+class SNDSP2 : public ISNDSP, private SNDSP2State
+{
+public:
+    SNDSP2();
+
+    const SNDSP2State &GetState() const { return *this; }
+    bool Restore(const SNDSP2State &state);
+
+    // ISNDSP
+    void  Reset();
+    void  WriteData(Uint32 uAddr, Uint8 uData);
+    Uint8 ReadData (Uint32 uAddr);
+    Uint8 ReadStatus(Uint32 uAddr);
+
+private:
     void Execute(Uint8 uLastByte);
     void DoOp01();   // conversao de bitplane (32->32)
     void DoOp05();   // overlay com transparencia

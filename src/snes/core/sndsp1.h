@@ -34,10 +34,50 @@
 #include "types.h"
 #include "sndsp.h"
 
-class SNDSP1 : public ISNDSP
+struct SNDSP1State
+{
+    // -------- estado do barramento --------
+    Uint8   m_uSR;             // byte alto do status register
+    Uint16  m_uDR;             // data register interno (16-bit)
+    Uint8   m_uFsmState;
+    Uint8   m_uCommand;        // opcode atual em execucao
+    Uint16  m_uDataCounter;    // indice da palavra atual no buffer
+    Uint8   m_bFreeze;         // op1A/2A/3A: trava o chip
+
+    // -------- buffers de palavras --------
+    // 7 entradas e' o max usado por qualquer comando do DSP-1
+    // (Parameter).  Saidas vao ate 1024 palavras (MemoryDump op1F).
+    Int16   m_InWords [8];
+    Int16   m_OutWords[1024];
+
+    // Estado matematico compartilhado entre comandos (replica o RAM
+    // interno do chip).  Nomes seguem o documento de RE publico.
+    Int16   m_MatA[3][3];
+    Int16   m_MatB[3][3];
+    Int16   m_MatC[3][3];
+
+    Int16   m_CentreX, m_CentreY, m_CentreZ;
+    Int16   m_CentreZ_C, m_CentreZ_E;
+    Int16   m_VOffset;
+    Int16   m_Les, m_C_Les, m_E_Les;
+    Int16   m_SinAas, m_CosAas;
+    Int16   m_SinAzs, m_CosAzs;
+    Int16   m_SinAZS, m_CosAZS;
+    Int16   m_SecAZS_C1, m_SecAZS_E1;
+    Int16   m_SecAZS_C2, m_SecAZS_E2;
+    Int16   m_Nx, m_Ny, m_Nz;
+    Int16   m_Gx, m_Gy, m_Gz;
+    Int16   m_Hx, m_Hy;
+    Int16   m_Vx, m_Vy, m_Vz;
+};
+
+class SNDSP1 : public ISNDSP, private SNDSP1State
 {
 public:
     SNDSP1();
+
+    const SNDSP1State &GetState() const { return *this; }
+    bool Restore(const SNDSP1State &state);
 
     // ISNDSP
     void  Reset();
@@ -70,41 +110,8 @@ private:
 
     enum FsmState { FSM_WAIT_CMD = 0, FSM_READ_DATA = 1, FSM_WRITE_DATA = 2 };
 
-    // -------- estado do barramento --------
-    Uint8   m_uSR;             // byte alto do status register
-    Uint16  m_uDR;             // data register interno (16-bit)
-    Uint8   m_uFsmState;
-    Uint8   m_uCommand;        // opcode atual em execucao
-    Uint16  m_uDataCounter;    // indice da palavra atual no buffer
-    Uint8   m_bFreeze;         // op1A/2A/3A: trava o chip
     Bool    m_bTargetYSubtract; // compatibilidade restrita a Pilotwings
     Bool    m_bOriginalDistanceBug; // op28 do DSP-1/1A anterior ao DSP-1B
-
-    // -------- buffers de palavras --------
-    // 7 entradas e' o max usado por qualquer comando do DSP-1
-    // (Parameter).  Saidas vao ate 1024 palavras (MemoryDump op1F).
-    Int16   m_InWords [8];
-    Int16   m_OutWords[1024];
-
-    // Estado matematico compartilhado entre comandos (replica o RAM
-    // interno do chip).  Nomes seguem o documento de RE publico.
-    Int16   m_MatA[3][3];
-    Int16   m_MatB[3][3];
-    Int16   m_MatC[3][3];
-
-    Int16   m_CentreX, m_CentreY, m_CentreZ;
-    Int16   m_CentreZ_C, m_CentreZ_E;
-    Int16   m_VOffset;
-    Int16   m_Les, m_C_Les, m_E_Les;
-    Int16   m_SinAas, m_CosAas;
-    Int16   m_SinAzs, m_CosAzs;
-    Int16   m_SinAZS, m_CosAZS;
-    Int16   m_SecAZS_C1, m_SecAZS_E1;
-    Int16   m_SecAZS_C2, m_SecAZS_E2;
-    Int16   m_Nx, m_Ny, m_Nz;
-    Int16   m_Gx, m_Gy, m_Gz;
-    Int16   m_Hx, m_Hy;
-    Int16   m_Vx, m_Vy, m_Vz;
 
     // FSM
     void FsmStep(bool bRead, Uint8 &rData);

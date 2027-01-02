@@ -12,12 +12,18 @@
 class SNSRTC
 {
 public:
+    static constexpr unsigned BatteryBytes = 20;
+    struct State { Uint8 regs[BatteryBytes]; Int32 mode, index; };
     SNSRTC();
 
     void  Reset();
 
     Uint8 ReadReg();          // leitura de $2800
-    void  WriteReg(Uint8 d);  // escrita em $2801
+    Bool  WriteReg(Uint8 d);  // TRUE when a new battery clock was written
+    void  SaveBattery(Uint8 *data) const;
+    void  RestoreBattery(const Uint8 *data);
+    State GetState() const;
+    bool  Restore(const State &state);
 
 #ifdef SNSRTC_TESTHOOK
     // para a bancada de testes: injeta um tempo fixo e expoe os registradores
@@ -32,7 +38,7 @@ public:
 private:
     enum { RTCM_Ready = 0, RTCM_Command, RTCM_Read, RTCM_Write };
 
-    Uint8 m_Reg[20];   // 0..12 = nibbles de data/hora; 16..19 = timestamp
+    Uint8 m_Reg[BatteryBytes]; // 0..12 = calendar nibbles; 16..19 = timestamp
     Int32 m_Mode;
     Int32 m_Index;
 
@@ -41,6 +47,7 @@ private:
 #endif
 
     Uint32 GetTime();
+    void   SetTimestamp(Uint32 stamp);
     void   UpdateTime();
     Uint32 Weekday(Uint32 year, Uint32 month, Uint32 day);
     void   SyncFromHost();

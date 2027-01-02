@@ -310,15 +310,19 @@ and reuse the header scan without rereading the payload after a successful
 write, reducing slow device I/O; existing uncompressed version-1 banks remain
 loadable.
 
-Save states cover **base SNES hardware** and **iNES cartridge games**. NES
+Save states cover **base SNES hardware**, supported cartridge chips and
+**iNES cartridge games**. SNES snapshots cover SA-1, Super FX, DSP-1 through
+DSP-4, CX4, OBC1, S-DD1, S-RTC, SPC7110, SETA ST010/ST011/ST018, MSU-1 and
+Sufami Turbo. ST011/ST018 require the same firmware used when saving. New
+snapshots store cartridge registers and internal RAM separately from battery
+RAM and can reopen compatible older banks. S-RTC retains its battery-backed
+clock in a trailer, and SRAM-only saves can still be loaded. NES
 states preserve CPU, RAM, PPU, CHR RAM, pAPU, cartridge SRAM, active bank
 mappings, mapper RAM, mapper registers/latches and IRQ counters; bank mappings
 are stored as region/offset references instead of process pointers, so a state
 remains valid after restarting the emulator. FDS states are not supported.
 
-SNES games using DSP, SuperFX, CX4, OBC1, S‑DD1, S‑RTC or Super Game Boy
-hardware are still rejected with an explicit message until those coprocessor
-states are serialized.
+Super Game Boy save states are unavailable.
 
 </details>
 
@@ -941,8 +945,8 @@ Release notes are published directly on the [GitHub Releases](https://github.com
 
 
 **SNES**
-- Save states currently support base-hardware games only; coprocessor games
-  are blocked until each extra chip has complete serialization.
+- Cartridge save-state coverage and firmware requirements are listed in the
+  Save States section above.
 - **Final Fight 2** — correcting the rectangular OBSEL 6/7 sizes was necessary
   but did not fix the reported gameplay scene by itself. r17 removes a GIF-DMA
   race that let the GS read a scanline while the CPU reused its source buffer,

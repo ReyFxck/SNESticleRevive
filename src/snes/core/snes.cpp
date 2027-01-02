@@ -1246,7 +1246,8 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 		#if SNDBG_LOG
 		g_DbgChipWrites[SNDBG_CHIP_SRTC]++;
 		#endif
-		pSnes->m_SRTC.WriteReg(uData);
+		if (pSnes->m_SRTC.WriteReg(uData))
+			pSnes->m_SRTC.SaveBattery(pSnes->m_SRam + pSnes->m_uSramSize);
 		return;
 	}
 
@@ -2468,6 +2469,8 @@ void SnesSystem::Reset()
 
 	memset(m_Ram, 0, sizeof(m_Ram));
 	memset(m_SRam, 0, sizeof(m_SRam));
+	if (m_bSRTC)
+		m_SRTC.SaveBattery(m_SRam + m_uSramSize);
 
 	// reset cpu
 	SNCPUReset(&m_Cpu, true);
@@ -6170,25 +6173,26 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 
 Int32 SnesSystem::GetSRAMBytes()
 {
-    if (m_pRom)
-    {
-        return m_pRom->GetSRAMBytes() + ((m_pRom->m_Flags&SNROM_FLAG_SPC7110_RTC)?SNSPC7110::RTC4513::BatteryBytes:0);
-    } else
-    {
+    if (!m_pRom)
         return 0;
-    }
+
+    Uint32 bytes = m_uSramSize;
+    if (m_pRom->m_Flags & SNROM_FLAG_SPC7110_RTC)
+        bytes += SNSPC7110::RTC4513::BatteryBytes;
+    if (m_bSRTC)
+        bytes += SNSRTC::BatteryBytes;
+    return (Int32)bytes;
 }
 
 Uint8 *SnesSystem::GetSRAMData()
 {
-    if (m_pRom && (m_pRom->GetSRAMBytes()>0))
-    {
-        return m_SRam;
-    } else
-    {
-        return 0;
-    }
+    return GetSRAMBytes() > 0 ? m_SRam : NULL;
+}
 
+void SnesSystem::RestoreBatteryClock()
+{
+    if (m_bSRTC)
+        m_SRTC.RestoreBattery(m_SRam + m_uSramSize);
 }
 
 const char *SnesSystem::GetString(StringE eString)

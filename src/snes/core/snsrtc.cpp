@@ -69,7 +69,7 @@ void SNSRTC::SyncFromHost()
         Uint32 hour    = (Uint32)g->tm_hour;
         Uint32 day     = (Uint32)g->tm_mday;
         Uint32 month   = (Uint32)(g->tm_mon + 1);
-        Uint32 year    = (Uint32)(g->tm_year + 1900);
+        Uint32 year    = (Uint32)(g->tm_year + 900); // S-RTC encodes year minus 1000.
         Uint32 weekday = (Uint32)g->tm_wday;
 
         if (second > 59) second = 59;   // segundo bissexto -> clampa
@@ -89,15 +89,55 @@ void SNSRTC::SyncFromHost()
         m_Reg[12] = (Uint8)(weekday % 7);
     }
 
-    m_Reg[16] = (Uint8)(t >> 0);
-    m_Reg[17] = (Uint8)(t >> 8);
-    m_Reg[18] = (Uint8)(t >> 16);
-    m_Reg[19] = (Uint8)(t >> 24);
+    SetTimestamp(t);
+}
+
+void SNSRTC::SetTimestamp(Uint32 stamp)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        m_Reg[16 + i] = (Uint8)(stamp >> (8 * i));
+}
+
+void SNSRTC::SaveBattery(Uint8 *data) const
+{
+    memcpy(data, m_Reg, BatteryBytes);
+}
+
+void SNSRTC::RestoreBattery(const Uint8 *data)
+{
+    for (unsigned i = 0; i < 13; ++i)
+        if (data[i] > 15) return;
+    memcpy(m_Reg, data, BatteryBytes);
+    m_Mode = RTCM_Read;
+    m_Index = -1;
+}
+
+SNSRTC::State SNSRTC::GetState() const
+{
+    State state = {};
+    SaveBattery(state.regs);
+    state.mode = m_Mode;
+    state.index = m_Index;
+    return state;
+}
+
+bool SNSRTC::Restore(const State &state)
+{
+    if (state.mode < RTCM_Ready || state.mode > RTCM_Write ||
+        state.index < -1 || state.index > 13)
+        return false;
+    for (unsigned i = 0; i < 13; ++i)
+        if (state.regs[i] > 15) return false;
+    memcpy(m_Reg, state.regs, BatteryBytes);
+    m_Mode = state.mode;
+    m_Index = state.index;
+    return true;
 }
 
 void SNSRTC::UpdateTime()
 {
-    Uint32 rtc_time = (Uint32)(m_Reg[16] | (m_Reg[17] << 8) | (m_Reg[18] << 16) | (m_Reg[19] << 24));
+    const Uint32 rtc_time = Uint32(m_Reg[16]) | (Uint32(m_Reg[17]) << 8) |
+                            (Uint32(m_Reg[18]) << 16) | (Uint32(m_Reg[19]) << 24);
     Uint32 current  = GetTime();
 
     // diff em segundos, compensando overflow/underflow do contador de 32 bits
@@ -107,7 +147,7 @@ void SNSRTC::UpdateTime()
     if (diff > 0x7FFFFFFFu)
         diff = 0;
 
-    if (diff > 0)
+    if (diff > 0 && m_Reg[8] >= 1 && m_Reg[8] <= 12 && (m_Reg[6] || m_Reg[7]))
     {
         Uint32 second  = m_Reg[0] + m_Reg[1] * 10;
         Uint32 minute  = m_Reg[2] + m_Reg[3] * 10;
@@ -121,19 +161,13 @@ void SNSRTC::UpdateTime()
         month--;
         year += 1000;
 
-        second += diff;
-        while (second >= 60)
+        const Uint32 seconds = second + 60 * minute + 3600 * hour + diff;
+        second = seconds % 60;
+        minute = (seconds / 60) % 60;
+        hour = (seconds / 3600) % 24;
+        Uint32 elapsedDays = seconds / 86400;
+        while (elapsedDays--)
         {
-            second -= 60;
-
-            minute++;
-            if (minute < 60) continue;
-            minute = 0;
-
-            hour++;
-            if (hour < 24) continue;
-            hour = 0;
-
             day++;
             weekday = (weekday + 1) % 7;
             {
@@ -170,10 +204,7 @@ void SNSRTC::UpdateTime()
         m_Reg[12] = (Uint8)(weekday % 7);
     }
 
-    m_Reg[16] = (Uint8)(current >> 0);
-    m_Reg[17] = (Uint8)(current >> 8);
-    m_Reg[18] = (Uint8)(current >> 16);
-    m_Reg[19] = (Uint8)(current >> 24);
+    SetTimestamp(current);
 }
 
 // dia da semana (0=domingo .. 6=sabado). Epoca: 1900-01-01 (segunda).
@@ -229,7 +260,7 @@ Uint8 SNSRTC::ReadReg()
     }
 }
 
-void SNSRTC::WriteReg(Uint8 d)
+Bool SNSRTC::WriteReg(Uint8 d)
 {
     d &= 0x0f;   // so' os 4 bits baixos importam
 
@@ -237,17 +268,17 @@ void SNSRTC::WriteReg(Uint8 d)
     {
         m_Mode  = RTCM_Read;
         m_Index = -1;
-        return;
+        return FALSE;
     }
 
     if (d == 0x0e)
     {
         m_Mode = RTCM_Command;
-        return;
+        return FALSE;
     }
 
     if (d == 0x0f)
-        return;   // comportamento desconhecido
+        return FALSE;   // comportamento desconhecido
 
     if (m_Mode == RTCM_Write)
     {
@@ -264,6 +295,8 @@ void SNSRTC::WriteReg(Uint8 d)
                 year += 1000;
 
                 m_Reg[m_Index++] = (Uint8)Weekday(year, month, day);
+                SetTimestamp(GetTime());
+                return TRUE;
             }
         }
     }
@@ -280,10 +313,13 @@ void SNSRTC::WriteReg(Uint8 d)
             m_Index = -1;
             for (Int32 i = 0; i < 13; i++)
                 m_Reg[i] = 0;
+            SetTimestamp(GetTime());
+            return TRUE;
         }
         else
         {
             m_Mode = RTCM_Ready;
         }
     }
+    return FALSE;
 }

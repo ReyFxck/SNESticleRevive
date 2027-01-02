@@ -438,6 +438,7 @@ static SNDSP1 *g_pSNDSP1_Instance = 0;
 
 SNDSP1::SNDSP1()
 {
+    memset(static_cast<SNDSP1State *>(this), 0, sizeof(SNDSP1State));
     g_pSNDSP1_Instance = this;
     m_bTargetYSubtract = FALSE;
     m_bOriginalDistanceBug = FALSE;
@@ -1013,6 +1014,19 @@ void SNDSP1::Execute(Uint8 uCmd)
 }
 
 //  FSM / Bus Interface
+
+bool SNDSP1::Restore(const SNDSP1State &state)
+{
+    if (state.m_uFsmState > FSM_WRITE_DATA || state.m_bFreeze > 1)
+        return false;
+    if (state.m_uFsmState == FSM_READ_DATA && state.m_uDataCounter >= 8)
+        return false;
+    if (state.m_uFsmState == FSM_WRITE_DATA &&
+        state.m_uDataCounter >= g_CmdTable[state.m_uCommand & 0x3f].nOut)
+        return false;
+    static_cast<SNDSP1State &>(*this) = state;
+    return true;
+}
 
 void SNDSP1::FsmStep(bool bRead, Uint8 &rData)
 {

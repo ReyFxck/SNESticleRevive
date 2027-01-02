@@ -22,6 +22,19 @@ void SNOBC1::Reset()
     memset(m_Ram, 0, sizeof(m_Ram));
 }
 
+void SNOBC1::SaveState(Uint8 *data) const
+{
+    memcpy(data, m_Ram, sizeof(m_Ram));
+}
+
+void SNOBC1::RestoreState(const Uint8 *data)
+{
+    memcpy(m_Ram, data, sizeof(m_Ram));
+    m_BasePtr = (m_Ram[0x1ff5] & 1) ? 0x1800 : 0x1c00;
+    m_Address = m_Ram[0x1ff6] & 0x7f;
+    m_Shift = (m_Address & 3) << 1;
+}
+
 Uint8 SNOBC1::Read(Uint32 uAddr)
 {
     switch (uAddr)

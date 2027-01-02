@@ -13,6 +13,63 @@
 #include "snstate.h"
 #include "sntiming.h"
 
+namespace {
+constexpr Uint32 CartridgeMSU1 = 0x80000000u;
+constexpr Uint32 CartridgeChipMask =
+    SNROM_FLAG_DSP1 | SNROM_FLAG_DSP2 | SNROM_FLAG_DSP3 | SNROM_FLAG_DSP4 |
+    SNROM_FLAG_SUPERFX | SNROM_FLAG_CX4 | SNROM_FLAG_OBC1 | SNROM_FLAG_SDD1 |
+    SNROM_FLAG_SRTC | SNROM_FLAG_SPC7110 | SNROM_FLAG_ST011 | SNROM_FLAG_ST018;
+constexpr Uint32 CartridgeChipRequiresNewState =
+    SNROM_FLAG_DSP1 | SNROM_FLAG_DSP2 | SNROM_FLAG_OBC1 | SNROM_FLAG_SDD1 | SNROM_FLAG_SRTC;
+
+template<class State>
+void StoreChipState(Uint8 *data, const State &state)
+{
+    memcpy(data, &state, sizeof(state));
+}
+
+template<class State>
+State ReadChipState(const Uint8 *data)
+{
+    State state;
+    memcpy(&state, data, sizeof(state));
+    return state;
+}
+
+size_t LegacyChipOffset(Uint32 hardware)
+{
+    if (hardware & SNROM_FLAG_DSP4) return SNStateDSP4Offset;
+    if (hardware & SNROM_FLAG_DSP3) return SNStateDSP3Offset;
+    if (hardware & SNROM_FLAG_SUPERFX) return SNStateGSUOffset;
+    if (hardware & SNROM_FLAG_CX4) return SNStateCX4Offset;
+    if (hardware & SNROM_FLAG_SPC7110) return SNES_SRAMSIZE - 4096;
+    if (hardware & SNROM_FLAG_ST011) return SNST011::RamBytes;
+    if (hardware & SNROM_FLAG_ST018) return SNES_SRAMSIZE - 32768;
+    return SNES_SRAMSIZE;
+}
+}
+
+Uint32 SnesSystem::GetCartridgeStateHardware() const
+{
+    const Uint32 flags = m_pRom ? m_pRom->m_Flags : 0;
+    return (flags & CartridgeChipMask) | (m_MSU1.Enabled() ? CartridgeMSU1 : 0u);
+}
+
+const Char *SnesSystem::GetStateUnavailableReason() const
+{
+    if (!m_pRom) return "No SNES ROM loaded.";
+    if (m_pRom->m_Flags & SNROM_FLAG_GAMEBOY)
+        return "Super Game Boy state is not available.";
+    if ((m_pRom->m_Flags & (SNROM_FLAG_DSP1 | SNROM_FLAG_DSP2 |
+                           SNROM_FLAG_DSP3 | SNROM_FLAG_DSP4)) && !m_pDsp)
+        return "Cartridge DSP is not mapped.";
+    if ((m_pRom->m_Flags & SNROM_FLAG_ST011) && !m_ST011.Ready())
+        return "Load ST011 firmware before using save states.";
+    if ((m_pRom->m_Flags & SNROM_FLAG_ST018) && !m_ST018.Ready())
+        return "Load ST018 firmware before using save states.";
+    return NULL;
+}
+
 void SnesSystem::SaveState(void *pState, Int32 nStateBytes)
 {
     if (nStateBytes == sizeof(SnesStateT))
@@ -26,6 +83,14 @@ void SnesSystem::RestoreState(void *pState, Int32 nStateBytes)
     if (nStateBytes == sizeof(SnesStateT))
     {
         RestoreState((SnesStateT *)pState);
+    }
+    else if (pState && (nStateBytes == SNStatePreviousBytes || nStateBytes == SNStateLegacyBytes))
+    {
+        SnesStateT *state = (SnesStateT *)calloc(1, sizeof(SnesStateT));
+        if (!state) return;
+        memcpy(state, pState, nStateBytes);
+        RestoreState(state);
+        free(state);
     }
 }
 
@@ -41,6 +106,7 @@ void SnesSystem::SaveState(SnesStateT *pState)
 	   states have deterministic bytes (and therefore a deterministic
 	   CRC), instead of leaking whatever happened to be in the buffer. */
 	memset(pState, 0, sizeof(*pState));
+    if (GetStateUnavailableReason()) return;
 
 	// set tag
 	pState->Tag[0] = 'S';
@@ -75,68 +141,48 @@ void SnesSystem::SaveState(SnesStateT *pState)
     m_SpcIO.SavePortState(&pState->APUPorts);
 	m_SA1.SaveState(&pState->SA1);
 
-	// save memory state
-	memcpy(pState->Ram, m_Ram, sizeof(pState->Ram));
-	if (m_pDsp == &m_DSP4)
-	{
-		// Refuse to overwrite any addressable SRAM, even on unusual ROM headers.
-		if (m_uSramSize <= SNStateDSP4Offset)
-		{
-			memcpy(pState->SRam, m_SRam, SNStateDSP4Offset);
-			m_DSP4.SaveState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes);
-		}
-	}
-	else if(m_pDsp==&m_DSP3) {
-        if(m_uSramSize<=SNStateDSP3Offset) {
-            memcpy(pState->SRam,m_SRam,SNStateDSP3Offset);
-            m_DSP3.SaveState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes);
-        }
-    }
-    else if(m_bSuperFX) {
-        if(m_uSramSize<=SNStateGSUOffset) {
-            memcpy(pState->SRam,m_SRam,SNStateGSUOffset);
-            m_GSU.SaveState(pState->SRam+SNStateGSUOffset);
-        }
-    }
-    else if(m_pRom && (m_pRom->m_Flags & SNROM_FLAG_CX4)) {
-        if(m_uSramSize <= SNStateCX4Offset) {
-            memcpy(pState->SRam, m_SRam, SNStateCX4Offset);
-            m_CX4.SaveState(pState->SRam + SNStateCX4Offset);
-        }
-    }
-    else if(m_bSPC7110) {
-        constexpr size_t offset=SNES_SRAMSIZE-4096;
-        static_assert(sizeof(SNSPC7110::Chip::State)+sizeof(SNSPC7110::RTC4513::State)<=4096,"SPC7110 state fits");
-        memcpy(pState->SRam,m_SRam,offset);
-        const auto chip=m_SPC7110.GetState();
-        memcpy(pState->SRam+offset,&chip,sizeof(chip));
-        const auto rtc=m_RTC4513.GetState();
-        memcpy(pState->SRam+offset+sizeof(chip),&rtc,sizeof(rtc));
-    }
-    else if(m_ST018.Ready()) {
-        constexpr size_t offset=SNES_SRAMSIZE-32768;
-        static_assert(sizeof(SNST018::State)<=32768,"ST018 state fits reserved SRAM tail");
-        if(m_uSramSize<=offset) {
-            memcpy(pState->SRam,m_SRam,offset);
-            const auto &chip=m_ST018.GetState();
-            memcpy(pState->SRam+offset,&chip,sizeof(chip));
-        }
-    }
-    else if(m_ST011.Ready()) {
-        memcpy(pState->SRam,m_SRam,SNST011::RamBytes);
-        const auto &chip=m_ST011.GetState();
-        memcpy(pState->SRam+SNST011::RamBytes,&chip,sizeof(chip));
-    }
-    else
-        memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
+    memcpy(pState->Ram, m_Ram, sizeof(pState->Ram));
+    memcpy(pState->SRam, m_SRam, sizeof(pState->SRam));
 
-    if(m_MSU1.Enabled() && m_uSramSize<=SNStateMSU1Offset){
-        const auto msu=m_MSU1.GetState();
-        memcpy(pState->SRam+SNStateMSU1Offset,&msu,sizeof(msu));
+    SNCartridgeStateT &cartridge = pState->Cartridge;
+    cartridge.magic = SNCartridgeStateT::Magic;
+    cartridge.hardware = GetCartridgeStateHardware();
+    Uint8 *chip = cartridge.chip;
+    if (m_pDsp == &m_DSP1)
+        StoreChipState(chip, m_DSP1.GetState());
+    else if (m_pDsp == &m_DSP2)
+        StoreChipState(chip, m_DSP2.GetState());
+    else if (m_pDsp == &m_DSP3)
+        m_DSP3.SaveState(chip, SNDSP3::StateBytes);
+    else if (m_pDsp == &m_DSP4)
+        m_DSP4.SaveState(chip, SNDSP4::StateBytes);
+    else if (m_bSuperFX)
+        m_GSU.SaveState(chip);
+    else if (cartridge.hardware & SNROM_FLAG_CX4)
+        m_CX4.SaveState(chip);
+    else if (cartridge.hardware & SNROM_FLAG_OBC1)
+        m_OBC1.SaveState(chip);
+    else if (m_bSDD1)
+        m_SDD1.SaveState(chip);
+    else if (m_bSRTC)
+        StoreChipState(chip, m_SRTC.GetState());
+    else if (m_bSPC7110)
+    {
+        using Chip = SNSPC7110::Chip::State;
+        static_assert(sizeof(Chip) + sizeof(SNSPC7110::RTC4513::State) <= 4096,
+                      "SPC7110 state fits the historical slot");
+        StoreChipState(chip, m_SPC7110.GetState());
+        StoreChipState(chip + sizeof(Chip), m_RTC4513.GetState());
     }
+    else if (m_ST018.Ready())
+        StoreChipState(chip, m_ST018.GetState());
+    else if (m_ST011.Ready())
+        StoreChipState(chip, m_ST011.GetState());
 
-    if (m_IO.HasAccessoryState() && m_uSramSize <= SNStateAccessoryOffset)
-        m_IO.SaveAccessoryState(pState->SRam + SNStateAccessoryOffset);
+    if (m_MSU1.Enabled())
+        cartridge.msu1 = m_MSU1.GetState();
+    if (m_IO.HasAccessoryState())
+        m_IO.SaveAccessoryState(cartridge.accessory);
 
     // copy spc ram
     pState->SPC.bRomEnable = m_Spc.bRomEnable;
@@ -148,7 +194,7 @@ void SnesSystem::SaveState(SnesStateT *pState)
 
 Bool SnesSystem::RestoreState(SnesStateT *pState)
 {
-    if (!pState || memcmp(pState->Tag, "SNS", 4))
+    if (!pState || memcmp(pState->Tag, "SNS", 4) || GetStateUnavailableReason())
 	{
 		return FALSE;
 	}
@@ -159,55 +205,67 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
     if (!SNSpcIO::ValidatePortState(&pState->APUPorts, savedSpcTime))
         return FALSE;
 
-    // Validate the chip extension before altering CPU, RAM or PPU. Legacy
-	// DSP4 snapshots have no marker and are never silently resumed.
-	if (m_pDsp == &m_DSP4 &&
-	    (m_uSramSize > SNStateDSP4Offset ||
-	     !m_DSP4.RestoreState(pState->SRam + SNStateDSP4Offset, SNDSP4::StateBytes)))
-		return FALSE;
+    const SNCartridgeStateT &cartridge = pState->Cartridge;
+    const Uint32 hardware = GetCartridgeStateHardware();
+    const bool extended = cartridge.magic == SNCartridgeStateT::Magic;
+    if ((extended && cartridge.hardware != hardware) ||
+        (!extended && (cartridge.magic || (hardware & CartridgeChipRequiresNewState))))
+        return FALSE;
 
-    // A legacy SuperFX state lacks the chip pipeline/cache/bus latches.
-    // Never silently resume one with a reset GSU.
-    if(m_bSuperFX && (m_uSramSize>SNStateGSUOffset ||
-        !m_GSU.ValidateState(pState->SRam+SNStateGSUOffset))) return FALSE;
+    const size_t legacyChipOffset = LegacyChipOffset(hardware);
+    const Uint8 *chip = extended ? cartridge.chip : pState->SRam + legacyChipOffset;
+    if (!extended && m_uSramSize > legacyChipOffset) return FALSE;
 
-    if(m_pDsp==&m_DSP3 && (m_uSramSize>SNStateDSP3Offset ||
-       !m_DSP3.RestoreState(pState->SRam+SNStateDSP3Offset,SNDSP3::StateBytes))) return FALSE;
-    const bool cx4 = m_pRom && (m_pRom->m_Flags & SNROM_FLAG_CX4);
-    if(cx4 && (m_uSramSize > SNStateCX4Offset ||
-               !m_CX4.ValidateState(pState->SRam + SNStateCX4Offset))) return FALSE;
-    if(m_MSU1.Enabled()){
-        SNMSU1::State msu;
-        if(m_uSramSize>SNStateMSU1Offset)return FALSE;
-        memcpy(&msu,pState->SRam+SNStateMSU1Offset,sizeof(msu));
-        if(!m_MSU1.Restore(msu))return FALSE;
+    // Some legacy snapshots predate each chip's versioned state marker.
+    const bool cx4 = (hardware & SNROM_FLAG_CX4) != 0;
+    if ((m_bSuperFX && !m_GSU.ValidateState(chip)) ||
+        (cx4 && !m_CX4.ValidateState(chip)))
+        return FALSE;
+    if (m_pDsp == &m_DSP1 && !m_DSP1.Restore(ReadChipState<SNDSP1State>(chip)))
+        return FALSE;
+    if (m_pDsp == &m_DSP2 && !m_DSP2.Restore(ReadChipState<SNDSP2State>(chip)))
+        return FALSE;
+    if (m_pDsp == &m_DSP3 && !m_DSP3.RestoreState(chip, SNDSP3::StateBytes))
+        return FALSE;
+    if (m_pDsp == &m_DSP4 && !m_DSP4.RestoreState(chip, SNDSP4::StateBytes))
+        return FALSE;
+    if (m_bSRTC && !m_SRTC.Restore(ReadChipState<SNSRTC::State>(chip)))
+        return FALSE;
+    if (m_MSU1.Enabled())
+    {
+        if (!extended && m_uSramSize > SNStateMSU1Offset) return FALSE;
+        if (!m_MSU1.Restore(extended ? cartridge.msu1 :
+                            ReadChipState<SNMSU1::State>(pState->SRam + SNStateMSU1Offset)))
+            return FALSE;
     }
-    if(m_bSPC7110) {
-        SNSPC7110::Chip::State chip;
-        memcpy(&chip,pState->SRam+SNES_SRAMSIZE-4096,sizeof(chip));
-        SNSPC7110::RTC4513::State rtc;
-        memcpy(&rtc,pState->SRam+SNES_SRAMSIZE-4096+sizeof(chip),sizeof(rtc));
-        // Validate temporaries before touching the live chip.
+    if (m_bSPC7110)
+    {
+        using Chip = SNSPC7110::Chip::State;
         SNSPC7110::RTC4513 checked;
-        if(!checked.Restore(rtc)||!m_SPC7110.Restore(chip)) return FALSE;
-        m_RTC4513=checked;
+        if (!checked.Restore(ReadChipState<SNSPC7110::RTC4513::State>(chip + sizeof(Chip))) ||
+            !m_SPC7110.Restore(ReadChipState<Chip>(chip)))
+            return FALSE;
+        m_RTC4513 = checked;
         RemapSPC7110();
     }
-    if(m_ST018.Ready()) {
-        constexpr size_t offset=SNES_SRAMSIZE-32768;
-        if(m_uSramSize>offset) return FALSE;
-        // The EE stack is limited; keep the 16 KiB transient chip copy off it.
-        SNST018::State *chip=(SNST018::State*)malloc(sizeof(SNST018::State));
-        if(!chip) return FALSE;
-        memcpy(chip,pState->SRam+offset,sizeof(*chip));
-        const bool restored=m_ST018.Restore(*chip);
-        free(chip);
-        if(!restored) return FALSE;
+    if (m_ST018.Ready())
+    {
+        // Keep the 16 KiB MCU RAM copy off the EE's limited stack.
+        SNST018::State *state = (SNST018::State *)malloc(sizeof(SNST018::State));
+        if (!state) return FALSE;
+        memcpy(state, chip, sizeof(*state));
+        const bool restored = m_ST018.Restore(*state);
+        free(state);
+        if (!restored) return FALSE;
     }
-    if(m_ST011.Ready()) {
-        SNST011::State chip;
-        memcpy(&chip,pState->SRam+SNST011::RamBytes,sizeof(chip));
-        if(!m_ST011.Restore(chip)) return FALSE;
+    if (m_ST011.Ready() && !m_ST011.Restore(ReadChipState<SNST011::State>(chip)))
+        return FALSE;
+    if (hardware & SNROM_FLAG_OBC1)
+        m_OBC1.RestoreState(chip);
+    if (m_bSDD1)
+    {
+        m_SDD1.RestoreState(chip);
+        RemapSDD1();
     }
 
 	m_uFrame = pState->uFrame;
@@ -242,8 +300,11 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 		m_pRom && m_pRom->m_eVideoType == SNROM_VIDEO_PAL ? TRUE : FALSE);
 	m_DMAC.RestoreState(&pState->DMAC);
 	m_IO.RestoreState(&pState->IO);
-	if (m_IO.HasAccessoryState() && m_uSramSize <= SNStateAccessoryOffset)
-		m_IO.RestoreAccessoryState(pState->SRam + SNStateAccessoryOffset);
+    if (m_IO.HasAccessoryState() && (extended || m_uSramSize <= SNStateAccessoryOffset))
+    {
+        m_IO.RestoreAccessoryState(extended ? cartridge.accessory :
+            pState->SRam + SNStateAccessoryOffset);
+	}
 	/* The legacy state payload does not contain the DSP write queue,
 	   echo history or noise generator.  Reset those transient pieces
 	   before applying the serialized registers/channels so a load does
@@ -276,21 +337,17 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 	// Restore shared RAM before rebuilding the SA-1 maps, because BW-RAM is
 	// backed by m_SRam and the coprocessor keeps only that live pointer.
 	memcpy(m_Ram, pState->Ram, sizeof(m_Ram));
-	const size_t restoredRamBytes=
-	       m_pDsp == &m_DSP4 ? SNStateDSP4Offset :
-           m_pDsp == &m_DSP3 ? SNStateDSP3Offset :
-           m_bSuperFX ? SNStateGSUOffset :
-           cx4 ? SNStateCX4Offset :
-           m_bSPC7110 ? SNES_SRAMSIZE-4096 :
-           m_ST011.Ready() ? SNST011::RamBytes :
-           m_ST018.Ready() ? SNES_SRAMSIZE-32768 : sizeof(m_SRam);
-    size_t copyRamBytes = restoredRamBytes;
-    if (m_MSU1.Enabled() && copyRamBytes > SNStateMSU1Offset)
+    size_t copyRamBytes = extended ? sizeof(pState->SRam) : legacyChipOffset;
+    if (!extended && m_MSU1.Enabled() && copyRamBytes > SNStateMSU1Offset)
         copyRamBytes = SNStateMSU1Offset;
-    if (m_IO.HasAccessoryState() && m_uSramSize <= SNStateAccessoryOffset &&
+    if (!extended && m_IO.HasAccessoryState() && m_uSramSize <= SNStateAccessoryOffset &&
         copyRamBytes > SNStateAccessoryOffset)
         copyRamBytes = SNStateAccessoryOffset;
     memcpy(m_SRam, pState->SRam, copyRamBytes);
+    if (m_bSRTC)
+    {
+        m_SRTC.SaveBattery(m_SRam + m_uSramSize);
+	}
 	if (m_bSA1)
 	{
 		m_SA1.SetMemory(m_pRom ? m_pRom->GetData() : NULL,
@@ -305,7 +362,7 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
     if(m_bSuperFX) {
         RevokeGSUIdleRomPages();
         RevokeGSUIdleRamPages();
-        if(!m_GSU.RestoreState(pState->SRam+SNStateGSUOffset)) return FALSE;
+        if(!m_GSU.RestoreState(chip)) return FALSE;
         m_nGSULineClock=0;
         m_nGSULineLimit=SNES_CYCLESPERLINE;
         RefreshSCPUIRQ();
@@ -314,7 +371,7 @@ Bool SnesSystem::RestoreState(SnesStateT *pState)
 #endif
     }
 
-    if(cx4 && !m_CX4.RestoreState(pState->SRam + SNStateCX4Offset)) return FALSE;
+    if(cx4 && !m_CX4.RestoreState(chip)) return FALSE;
 
 	// Base RAM/SRAM were restored above so coprocessor maps already point at
 	// the restored backing bytes.

@@ -71,6 +71,19 @@ void SNSDD1::Reset()
 
 // Registradores
 
+void SNSDD1::SaveState(Uint8 *data) const
+{
+    // Decompression completes inside one DMA call. Only the bus registers
+    // survive between calls, so there is no ROM pointer in the snapshot.
+    memcpy(data, m_Reg, sizeof(m_Reg));
+}
+
+void SNSDD1::RestoreState(const Uint8 *data)
+{
+    Reset();
+    memcpy(m_Reg, data, sizeof(m_Reg));
+}
+
 Uint8 SNSDD1::ReadReg(Uint32 uAddr)
 {
     return m_Reg[uAddr & 7];
